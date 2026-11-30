@@ -56,7 +56,8 @@ export class AcpxTurnStallWatchdog {
   }
 
   feed(): void {
-    this.markStarted();
+    // The first event is also acceptance; arm the stream clock only once.
+    this.#started = true;
     this.#arm();
   }
 

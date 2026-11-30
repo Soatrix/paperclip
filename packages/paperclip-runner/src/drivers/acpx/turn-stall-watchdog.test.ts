@@ -77,3 +77,18 @@ it("rejects all outstanding waits with one stream stall and observes late provid
     stall.dispose();
   }
 });
+
+it("arms exactly one stream deadline for the first provider event", () => {
+  vi.useFakeTimers();
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => false);
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    stall.feed();
+    expect(timer).toHaveBeenCalledTimes(1);
+    expect(timer).toHaveBeenLastCalledWith(expect.any(Function), 50);
+    expect(vi.getTimerCount()).toBe(1);
+  } finally {
+    timer.mockRestore();
+    stall.dispose();
+  }
+});
