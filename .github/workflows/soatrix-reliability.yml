@@ -12,7 +12,7 @@ jobs:
   regression:
     if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/develop'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     services:
       postgres:
         image: postgres:18
@@ -63,11 +63,20 @@ jobs:
       - name: Native executor cancellation regression
         working-directory: server
         run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/services/native-runtime/native-session-executor.test.ts -t 'acknowledged.*Stop|in-flight reassignment Stop'
+      - name: Compile real Runner and synthetic provider binaries
+        working-directory: packages/paperclip-runner
+        run: pnpm run build:rust
+      - name: Typecheck Runner
+        working-directory: packages/paperclip-runner
+        run: pnpm run typecheck:typescript
       - name: Native runtime reconciliation regression
         working-directory: packages/paperclip-runner
         run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts
+      - name: Native Rust Codex and ACPX restart regression
+        working-directory: packages/paperclip-runner
+        run: cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test codex_provider --test acpx_warm_attachment
       - name: Record validation scope
         run: |
           echo "### Soatrix targeted regression checks" >> "$GITHUB_STEP_SUMMARY"
-          echo "Source: `$GITHUB_SHA`" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Source: `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "This run is not a production qualification or release approval." >> "$GITHUB_STEP_SUMMARY"
