@@ -48,7 +48,7 @@ jobs:
       - name: Server regression tests (disposable PostgreSQL 18)
         working-directory: server
         run: |
-          pnpm exec vitest run --maxWorkers=1 --retry=0 \
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/server-results.json" \
             src/__tests__/heartbeat-issue-liveness-escalation.test.ts \
             src/__tests__/disposition-repair-admission.test.ts \
             src/__tests__/legacy-continuation-authority.test.ts \
@@ -56,10 +56,24 @@ jobs:
             src/__tests__/issue-agent-mutation-ownership-routes.test.ts \
             src/services/chat-channels/run-origin-cross-task.test.ts \
             src/services/public-mcp/discovery.test.ts \
+            src/services/run-accounting-contention.test.ts \
+            src/services/saved-work-retry-eligibility.test.ts \
+            src/services/native-runtime/native-restart-recovery-isolation.test.ts \
+            src/services/native-runtime/paperclip-runner-tool-authority.test.ts \
             src/__tests__/public-mcp.test.ts \
             src/services/native-runtime/native-replacement-evidence.test.ts \
             src/services/native-runtime/stopped-codex-turn.test.ts \
             src/services/native-runtime/native-safe-replacement.test.ts
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/server-results.json', 'utf8'));
+          for (const suite of testResults) {
+            const tests = suite.assertionResults;
+            if (!tests.length || tests.some(test => test.status !== 'passed')) {
+              throw new Error('Incomplete regression coverage in ' + suite.name);
+            }
+          }
+          JS
       - name: Native executor cancellation regression
         working-directory: server
         run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/services/native-runtime/native-session-executor.test.ts -t 'acknowledged.*Stop|in-flight reassignment Stop'
