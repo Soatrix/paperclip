@@ -1,0 +1,73 @@
+name: Soatrix reliability regression
+on:
+  push:
+    branches: [soatrix/develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soatrix-regression-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: paperclip_test
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U paperclip_test -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PAPERCLIP_TEST_POSTGRES_ADMIN_URL: postgresql://paperclip_test:disposable_ci_only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          version: 9.15.4
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+        with:
+          save-cache: 'false'
+      - name: Server regression tests (disposable PostgreSQL 18)
+        working-directory: server
+        run: |
+          pnpm exec vitest run --maxWorkers=1 --retry=0 \
+            src/__tests__/heartbeat-issue-liveness-escalation.test.ts \
+            src/__tests__/disposition-repair-admission.test.ts \
+            src/__tests__/legacy-continuation-authority.test.ts \
+            src/__tests__/heartbeat-retry-scheduling.test.ts \
+            src/__tests__/issue-agent-mutation-ownership-routes.test.ts \
+            src/services/chat-channels/run-origin-cross-task.test.ts \
+            src/services/public-mcp/discovery.test.ts \
+            src/__tests__/public-mcp.test.ts \
+            src/services/native-runtime/native-replacement-evidence.test.ts \
+            src/services/native-runtime/stopped-codex-turn.test.ts \
+            src/services/native-runtime/native-safe-replacement.test.ts
+      - name: Native executor cancellation regression
+        working-directory: server
+        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/services/native-runtime/native-session-executor.test.ts -t 'acknowledged.*Stop|in-flight reassignment Stop'
+      - name: Native runtime reconciliation regression
+        working-directory: packages/paperclip-runner
+        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts
+      - name: Record validation scope
+        run: |
+          echo "### Soatrix targeted regression checks" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source: `$GITHUB_SHA`" >> "$GITHUB_STEP_SUMMARY"
+          echo "This run is not a production qualification or release approval." >> "$GITHUB_STEP_SUMMARY"
