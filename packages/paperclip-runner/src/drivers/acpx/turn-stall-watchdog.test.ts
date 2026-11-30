@@ -56,3 +56,24 @@ it("preserves the start deadline and sticky failure after late activity", async 
     stall.dispose();
   }
 });
+
+it("rejects all outstanding waits with one stream stall and observes late provider rejection", async () => {
+  vi.useFakeTimers();
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => false);
+  let rejectProvider!: (error: Error) => void;
+  const provider = new Promise<never>((_, reject) => { rejectProvider = reject; });
+  try {
+    stall.markStarted();
+    const first = stall.race(provider).catch(error => error);
+    const second = stall.race(new Promise<never>(() => undefined)).catch(error => error);
+    await vi.advanceTimersByTimeAsync(50);
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toBe(b);
+    expect(a).toMatchObject({ code: "acpx_turn_stalled", message: expect.stringContaining("no stream events") });
+    rejectProvider(new Error("late transport loss"));
+    await Promise.resolve();
+    await expect(stall.race(Promise.reject(new Error("late receipt failure")))).rejects.toBe(a);
+  } finally {
+    stall.dispose();
+  }
+});

@@ -52,3 +52,5 @@ A local isolated Rust regression on 1e10f1ff reproduced a false reconciliation b
 Next action: review actual latest HEAD and CI for the added watchdog and ACPX turn suites. Verify the native sidecar watchdog candidate and implement coverage for provider-started cycles and Rust restart/receipt handling; verify test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.
 
 Acceptance-bound watchdog regression: checks the wider start deadline and sticky failure after late activity. Pending CI validation.
+
+Stream-stall fan-out regression: concurrent waits must receive the same failure; late provider rejection must not replace it. Synthetic test pending CI. Next: native provider-started cycle and restart receipt coverage.
