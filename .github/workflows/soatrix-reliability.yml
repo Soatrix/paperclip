@@ -145,13 +145,27 @@ jobs:
           with open(path, encoding="utf-8") as stream:
               output = stream.read()
           results = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", output, re.M)
-          if len(results) != 1:
-              raise SystemExit(f"{suite}: expected exactly one Rust test result, got {len(results)}")
-          passed, failed, ignored, measured, filtered = map(int, results[0])
+          # libtest subprocess helpers are deliberately ignored in the parent.
+          # Require positive execution evidence for every such helper.
+          helpers = {
+              "failed_provider_startup_new_process_subprocess",
+              "provider_receives_isolated_codex_auth_home_subprocess",
+          } if suite == "codex_provider" else set()
+          skipped = re.findall(r"^test (\S+) \.\.\. ignored(?:,.*)?$", output, re.M)
+          if set(skipped) != helpers or len(skipped) != len(helpers):
+              raise SystemExit(f"{suite}: unexpected ignored tests: {skipped}")
+          if len(results) != 1 + len(helpers):
+              raise SystemExit(f"{suite}: incomplete parent or subprocess results")
+          for helper in helpers:
+              if len(re.findall(rf"^test {re.escape(helper)} \.\.\. ok$", output, re.M)) != 1:
+                  raise SystemExit(f"{suite}: missing unique child pass for {helper}")
+          if any(row[:4] != ("1", "0", "0", "0") for row in results[:-1]):
+              raise SystemExit(f"{suite}: incomplete subprocess execution")
+          passed, failed, ignored, measured, filtered = map(int, results[-1])
+          if passed == 0 or failed or ignored != len(helpers) or measured or filtered:
+              raise SystemExit(f"{suite}: incomplete parent suite")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(f"Rust `{suite}`: {passed} passed, {failed} failed, {ignored} ignored, {measured} measured, {filtered} filtered\n")
-          if passed == 0 or failed or ignored or measured or filtered:
-              raise SystemExit(f"{suite}: incomplete native recovery regression")
+              summary.write(f"Rust `{suite}`: {passed} parent passes, {ignored} isolated child passes, {filtered} filtered in parent\n")
           PY
           done
       - name: Record validation scope
