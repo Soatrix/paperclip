@@ -86,9 +86,33 @@ jobs:
       - name: Native runtime reconciliation regression
         working-directory: packages/paperclip-runner
         run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts
+      - name: ACPX watchdog regression
+        working-directory: packages/paperclip-runner
+        run: |
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/watchdog-results.json" src/drivers/acpx/codex-acpx-driver.test.ts -t 'fails a stalled provider turn|keeps the checkpoint when a stalled provider|defers the stall watchdog|treats steady provider streaming'
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/watchdog-results.json', 'utf8'));
+          const tests = testResults.flatMap(suite => suite.assertionResults);
+          const required = [
+            'fails a stalled provider turn only after its cancellation settles',
+            "keeps the checkpoint when a stalled provider's termination cannot be proven",
+            'defers the stall watchdog while a runtime input is pending',
+            'treats steady provider streaming as activity rather than a stall',
+          ];
+          for (const title of required) {
+            const matching = tests.filter(test => test.title === title);
+            if (matching.length !== 1 || matching[0].status !== 'passed') {
+              throw new Error('Missing or incomplete watchdog regression: ' + title);
+            }
+          }
+          JS
+      - name: ACPX cancellation and sidecar shutdown regression
+        working-directory: packages/paperclip-runner
+        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts
       - name: Native Rust Codex and ACPX restart regression
         working-directory: packages/paperclip-runner
-        run: cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test codex_provider --test acpx_warm_attachment
+        run: cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test codex_provider --test acpx_warm_attachment --test acpx_provider_turns
       - name: Record validation scope
         run: |
           echo "### Soatrix targeted regression checks" >> "$GITHUB_STEP_SUMMARY"

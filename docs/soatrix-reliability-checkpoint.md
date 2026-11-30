@@ -23,10 +23,16 @@ Each change retains upstream history; no migrations added. Test modifications ar
 
 Fork-specific workflow runs targeted server tests with disposable PostgreSQL 18 plus native executor/runner tests. Initial run 46406426661 passed its server and cancellation steps and failed runner reconciliation. Later commits added structured missing-turn classification (8d3db8bd), compiled runner fixtures and corrected SHA formatting (76ff631d), adapted #17516 for local Codex shutdown (b481a26e), improved document conflict feedback (9179b57f), and required executed database suites (1e10f1ff). Do not use production credentials or provider inference. Do not publish a validated release or promote stable while P0 recovery remains unproven.
 
+### Completed CI evidence and new watchdog candidate
+
+Run [46411530966](https://github.com/Soatrix/paperclip/actions/runs/46411530966) succeeded on 1a74fc22: 687/687 server tests, 13 targeted cancellation tests (1,559 filtered), 384/384 TypeScript reconciliation tests, 131 Rust Codex tests passed (2 ignored), 7/7 ACPX warm attachment tests; Rust build and TypeScript typecheck passed. This evidence applies to that revision, not later commits.
+
+Commit db3615eef947 adds a TypeScript ACPX stall watchdog with separate start/stream bounds and cancellation gating. It does not establish equivalent coverage in the Rust ACPX sidecar path. The follow-up CI change explicitly runs the four watchdog tests and fails if any named test does not execute successfully, adds cancellation and shutdown tests, and runs Rust ACPX provider-turn tests. Results are pending on the follow-up revision.
+
 ## Remaining work
 
 - #17516: examine stop receipt retention in Rust Codex provider, and analogous ACPX sidecar/runner path; need synthetic interrupted-turn test and reliable ownership/terminal receipts. The containment patch above is deliberately conservative.
-- #18946: watchdog proposal can publish failed terminal before cancellation settles; evaluate queue-vs-stall evidence and prove bounded safe cleanup on the actual ACPX runtime. Do not assume this TS driver covers all native execution.
+- #18946: review the integrated TS watchdog for cancellation/receipt and backpressure behavior. Implement and test equivalent safe handling in the actual Rust ACPX sidecar path; the TS driver does not cover all native execution.
 - Confirm real error propagation, saved-work recovery and exact-once semantics through server/runner integration.
 - Verify retry limits and ownership under concurrent scheduler activity; verify remaining 403 responses from specific redacted endpoints.
 - OAuth: metadata corrected, but client must request/consent to offline_access. Never silently grant it. Verify client behavior end-to-end.
@@ -35,4 +41,4 @@ Fork-specific workflow runs targeted server tests with disposable PostgreSQL 18 
 
 A local isolated Rust regression on 1e10f1ff reproduced a false reconciliation blocker when the provider delivered its matching turn/started notification after the stop fence. The follow-up compares that notification with the durable stop target. The same test passed after the change (one executed, 132 filtered). ACPX warm attachment passed 7/7 on the parent. Qualification is pending.
 
-Next action: inspect run 46410332814 (parent) and current HEAD CI. Run the complete Codex/ACPX regressions; verify server test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.
+Next action: review actual latest HEAD and CI for the added watchdog and ACPX turn suites. Continue independent implementation of the Rust ACPX sidecar watchdog, preserving terminal/usage receipts and ownership on unproven cleanup; verify test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.
