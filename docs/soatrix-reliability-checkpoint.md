@@ -76,3 +76,5 @@ P0 test repair: consume and verify the successor's queued synthetic activity bef
 P0 native Rust terminal boundary: reject duplicate successor Stop after its terminal without changing process identity or restoring active-turn ownership. Pending Cargo/CI validation. Next: durable restart receipt persistence and completed suite counts.
 
 P0 native Rust overlap regression: an active restarted successor rejects a third turn without changing PID or ownership, and remains independently interruptible. Pending Cargo/CI validation. Next: durable restart receipt persistence and completed branch CI evidence.
+
+P0 native restart regression: verify predecessor terminal identity and cleared ownership before successor restart. Pending CI; next durable restart receipts.
