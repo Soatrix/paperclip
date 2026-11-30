@@ -6904,7 +6904,8 @@ describe("executeNativeSession recovery", () => {
       const openReplacementSession = vi.fn();
       const recoverSession = vi.fn(async () => ({
         recovered: false as const,
-        reason: "HarnessReconciliationError: persisted active turn turn-missing-active is missing from thread/read",
+        reason: "HarnessMissingActiveTurnError: persisted active turn turn-missing-active is missing from thread/read",
+        failureClass: PROVIDER_SIDE_EFFECT_PENDING,
       }));
       const backend: NativeSessionBackend = {
         descriptor: async () => ({ kind: "mock", name: "missing-turn", version: "1",

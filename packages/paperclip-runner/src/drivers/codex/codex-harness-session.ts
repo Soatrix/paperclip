@@ -18,6 +18,7 @@ import {
   HarnessCapabilityUnavailableError,
   HarnessOperationAlreadyTerminalError,
   HarnessReconciliationError,
+  HarnessMissingActiveTurnError,
   HarnessStaleTurnError,
   harnessRuntimeInputExpiredOutcome,
   harnessRuntimeRequestOutcome,
@@ -850,9 +851,7 @@ export class CodexHarnessSession
         reconciledTerminalTurnId = expectedTurnId;
         mapTerminalTurn(this, { id: expectedTurnId, status: "completed", items: [] }, expectedTurnId, true);
       } else if (expectedTurn === undefined) {
-        throw new HarnessReconciliationError(
-          `persisted active turn ${expectedTurnId} is missing from thread/read`,
-        );
+        throw new HarnessMissingActiveTurnError(expectedTurnId);
       } else {
         const status = text(expectedTurn.status);
         if (status === "inProgress") {
