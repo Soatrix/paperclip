@@ -16,7 +16,7 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
   push:
-    branches: [master]
+    branches: [master, soatrix/develop]
 permissions:
   contents: read
 jobs:
@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17
+        image: ${{ github.repository == 'Soatrix/paperclip' && 'postgres:18' || 'postgres:17' }}
         env:
           POSTGRES_USER: paperclip
           POSTGRES_PASSWORD: backup-qualification-fixture
