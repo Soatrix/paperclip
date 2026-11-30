@@ -110,7 +110,7 @@ jobs:
       - name: ACPX cancellation and sidecar shutdown regression
         working-directory: packages/paperclip-runner
         run: |
-          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-native-results.json" src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-native-results.json" src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
           node --input-type=module <<'JS'
           import { readFileSync, appendFileSync } from 'node:fs';
           const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/acpx-native-results.json', 'utf8'));
@@ -119,6 +119,7 @@ jobs:
             'src/cli/acpx-sidecar-shutdown.test.ts',
             'src/drivers/acpx/turn-stall-watchdog.test.ts',
             'src/cli/acpx-sidecar-watchdog.test.ts',
+            'src/cli/acpx-runtime-sidecar.provider-turn.test.ts',
           ];
           for (const file of required) {
             const suites = report.testResults.filter(suite => suite.name.replaceAll('\\\\', '/').endsWith('/' + file));

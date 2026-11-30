@@ -113,6 +113,7 @@ export class AcpxRuntimeHost extends Base {
   async close(input) {
     if (this.closed) return;
     note("closed", input.reason);
+    if (script().holdClose) await gate("release-close");
     return await super.close(input);
   }
 

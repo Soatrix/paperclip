@@ -30,7 +30,7 @@ const completedCycle = {
     cost: { amount: 0.5, currency: "USD" }, breakdown: { inputTokens: 6, outputTokens: 4, cachedReadTokens: 0, cachedWriteTokens: 0 } } },
 };
 
-async function open(scenario: { agent?: "claude" | "codex"; turns: unknown[]; host?: string; overlap?: boolean }) {
+async function open(scenario: { agent?: "claude" | "codex"; turns: unknown[]; host?: string; overlap?: boolean; holdClose?: boolean }) {
   const root = mkdtempSync(join(tmpdir(), "acpx-provider-turn-"));
   const loader = join(root, "loader.mjs");
   const fixture = new URL(`../test-support/${scenario.host ?? "acpx-provider-turn-host.mjs"}`, import.meta.url);
@@ -101,6 +101,25 @@ describe("ACPX sidecar provider-started Claude turns", () => {
     } finally { await cleanup(); }
   }, 20_000);
 
+  it("holds a silent provider-started Claude turn until the host retires", async () => {
+    const cycle = { requestId: PROVIDER, gate: "offer", steps: [], result: { status: "failed",
+      error: { code: "ACPX_PROVIDER_TURN_SILENT", message: "No stream activity", retryable: false } } };
+    const { sidecar, send, request, observed, release, cleanup } = await open({ holdClose: true, turns: [{ state: { live: 1 }, cycle }] });
+    try {
+      await send("turn.start", { turnId: "turn-1", message: "Start." });
+      await sidecar.next(frame => frame.eventType === "runtime.turn_terminal" && frame.turnId === "turn-1");
+      await send("session.provider_turn", { turnId: "turn-1", armed: true });
+      release("offer");
+      await sidecar.next(frame => frame.eventType === "runtime.turn_started");
+      await expect.poll(() => observed().closed).toBe("provider-started Claude turn requires cleanup");
+      expect(await request("turn.start", { turnId: "replacement", message: "Wait for cleanup." })).toMatchObject({ ok: false });
+      expect(sidecar.pending(frame => frame.eventType === "runtime.turn_terminal" && frame.turnId === PROVIDER)).toBe(0);
+      release("release-close");
+      const terminal = await sidecar.next(frame => frame.eventType === "runtime.turn_terminal" && frame.turnId === PROVIDER);
+      expect(payload(terminal)).toEqual(cycle.result);
+    } finally { release("release-close"); await cleanup(); }
+  }, 20_000);
+
   it("ends a provider-started turn cut off by provider exit as failed with the named code", async () => {
     const cycle = { requestId: PROVIDER, gate: "offer", steps: [{ event: { type: "status", text: "usage updated", tag: "usage_update" } }],
       result: { status: "failed", error: { code: "ACPX_PROVIDER_PROCESS_LOST", message: "The owned ACPX provider exited during Claude's own turn", retryable: false } } };
@@ -155,7 +174,7 @@ describe("ACPX sidecar provider-started Claude turns", () => {
   it("refuses a controller turn while a provider-started turn is active and cancels that turn by closing the provider", async () => {
     const cycle = { requestId: PROVIDER, gate: "offer", steps: [{ event: { type: "status", text: "usage updated", tag: "usage_update" } }, { gate: "never" }],
       result: { status: "completed", stopReason: "end_turn", usage: null } };
-    const { sidecar, send, request, observed, release, cleanup } = await open({ turns: [{ state: { live: 1 }, cycle }] });
+    const { sidecar, send, request, observed, release, cleanup } = await open({ holdClose: true, turns: [{ state: { live: 1 }, cycle }] });
     try {
       await send("turn.start", { turnId: "turn-1", message: "Start." });
       await sidecar.next(frame => frame.eventType === "runtime.turn_terminal" && frame.turnId === "turn-1");
@@ -164,11 +183,15 @@ describe("ACPX sidecar provider-started Claude turns", () => {
       await sidecar.next(frame => frame.eventType === "runtime.turn_started");
       expect(await request("turn.start", { turnId: "turn-2", message: "Paperclip's turn." })).toMatchObject({ ok: false,
         error: { message: expect.stringContaining("already has an active turn") } });
-      expect(await send("turn.cancel", { turnId: PROVIDER, reason: "Stop" })).toEqual({ cancelled: true, sessionClosed: true });
+      const stopped = send("turn.cancel", { turnId: PROVIDER, reason: "Stop" });
+      await expect.poll(() => observed().closed).toBe("Stop");
+      expect(sidecar.pending(frame => frame.eventType === "runtime.turn_terminal" && frame.turnId === PROVIDER)).toBe(0);
+      release("release-close");
+      expect(await stopped).toEqual({ cancelled: true, sessionClosed: true });
       const terminal = await sidecar.next(frame => frame.eventType === "runtime.turn_terminal" && frame.turnId === PROVIDER);
       expect(payload(terminal)).toEqual({ status: "cancelled", stopReason: "cancelled" });
       expect(observed()).toMatchObject({ cancelProviderTurn: true, closed: "Stop" });
-    } finally { await cleanup(); }
+    } finally { release("release-close"); await cleanup(); }
   }, 20_000);
 
   it("adopts a second cycle after the first ends when runnerd arms again", async () => {

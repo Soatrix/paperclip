@@ -200,6 +200,7 @@ let turnStartedInProcess = false;
 let callIdNamespace: string | null = null;
 let toolUseAdmission: ClaudeToolUseAdmission | null = null;
 let providerTurnId: string | null = null;
+let providerTurnCleanup: Promise<void> | null = null;
 let providerTurnArmed = false;
 let providerTurnOffer: string | null = null;
 let providerTurnArming: (() => void) | null = null;
@@ -555,8 +556,9 @@ async function dispatch(
   }
   if (request.command === "turn.cancel" && providerTurnId !== null && request.params.turnId === providerTurnId) {
     const activeHost = requireHost();
+    const reason = boundedOptionalText(request.params.reason, "Paperclip cancellation", 4_000);
     providerCycles?.cancel();
-    await activeHost.close({ reason: boundedOptionalText(request.params.reason, "Paperclip cancellation", 4_000) });
+    await closeProviderTurn(activeHost, reason);
     return { cancelled: true, sessionClosed: activeHost.isClosed() };
   }
   if (request.command === "turn.cancel") {
@@ -1010,7 +1012,7 @@ async function adoptProviderCycle(activeHost: AcpxRuntimeHost, cycles: AcpxProvi
   const adopted = cycles.adopt({
     onPermissionRequest: (request, context) => waitForPermission(currentTurnId, "claude", request, context),
     onPlanProposal: (proposal) => publishPlanProposal(currentTurnId, activeHost, proposal),
-    busy: () => turnId === currentTurnId && (tools.size > 0 || normalizingTools.size > 0 || permissions.size > 0 || inputs.size > 0),
+    busy: () => turnId === currentTurnId && (closing || shutdownRequested || outputFailed || process.stdout.writableNeedDrain || tools.size > 0 || normalizingTools.size > 0 || permissions.size > 0 || inputs.size > 0),
   });
   if (!adopted) {
     turnId = null;
@@ -1034,6 +1036,11 @@ function disarmProviderTurn(): void {
   providerTurnArming?.();
 }
 
+function closeProviderTurn(activeHost: AcpxRuntimeHost, reason: string): Promise<void> {
+  providerTurnCleanup ??= activeHost.close({ reason });
+  return providerTurnCleanup;
+}
+
 async function pumpProviderTurn(currentTurnId: string, cycles: AcpxProviderCycleStream, activeHost: AcpxRuntimeHost): Promise<void> {
   let terminal: Record<string, unknown>;
   try {
@@ -1053,11 +1060,23 @@ async function pumpProviderTurn(currentTurnId: string, cycles: AcpxProviderCycle
     }
   } catch (error) {
     terminal = { status: "failed", error: { message: safeMessage(error), retryable: false } };
-  } finally {
-    rejectTurnWaiters(currentTurnId, "ACPX turn became terminal");
-    if (turnId === currentTurnId) turnId = null;
-    if (providerTurnId === currentTurnId) providerTurnId = null;
   }
+  rejectTurnWaiters(currentTurnId, "ACPX turn became terminal");
+  // Silence, overflow and local cancellation can end the event stream while
+  // the owned Claude process is still executing. Keep the binding until the
+  // host confirms retirement, including a close initiated by the controller.
+  if (terminal.status === "failed" || providerTurnCleanup) {
+    try {
+      await closeProviderTurn(activeHost, "provider-started Claude turn requires cleanup");
+    } catch (error) {
+      diagnostic("acpx_provider_turn_cleanup_unproven", safeMessage(error));
+      requestShutdown("Provider-started Claude turn cleanup requires reconciliation");
+      return;
+    }
+  }
+  providerTurnCleanup = null;
+  if (turnId === currentTurnId) turnId = null;
+  if (providerTurnId === currentTurnId) providerTurnId = null;
   emitSettledTurnTerminal(currentTurnId, terminal, activeHost, true);
 }
 
