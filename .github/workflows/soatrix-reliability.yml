@@ -133,7 +133,27 @@ jobs:
           JS
       - name: Native Rust Codex and ACPX restart regression
         working-directory: packages/paperclip-runner
-        run: cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test codex_provider --test acpx_warm_attachment --test acpx_provider_turns
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in codex_provider acpx_warm_attachment acpx_provider_turns; do
+            log="$RUNNER_TEMP/rust-${suite}.log"
+            cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test "$suite" --color never 2>&1 | tee "$log"
+            python3 - "$suite" "$log" <<'PY'
+          import os, re, sys
+          suite, path = sys.argv[1:]
+          with open(path, encoding="utf-8") as stream:
+              output = stream.read()
+          results = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", output, re.M)
+          if len(results) != 1:
+              raise SystemExit(f"{suite}: expected exactly one Rust test result, got {len(results)}")
+          passed, failed, ignored, measured, filtered = map(int, results[0])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"Rust `{suite}`: {passed} passed, {failed} failed, {ignored} ignored, {measured} measured, {filtered} filtered\n")
+          if passed == 0 or failed or ignored or measured or filtered:
+              raise SystemExit(f"{suite}: incomplete native recovery regression")
+          PY
+          done
       - name: Record validation scope
         run: |
           echo "### Soatrix targeted regression checks" >> "$GITHUB_STEP_SUMMARY"

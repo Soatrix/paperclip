@@ -66,3 +66,5 @@ ACPX watchdog: first stream event now transitions directly to the stream deadlin
 Transport classification regression: a provider disconnect before the stream deadline must retain its original error rather than become a stall; disposal must remove the timer. Pending CI. Next: native restart/receipt persistence and completed CI evidence.
 
 Receipt regression: disposing the inactivity watchdog must not discard an already outstanding provider terminal/usage result. Synthetic unit coverage pending CI; native restart/persistence remains unqualified.
+
+Native Rust CI evidence: run Codex provider, ACPX warm attachment, and provider-turn integration suites individually; require nonzero passing counts and zero failed, ignored, measured, or filtered tests, recording exact counts. Pending CI. Next: inspect completed evidence and address native restart/receipt gaps.
