@@ -1077,6 +1077,20 @@ fn an_interrupted_or_retired_turn_restarts_at_the_next_turn_start() {
         .start_turn("turn-2", "Start again", &std::env::temp_dir())
         .unwrap();
     assert_ne!(session.process_id(), interrupted_pid);
+    let successor_pid = session.process_id();
+    assert!(session
+        .interrupt_turn("turn-1", "late duplicate interruption")
+        .is_err());
+    assert_eq!(session.process_id(), successor_pid);
+    assert_eq!(session.state().active_turn_id(), Some("turn-2"));
+    session
+        .interrupt_turn("turn-2", "stop the actual successor")
+        .unwrap();
+    let terminal = session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
+    assert!(matches!(
+        terminal.last(),
+        Some(AcpxProviderStateEvent::TurnTerminal { turn_id, .. }) if turn_id == "turn-2"
+    ));
     session.shutdown("test complete").unwrap();
 
     let mut retired = AcpxProviderSession::start(&config("turns-retired")).unwrap();

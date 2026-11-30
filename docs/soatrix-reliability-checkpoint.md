@@ -68,3 +68,5 @@ Transport classification regression: a provider disconnect before the stream dea
 Receipt regression: disposing the inactivity watchdog must not discard an already outstanding provider terminal/usage result. Synthetic unit coverage pending CI; native restart/persistence remains unqualified.
 
 Native Rust CI evidence: run Codex provider, ACPX warm attachment, and provider-turn integration suites individually; require nonzero passing counts and zero failed, ignored, measured, or filtered tests, recording exact counts. Pending CI. Next: inspect completed evidence and address native restart/receipt gaps.
+
+P0 native Rust regression: after interrupted-turn restart, a stale Stop for the predecessor must not affect the successor PID or active identity; the successor must remain independently interruptible and produce its own terminal. Pending CI (Cargo unavailable locally). Next: validate counts and restart receipt persistence.
