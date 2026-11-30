@@ -4,7 +4,7 @@ Status: **development only; no validated release or deployment authorization**.
 
 Upstream base: `bc98abda0c936a55c7cc6105f8262c160e9a376e`. Keep `master` upstream-aligned. All changes are on `soatrix/develop`.
 
-## Integrated candidate changes (tests pending)
+## Integrated candidate changes
 
 | Upstream reference | Commit | Scope |
 |---|---|---|
@@ -21,7 +21,7 @@ Each change retains upstream history; no migrations added. Test modifications ar
 
 ## Validation
 
-Fork-specific workflow runs targeted server tests with disposable PostgreSQL 18 plus native executor/runner tests. All results pending until actual CI receipts are inspected. Do not use production credentials or provider inference. Do not publish a validated release or promote stable while P0 recovery remains unproven.
+Fork-specific workflow runs targeted server tests with disposable PostgreSQL 18 plus native executor/runner tests. Initial run 46406426661 passed its server and cancellation steps and failed runner reconciliation. Later commits added structured missing-turn classification (8d3db8bd), compiled runner fixtures and corrected SHA formatting (76ff631d), adapted #17516 for local Codex shutdown (b481a26e), improved document conflict feedback (9179b57f), and required executed database suites (1e10f1ff). Do not use production credentials or provider inference. Do not publish a validated release or promote stable while P0 recovery remains unproven.
 
 ## Remaining work
 
@@ -33,4 +33,6 @@ Fork-specific workflow runs targeted server tests with disposable PostgreSQL 18 
 - Test FCC/limiter interactions using mocks and validate PostgreSQL schema upgrades and restore.
 - Build server and runner from the same source using Dockerfile targets `runner-artifacts` and `production`. Verify artifact identity; use immutable digests. Publishing and stable promotion must be gated on actual evidence. No production deployment.
 
-Next action: inspect fork CI result; repair failures; continue stop-receipt and ACPX reconciliation investigation. No private operational information belongs in this public repo.
+A local isolated Rust regression on 1e10f1ff reproduced a false reconciliation blocker when the provider delivered its matching turn/started notification after the stop fence. The follow-up compares that notification with the durable stop target. The same test passed after the change (one executed, 132 filtered). ACPX warm attachment passed 7/7 on the parent. Qualification is pending.
+
+Next action: inspect run 46410332814 (parent) and current HEAD CI. Run the complete Codex/ACPX regressions; verify server test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.

@@ -4397,10 +4397,10 @@ impl CodexCommandExecutor {
         // the exact owned generation without another cooperative interrupt.
         // Resume may discover that the old turn already ended; its newly
         // resumed process still needs the same exit and prepared-state proof.
-        let retain_receipts = provider_turn_id.is_some()
-            && self.provider.is_some()
-            && self.state.as_ref().is_some_and(|state| state.config.provider == "codex");
-        let receipts = if retain_receipts {
+        let stopped_codex_turn = provider_turn_id.as_deref().filter(|_| {
+            self.provider.is_some() && state.is_some_and(|state| state.config.provider == "codex")
+        });
+        let receipts = if let Some(stopped_turn_id) = stopped_codex_turn {
             // Write the fence before consuming or destroying provider output.
             // Only a complete drain and the final atomic state write clear it.
             let state = self.state.as_mut().expect("state exists");
@@ -4414,7 +4414,7 @@ impl CodexCommandExecutor {
                     "failed to prove provider termination at the suspension boundary: {error}"
                 )));
             }
-            provider.drain_shutdown_receipts().map_err(|error| {
+            provider.drain_shutdown_receipts(stopped_turn_id).map_err(|error| {
                 DurableRunnerError::invalid(format!("failed to retain Codex shutdown receipts: {error}"))
             })?
         } else {

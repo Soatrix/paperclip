@@ -3856,6 +3856,7 @@ impl CodexProvider {
     /// owned local process has stopped. Never dispatch a trailing tool request.
     pub(crate) fn drain_shutdown_receipts(
         &mut self,
+        stopped_turn_id: &str,
     ) -> Result<Vec<(String, Value)>, LocalRunnerError> {
         if !self.expected_shutdown || self.process.try_wait()?.is_none() || self.quarantined
             || self.ambiguous_turn_start_pending
@@ -3889,7 +3890,11 @@ impl CodexProvider {
                             ));
                         }
                         receipts.push((method, params));
-                    } else if method == "turn/started" {
+                    } else if method == "turn/started"
+                        && notification_turn_id(&params) != Some(stopped_turn_id)
+                    {
+                        // The start response and its notification can arrive separately.
+                        // Only the start already bound to the durable stop is harmless.
                         return Err(LocalRunnerError::invalid(
                             "Codex shutdown observed a new provider turn",
                         ));
