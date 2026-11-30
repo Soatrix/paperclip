@@ -1078,6 +1078,12 @@ fn an_interrupted_or_retired_turn_restarts_at_the_next_turn_start() {
         .unwrap();
     assert_ne!(session.process_id(), interrupted_pid);
     let successor_pid = session.process_id();
+    let activity = session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
+    assert!(matches!(
+        activity.first(),
+        Some(AcpxProviderStateEvent::Activity(event))
+            if event.event_type == "item.delta" && event.payload["text"] == "hello"
+    ));
     assert!(session
         .interrupt_turn("turn-1", "late duplicate interruption")
         .is_err());

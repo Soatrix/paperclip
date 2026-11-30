@@ -70,3 +70,5 @@ Receipt regression: disposing the inactivity watchdog must not discard an alread
 Native Rust CI evidence: run Codex provider, ACPX warm attachment, and provider-turn integration suites individually; require nonzero passing counts and zero failed, ignored, measured, or filtered tests, recording exact counts. Pending CI. Next: inspect completed evidence and address native restart/receipt gaps.
 
 P0 native Rust regression: after interrupted-turn restart, a stale Stop for the predecessor must not affect the successor PID or active identity; the successor must remain independently interruptible and produce its own terminal. Pending CI (Cargo unavailable locally). Next: validate counts and restart receipt persistence.
+
+P0 test repair: consume and verify the successor's queued synthetic activity before asserting its interruption terminal; otherwise the regression mistakes item.delta for the terminal. Pending Cargo/CI validation. Next: native restart receipt persistence and completed CI counts.
