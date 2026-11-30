@@ -1309,6 +1309,12 @@ describe("PaperclipRunnerToolAuthority", () => {
         changeSummary: "Initial plan",
       },
     };
+    await expect(authority.execute({
+      ...call,
+      callId: "invalid-create-revision",
+      arguments: { ...call.arguments, key: "invalid-create", baseRevisionId: "none", idempotencyKey: "invalid-create-revision" },
+    })).rejects.toThrow("send JSON null for baseRevisionId");
+    expect(await documentService(db).getIssueDocumentByKey(issueId, "invalid-create")).toBeNull();
     const first = await authority.execute(call);
     const replay = await authority.execute({
       ...call,
