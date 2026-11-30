@@ -64,3 +64,5 @@ Native terminal regression: after proven stalled-turn cancellation emits its ter
 ACPX watchdog: first stream event now transitions directly to the stream deadline without allocating and immediately clearing a redundant timer. Focused fake-timer regression added; pending CI. Next: native restart/receipt persistence and completed CI evidence.
 
 Transport classification regression: a provider disconnect before the stream deadline must retain its original error rather than become a stall; disposal must remove the timer. Pending CI. Next: native restart/receipt persistence and completed CI evidence.
+
+Receipt regression: disposing the inactivity watchdog must not discard an already outstanding provider terminal/usage result. Synthetic unit coverage pending CI; native restart/persistence remains unqualified.

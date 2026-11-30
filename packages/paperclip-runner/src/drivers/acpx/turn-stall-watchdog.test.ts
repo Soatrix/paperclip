@@ -108,3 +108,17 @@ it("preserves a transport failure before the stall deadline without synthesizing
     stall.dispose();
   }
 });
+
+it("preserves an outstanding provider receipt after watchdog disposal", async () => {
+  vi.useFakeTimers();
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => false);
+  let settle!: (receipt: { status: string; usage: { inputTokens: number } }) => void;
+  const provider = new Promise<{ status: string; usage: { inputTokens: number } }>(resolve => { settle = resolve; });
+  const waiting = stall.race(provider);
+  stall.dispose();
+  await vi.advanceTimersByTimeAsync(200);
+  const receipt = { status: "cancelled", usage: { inputTokens: 17 } };
+  settle(receipt);
+  await expect(waiting).resolves.toBe(receipt);
+  expect(vi.getTimerCount()).toBe(0);
+});
