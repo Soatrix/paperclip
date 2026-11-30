@@ -64,6 +64,10 @@ it.each(["settled", "unproven"])("native sidecar retains stalled turn until canc
     }
     expect(await send(5,"turn.start",{turnId:"replacement-turn",message:"Do not replay."})).toMatchObject({ok:false});
     expect(sidecar.pending(terminal)).toBe(0);
+    // A stale controller must not cancel or release another turn's fence.
+    expect(await send(6,"turn.cancel",{turnId:"wrong-turn",reason:"stale controller"})).toMatchObject({ok:false});
+    expect(await send(7,"turn.start",{turnId:"replacement-after-stale-cancel",message:"Do not replay."})).toMatchObject({ok:false});
+    expect(sidecar.pending(terminal)).toBe(0);
     if (mode === "settled") {
       writeFileSync(join(root,"allow-settlement"), "");
       expect(await sidecar.next(terminal)).toMatchObject({turnId:"stalled-turn",payload:{status:"cancelled"}});
