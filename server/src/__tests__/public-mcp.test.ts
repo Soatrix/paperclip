@@ -460,6 +460,95 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     }
   });
 
+  it.each([undefined, "paperclip:read"])("does not grant ongoing personal access for scope %s", async (scope) => {
+    const f = await fixture("member", false);
+    const client = await oauth.register({ client_name: "Short-lived client", redirect_uris: [redirectUri] }, randomUUID());
+    const app = express();
+    app.use(publicMcpIngressRoutes(oauth, vi.fn()));
+    const authorization = await request(app).get("/mcp/oauth/authorize").query({
+      client_id: client.client_id, redirect_uri: redirectUri, resource: config.resource,
+      response_type: "code", code_challenge: challenge, code_challenge_method: "S256",
+      ...(scope === undefined ? {} : { scope }),
+    });
+    expect(authorization.status).toBe(303);
+    const id = authorization.headers.location.split("/").at(-1)!;
+    expect(await oauth.describeRequest(id, f.actor, null)).toMatchObject({
+      offlineAccess: false, requestedWrite: false, requestedConfigure: false,
+    });
+    const consent = await oauth.consent(id, f.actor, { decision: "approve", companyId: f.company.id, allowWrites: false });
+    const issued = await request(app).post("/mcp/oauth/token").type("form").send({
+      grant_type: "authorization_code", client_id: client.client_id, redirect_uri: redirectUri,
+      resource: config.resource, code: new URL(consent.redirectUrl).searchParams.get("code")!,
+      code_verifier: verifier,
+    });
+    expect(issued.status).toBe(200);
+    expect(issued.body).toMatchObject({ scope: "paperclip:read", token_type: "Bearer", expires_in: 900 });
+    expect(issued.body).not.toHaveProperty("refresh_token");
+    const principal = await oauth.authenticate(issued.body.access_token);
+    expect(principal.grant.scopes).toEqual(["paperclip:read"]);
+    const stored = await db.select().from(mcpOauthTokens).where(eq(mcpOauthTokens.grantId, principal.grant.id));
+    expect(stored.map(token => token.kind)).toEqual(["access"]);
+    await db.update(mcpOauthTokens).set({ expiresAt: new Date(0) }).where(eq(mcpOauthTokens.id, stored[0]!.id));
+    const denied = await request(app).post("/mcp/paperclip").set("Authorization", `Bearer ${issued.body.access_token}`);
+    expect(denied.status).toBe(401);
+    const refresh = await request(app).post("/mcp/oauth/token").type("form").send({
+      grant_type: "refresh_token", client_id: client.client_id, resource: config.resource,
+      refresh_token: issued.body.access_token,
+    });
+    expect(refresh.status).toBe(400);
+    expect(refresh.body.error).toBe("invalid_grant");
+  });
+
+  it("renews explicitly consented personal access after expiry without expanding authority", async () => {
+    const f = await fixture("member", false);
+    const before = await oauth.authenticate(f.tokens.access_token);
+    expect(before.grant.scopes).toEqual(["paperclip:read", "offline_access"]);
+    await db.update(mcpOauthTokens).set({ expiresAt: new Date(0) })
+      .where(eq(mcpOauthTokens.tokenHash, hashMcpSecret(f.tokens.access_token)));
+    // Simulate a different server replica handling refresh after a 401.
+    const replica = createPublicMcpOAuth(db, config);
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const app = express();
+    app.use(express.json());
+    app.use(publicMcpIngressRoutes(replica, createPublicMcpExecutor(db, replica, dispatch)));
+    const rpc = (token: string) => request(app).post("/mcp/paperclip")
+      .set("Authorization", `Bearer ${token}`)
+      .set("Accept", "application/json, text/event-stream")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const expired = await rpc(f.tokens.access_token);
+    expect(expired.status).toBe(401);
+    expect(expired.headers["www-authenticate"]).toContain("offline_access");
+    const input = { grant_type: "refresh_token", client_id: f.client.client_id,
+      resource: config.resource, refresh_token: f.tokens.refresh_token! };
+    const exchange = (changes: Record<string, string> = {}) => request(app)
+      .post("/mcp/oauth/token").type("form").send({ ...input, ...changes });
+    const foreign = await exchange({ client_id: randomUUID() });
+    expect(foreign.status).toBe(400);
+    expect(foreign.body.error).toBe("invalid_grant");
+    const escalated = await exchange({ scope: "paperclip:read paperclip:write offline_access" });
+    expect(escalated.status).toBe(400);
+    expect(escalated.body.error).toBe("invalid_scope");
+    const next = await exchange();
+    expect(next.status).toBe(200);
+    expect(next.headers["cache-control"]).toBe("no-store");
+    expect(next.body.scope).toBe("paperclip:read offline_access");
+    expect(next.body.access_token).not.toBe(f.tokens.access_token);
+    expect(next.body.refresh_token).not.toBe(f.tokens.refresh_token);
+    const principal = await replica.authenticate(next.body.access_token);
+    expect(principal.grant.id).toBe(before.grant.id);
+    expect(principal.actor).toMatchObject({ userId: f.actor.userId, companyIds: [f.company.id], isInstanceAdmin: false });
+    const catalog = await rpc(next.body.access_token);
+    expect(catalog.status).toBe(200);
+    expect(catalog.body.result.tools).toHaveLength(publicMcpCapabilities.length);
+    expect(dispatch).not.toHaveBeenCalled();
+    const revoked = await request(app).post("/mcp/oauth/revoke").type("form").send({
+      client_id: f.client.client_id, token: next.body.refresh_token,
+    });
+    expect(revoked.status).toBe(200);
+    expect((await rpc(next.body.access_token)).status).toBe(401);
+    expect((await exchange({ refresh_token: next.body.refresh_token })).body.error).toBe("invalid_grant");
+  });
+
   it("rotates refresh tokens and persists revocation on replay", async () => {
     const f = await fixture();
     const refresh = { grant_type: "refresh_token", client_id: f.client.client_id, resource: config.resource, refresh_token: f.tokens.refresh_token };
