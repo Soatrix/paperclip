@@ -109,7 +109,28 @@ jobs:
           JS
       - name: ACPX cancellation and sidecar shutdown regression
         working-directory: packages/paperclip-runner
-        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts
+        run: |
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-native-results.json" src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts
+          node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/acpx-native-results.json', 'utf8'));
+          const required = [
+            'src/drivers/acpx/turn-cancellation.test.ts',
+            'src/cli/acpx-sidecar-shutdown.test.ts',
+            'src/drivers/acpx/turn-stall-watchdog.test.ts',
+            'src/cli/acpx-sidecar-watchdog.test.ts',
+          ];
+          for (const file of required) {
+            const suites = report.testResults.filter(suite => suite.name.replaceAll('\\\\', '/').endsWith('/' + file));
+            const tests = suites.flatMap(suite => suite.assertionResults);
+            const passed = tests.filter(test => test.status === 'passed').length;
+            const incomplete = tests.length - passed;
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, `ACPX \`${file}\`: ${passed} passed, ${incomplete} incomplete, ${tests.length} total\n`);
+            if (suites.length !== 1 || tests.length === 0 || incomplete !== 0) {
+              throw new Error('Missing, skipped, or failed ACPX regression suite: ' + file);
+            }
+          }
+          JS
       - name: Native Rust Codex and ACPX restart regression
         working-directory: packages/paperclip-runner
         run: cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test codex_provider --test acpx_warm_attachment --test acpx_provider_turns

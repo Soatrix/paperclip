@@ -56,3 +56,5 @@ Acceptance-bound watchdog regression: checks the wider start deadline and sticky
 Stream-stall fan-out regression: concurrent waits must receive the same failure; late provider rejection must not replace it. Synthetic test pending CI. Next: native provider-started cycle and restart receipt coverage.
 
 Native sidecar ownership regression: a mismatched controller cancellation during stalled cleanup must be denied without releasing the active-turn fence or emitting a terminal. Covers settled and unproven cleanup modes; pending CI. Next: provider-started cycles and restart receipts.
+
+CI evidence guard: require all four ACPX cancellation/sidecar/watchdog suites to execute at least one test with no incomplete assertions; record per-suite counts in the job summary. Pending CI validation. Next: inspect completed counts and continue native restart/receipt work.
