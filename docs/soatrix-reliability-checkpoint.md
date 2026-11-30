@@ -50,3 +50,5 @@ Extracted the common inactivity clock, bounded timer values to Node's supported 
 A local isolated Rust regression on 1e10f1ff reproduced a false reconciliation blocker when the provider delivered its matching turn/started notification after the stop fence. The follow-up compares that notification with the durable stop target. The same test passed after the change (one executed, 132 filtered). ACPX warm attachment passed 7/7 on the parent. Qualification is pending.
 
 Next action: review actual latest HEAD and CI for the added watchdog and ACPX turn suites. Verify the native sidecar watchdog candidate and implement coverage for provider-started cycles and Rust restart/receipt handling; verify test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.
+
+Acceptance-bound watchdog regression: checks the wider start deadline and sticky failure after late activity. Pending CI validation.

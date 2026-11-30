@@ -38,3 +38,21 @@ it("does not re-arm after disposal or a late prompt acknowledgement", async () =
   expect(vi.getTimerCount()).toBe(0);
   await expect(stall.race(Promise.resolve("settled"))).resolves.toBe("settled");
 });
+
+it("preserves the start deadline and sticky failure after late activity", async () => {
+  vi.useFakeTimers();
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => false);
+  try {
+    const failure = expect(stall.race(new Promise<never>(() => undefined))).rejects.toThrow("not accepted");
+    await vi.advanceTimersByTimeAsync(99);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await failure;
+    stall.markStarted();
+    stall.feed();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(stall.race(Promise.resolve("late"))).rejects.toThrow("not accepted");
+  } finally {
+    stall.dispose();
+  }
+});
