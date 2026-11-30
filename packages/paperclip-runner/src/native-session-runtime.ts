@@ -2773,7 +2773,15 @@ export async function executeNativeSession(
       // every retry. A replacement would archive that state and, with a pending
       // side-effecting call, could repeat or lose the external action. Stop here
       // for an operator regardless of the checkpoint's replacement policy.
-      if (recovery.failureClass === PROVIDER_SIDE_EFFECT_PENDING) {
+      // A missing *active* turn is not evidence that the turn did no work.
+      // The harness has already checked its durable result and provider history.
+      // Retain the checkpoint and use the existing operator reconciliation path
+      // rather than replaying an identical refusal or replacing unknown effects.
+      const activeTurnId = providerRecoveryCheckpoint.activeTurnId;
+      const missingActiveTurn = activeTurnId != null &&
+        (recovery.reason === `HarnessReconciliationError: persisted active turn ${activeTurnId} is missing from thread/read` ||
+         recovery.reason === `persisted active turn ${activeTurnId} is missing from thread/read`);
+      if (recovery.failureClass === PROVIDER_SIDE_EFFECT_PENDING || missingActiveTurn) {
         throw new NativeProviderSideEffectPendingError(recovery.reason ?? "unknown");
       }
       if (recovery.failureClass === PROVIDER_ATTACH_REFUSED) {

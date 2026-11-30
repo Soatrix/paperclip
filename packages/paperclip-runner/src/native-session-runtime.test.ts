@@ -6890,6 +6890,46 @@ describe("executeNativeSession recovery", () => {
     expect(openSession).not.toHaveBeenCalled();
   });
 
+  it.each(["same_session_only", "allow_replacement_after_resume_failure", "allow_replacement_after_governed_wait"] as const)(
+    "holds an unknown missing active turn without replay or replacement (%s)", async (providerRecoveryPolicy) => {
+      const checkpoint: PersistedNativeSession = {
+        backendKind: "mock", sessionId: "driver-missing-active", identity,
+        providerSessionId: "provider-missing-active", providerRecoveryPolicy,
+        cursor: "0", activeTurnId: "turn-missing-active",
+        pendingRuntimeRequests: [], lineage: [],
+      };
+      const openRun = vi.fn(async () => undefined);
+      const completeRun = vi.fn(async () => undefined);
+      const openSession = vi.fn();
+      const openReplacementSession = vi.fn();
+      const recoverSession = vi.fn(async () => ({
+        recovered: false as const,
+        reason: "HarnessReconciliationError: persisted active turn turn-missing-active is missing from thread/read",
+      }));
+      const backend: NativeSessionBackend = {
+        descriptor: async () => ({ kind: "mock", name: "missing-turn", version: "1",
+          capabilities: { resume: true, typedEvents: true, steering: false, interruption: true, structuredResult: true } }),
+        openSession, openReplacementSession, recoverSession,
+      };
+      const port: ControlPlanePort = {
+        openRun, completeRun,
+        async loadSessionCheckpoint() { return structuredClone(checkpoint); },
+        async checkpointSession() {},
+        async appendEvent() { throw new Error("unexpected event"); },
+        async replayEvents() { return { events: [], highestContiguousSourceSeq: 0 }; },
+      };
+      await expect(executeNativeSession({
+        input, backend, controlPlane: port,
+        runnerInstanceId: "runner-recovery", controlPlaneInstanceId: "control-recovery",
+      })).rejects.toBeInstanceOf(NativeProviderSideEffectPendingError);
+      expect(recoverSession).toHaveBeenCalledOnce();
+      expect(openRun).not.toHaveBeenCalled();
+      expect(completeRun).not.toHaveBeenCalled();
+      expect(openSession).not.toHaveBeenCalled();
+      expect(openReplacementSession).not.toHaveBeenCalled();
+    },
+  );
+
   it("types a runner-proven incompatible session when same-session recovery is required", async () => {
     for (const providerRecoveryPolicy of ["same_session_only", "allow_replacement_after_governed_wait"] as const) {
       const checkpoint: PersistedNativeSession = {
