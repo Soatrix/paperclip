@@ -29,6 +29,10 @@ Run [46411530966](https://github.com/Soatrix/paperclip/actions/runs/46411530966)
 
 Commit db3615eef947 adds a TypeScript ACPX stall watchdog with separate start/stream bounds and cancellation gating. It does not establish equivalent coverage in the Rust ACPX sidecar path. The follow-up CI change explicitly runs the four watchdog tests and fails if any named test does not execute successfully, adds cancellation and shutdown tests, and runs Rust ACPX provider-turn tests. Results are pending on the follow-up revision.
 
+### Concurrent Stop regression candidate
+
+Added a synthetic cancellation regression for concurrent, repeated and late Stop requests: one provider cancellation, one owned runtime retirement, first reason retained, and no terminal before cleanup settles. Execution is pending CI; this does not prove server/controller or restart-level exact-once behavior.
+
 ## Remaining work
 
 - #17516: examine stop receipt retention in Rust Codex provider, and analogous ACPX sidecar/runner path; need synthetic interrupted-turn test and reliable ownership/terminal receipts. The containment patch above is deliberately conservative.
