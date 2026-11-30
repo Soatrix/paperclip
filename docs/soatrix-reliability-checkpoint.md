@@ -74,3 +74,5 @@ P0 native Rust regression: after interrupted-turn restart, a stale Stop for the 
 P0 test repair: consume and verify the successor's queued synthetic activity before asserting its interruption terminal; otherwise the regression mistakes item.delta for the terminal. Pending Cargo/CI validation. Next: native restart receipt persistence and completed CI counts.
 
 P0 native Rust terminal boundary: reject duplicate successor Stop after its terminal without changing process identity or restoring active-turn ownership. Pending Cargo/CI validation. Next: durable restart receipt persistence and completed suite counts.
+
+P0 native Rust overlap regression: an active restarted successor rejects a third turn without changing PID or ownership, and remains independently interruptible. Pending Cargo/CI validation. Next: durable restart receipt persistence and completed branch CI evidence.
