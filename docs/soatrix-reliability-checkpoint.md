@@ -32,3 +32,5 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 4. Verify deployment and rollback against fresh restorable database and volume backups. Publish a matched, digest-pinned GHCR release candidate only after critical tests and smoke checks pass on its exact SHA. Keep stable promotion and production changes subject to separate authorization.
 
 Use disposable fixtures, no live provider calls, and public-safe diagnostics only.
+
+OAuth follow-up: refresh requests that explicitly repeat the consented scope set in a different order previously failed. The new implementation compares case-sensitive tokens without granting additional scopes. PostgreSQL integration coverage exercises reordering, expansion, reduction and case changes. This applies only to issued refresh tokens; real ChatGPT requests omitting offline_access still require live verification.

@@ -705,8 +705,13 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
           // Access tokens still expire, refresh still rotates, and replay still revokes.
           if (token.expiresAt ? token.expiresAt <= new Date() : !dotAgentConnection || grant.purpose !== "agent") return null;
           await actorForGrant(grant, tx as unknown as Db);
-          if (input.scope !== undefined && input.scope !== grant.scopes.join(" ")) {
-            throw new McpOAuthError("invalid_scope", "Refresh cannot change the consented scopes; reconnect instead.");
+          if (input.scope !== undefined) {
+            // RFC 6749 section 3.3 defines scope tokens as case-sensitive and unordered.
+            const requested = typeof input.scope === "string" && input.scope.length <= 200
+              ? new Set(input.scope.split(" ")) : null;
+            if (!requested || requested.size !== grant.scopes.length || !grant.scopes.every(scope => requested.has(scope))) {
+              throw new McpOAuthError("invalid_scope", "Refresh cannot change the consented scopes; reconnect instead.");
+            }
           }
           await tx.update(mcpOauthTokens).set({ usedAt: new Date() }).where(eq(mcpOauthTokens.id, token.id));
           return issueTokens(tx as unknown as Db, grant);

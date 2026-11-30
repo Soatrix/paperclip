@@ -460,6 +460,20 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     }
   });
 
+  it("rotates with reordered scope tokens while rejecting changes to the consented set", async () => {
+    const f = await fixture();
+    const refresh = { grant_type: "refresh_token", client_id: f.client.client_id, resource: config.resource, refresh_token: f.tokens.refresh_token };
+    for (const scope of ["paperclip:read", f.tokens.scope + " unknown", f.tokens.scope.toUpperCase()]) {
+      await expect(oauth.token({ ...refresh, scope })).rejects.toMatchObject({ code: "invalid_scope" });
+    }
+    const reordered = f.tokens.scope.split(" ").reverse().join(" ");
+    expect(reordered).not.toBe(f.tokens.scope);
+    const next = await oauth.token({ ...refresh, scope: reordered });
+    expect(next.scope).toBe(f.tokens.scope);
+    expect(next.refresh_token).toBeTruthy();
+    expect(next.refresh_token).not.toBe(f.tokens.refresh_token);
+  });
+
   it("rotates refresh tokens and persists revocation on replay", async () => {
     const f = await fixture();
     const refresh = { grant_type: "refresh_token", client_id: f.client.client_id, resource: config.resource, refresh_token: f.tokens.refresh_token };
