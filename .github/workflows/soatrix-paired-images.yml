@@ -20,7 +20,14 @@ jobs:
       - name: Build both images from the checkout and bind the runner target to the server
         run: |
           set -euo pipefail
-          inputs=$(node scripts/runner-image-identity.mjs)
+          # Hash the exact Docker-filtered context, not the host checkout.
+          # The latter can include files excluded by .dockerignore.
+          identity_dir="$RUNNER_TEMP/runner-identity"
+          docker buildx build --platform linux/amd64 --target runner-artifacts-identity \
+            --output "type=local,dest=$identity_dir" .
+          inputs=$(jq -er '.digest | select(type == "string" and test("^[0-9a-f]{64}$"))' \
+            "$identity_dir/runner-image-identity.json")
+          printf 'Docker-context runner inputs: %s\n' "$inputs"
           cat > "$RUNNER_TEMP/paired.hcl" <<EOF
           group "default" { targets = ["runner", "server"] }
           target "runner" {

@@ -24,6 +24,9 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 - [PostgreSQL 18 qualification](https://github.com/Soatrix/paperclip/actions/runs/46520256540) on 8935042d passed 12/12 tests across two suites using PostgreSQL 18.7 clients and disposable source/restore databases. The GitHub comparison from the deployed code at 429a004d through 8935042d showed zero migration changes.
 - [Paired image build](https://github.com/Soatrix/paperclip/actions/runs/46520561427) exercises both Docker targets on 1edd5663. That rehearsal predates the provider-started cleanup fence. Check actual results before using it as evidence.
 
+- [Run 46521211922](https://github.com/Soatrix/paperclip/actions/runs/46521211922) on daf08142 passed all qualification steps: 687 server, 13 selected cancellation (1,559 excluded), 384 reconciliation, 4 selected watchdog (119 excluded), 39 ACPX cancellation/sidecar, 131 parent Rust Codex plus both separately executed subprocess helpers, 7 ACPX warm attachment, and 31 ACPX Rust tests.
+- [Paired image run 46520561427](https://github.com/Soatrix/paperclip/actions/runs/46520561427) failed the existing runner identity guard: the checkout digest (98088d4f…) differed from the Docker context digest (ef01acae…). The workflow now exports the canonical identity from the Dockerfile's runner-artifacts-identity target before baking the paired images. The guard remains enforced; image and smoke qualification are still pending.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.
