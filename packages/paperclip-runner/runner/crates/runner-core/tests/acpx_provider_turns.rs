@@ -1097,6 +1097,13 @@ fn an_interrupted_or_retired_turn_restarts_at_the_next_turn_start() {
         terminal.last(),
         Some(AcpxProviderStateEvent::TurnTerminal { turn_id, .. }) if turn_id == "turn-2"
     ));
+    assert!(session.state().active_turn_id().is_none());
+    let settled_pid = session.process_id();
+    assert!(session
+        .interrupt_turn("turn-2", "duplicate stop after terminal")
+        .is_err());
+    assert_eq!(session.process_id(), settled_pid);
+    assert!(session.state().active_turn_id().is_none());
     session.shutdown("test complete").unwrap();
 
     let mut retired = AcpxProviderSession::start(&config("turns-retired")).unwrap();

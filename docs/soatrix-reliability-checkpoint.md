@@ -72,3 +72,5 @@ Native Rust CI evidence: run Codex provider, ACPX warm attachment, and provider-
 P0 native Rust regression: after interrupted-turn restart, a stale Stop for the predecessor must not affect the successor PID or active identity; the successor must remain independently interruptible and produce its own terminal. Pending CI (Cargo unavailable locally). Next: validate counts and restart receipt persistence.
 
 P0 test repair: consume and verify the successor's queued synthetic activity before asserting its interruption terminal; otherwise the regression mistakes item.delta for the terminal. Pending Cargo/CI validation. Next: native restart receipt persistence and completed CI counts.
+
+P0 native Rust terminal boundary: reject duplicate successor Stop after its terminal without changing process identity or restoring active-turn ownership. Pending Cargo/CI validation. Next: durable restart receipt persistence and completed suite counts.
