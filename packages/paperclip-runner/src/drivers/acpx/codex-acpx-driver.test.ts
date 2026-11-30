@@ -735,6 +735,218 @@ describe("Codex ACPX harness driver", () => {
     await session.close({ reason: "cancelled" });
   });
 
+  it("fails a stalled provider turn only after its cancellation settles", async () => {
+    const cancellationGate = deferred<void>();
+    const fixture = driverFixture(
+      {},
+      {
+        turnStallTimeoutMs: 25,
+        runtimeEventFailure: new Promise<never>(() => undefined),
+        cancel: () => cancellationGate.promise,
+      },
+    );
+    const session = await fixture.driver.openSession({
+      runId: "run-stalled-turn",
+      normalizedSessionId: "session-1",
+      workingDirectory: "/workspace",
+    });
+    const emitted: PrpEvent[] = [];
+    const terminal = (async () => {
+      for await (const event of session.events()) {
+        emitted.push(event);
+        if (event.eventType === "turn.failed") return;
+      }
+    })();
+    const { turnId } = await session.startTurn({
+      message: { role: "user", text: "Complete the task." },
+    });
+
+    await vi.waitFor(() =>
+      expect(fixture.lastTurn?.cancel).toHaveBeenCalledOnce(),
+    );
+    // The stall itself must not release ownership: the terminal stays withheld
+    // until cancellation proves the provider terminal or runtime retirement.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(emitted.some((event) => event.eventType === "turn.failed")).toBe(
+      false,
+    );
+    await expect(session.snapshot()).resolves.toMatchObject({
+      activeTurnId: turnId,
+    });
+
+    cancellationGate.resolve();
+    await terminal;
+    const failure = emitted.find((event) => event.eventType === "turn.failed");
+    expect(failure?.payload).toMatchObject({
+      status: "failed",
+      error: { code: "acpx_turn_stalled" },
+    });
+    expect(
+      emitted.some(
+        (event) =>
+          event.eventType === "provider.notice.recorded" &&
+          event.payload.category === "acpx_turn_failed",
+      ),
+    ).toBe(true);
+    await expect(session.snapshot()).resolves.toMatchObject({
+      activeTurnId: null,
+    });
+    expect(fixture.lastTurn?.cancel).toHaveBeenCalledOnce();
+    await session.close({ reason: "stall settlement verified" });
+  });
+
+  it("keeps the checkpoint when a stalled provider's termination cannot be proven", async () => {
+    const fixture = driverFixture(
+      {},
+      {
+        turnStallTimeoutMs: 25,
+        runtimeEventFailure: new Promise<never>(() => undefined),
+        cancel: async () => {
+          throw new Error("provider is still running");
+        },
+      },
+    );
+    const session = await fixture.driver.openSession({
+      runId: "run-unproven-stall",
+      normalizedSessionId: "session-1",
+      workingDirectory: "/workspace",
+    });
+    const unproven = (async () => {
+      for await (const event of session.events()) {
+        if (
+          event.eventType === "harness.diagnostic" &&
+          event.payload.code === "acpx_turn_stall_cleanup_unproven"
+        ) {
+          return event;
+        }
+        if (event.eventType === "turn.failed") {
+          throw new Error("a stalled turn must not settle before cleanup proof");
+        }
+      }
+      throw new Error("event stream closed before the cleanup diagnostic");
+    })();
+    const { turnId } = await session.startTurn({
+      message: { role: "user", text: "Complete the task." },
+    });
+
+    const diagnostic = await unproven;
+    expect(String(diagnostic.payload.message)).toContain(
+      "could not be proven",
+    );
+    await expect(session.snapshot()).resolves.toMatchObject({
+      activeTurnId: turnId,
+    });
+    await expect(
+      session.startTurn({ message: { role: "user", text: "Replacement." } }),
+    ).rejects.toThrow("already has an active turn");
+
+    await session.close({ reason: "contained stalled provider" });
+  });
+
+  it("defers the stall watchdog while a runtime input is pending", async () => {
+    const fixture = driverFixture(
+      {},
+      {
+        turnStallTimeoutMs: 30,
+        runtimeEventFailure: new Promise<never>(() => undefined),
+      },
+    );
+    const session = await fixture.driver.openSession({
+      runId: "run-input-blocked",
+      normalizedSessionId: "session-1",
+      workingDirectory: "/workspace",
+    });
+    const created = collectUntil(session.events(), "runtime_request.created");
+    const { turnId } = await session.startTurn({
+      message: { role: "user", text: "Wait for input." },
+    });
+    const onElicitation = fixture.host.startTurn.mock.calls[0]![0].onElicitation!;
+    const providerResponse = onElicitation(
+      {
+        mode: "form",
+        requestedSchema: {
+          type: "object",
+          properties: { value: { type: "string" } },
+        },
+      },
+      {
+        requestId: "rpc-stall-deferral",
+        signal: new AbortController().signal,
+        responseDelivery: Promise.resolve(),
+      },
+    );
+    await created;
+
+    // Outlast several full stall windows: a durably pending input is a
+    // legitimately blocked turn, not a stalled generation.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(session.pendingRuntimeRequests!()).toHaveLength(1);
+    expect(fixture.lastTurn?.cancel).not.toHaveBeenCalled();
+    await expect(session.snapshot()).resolves.toMatchObject({
+      activeTurnId: turnId,
+    });
+
+    const failure = collectUntil(session.events(), "turn.failed");
+    const request = session.pendingRuntimeRequests!()[0]!;
+    await session.resolveRuntimeRequest!({
+      requestId: request.requestId,
+      turnId,
+      resolution: { action: "cancel" },
+    });
+    await expect(providerResponse).resolves.toEqual({ action: "cancel" });
+    await expect(failure).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: "turn.failed",
+          payload: expect.objectContaining({
+            error: expect.objectContaining({ code: "acpx_turn_stalled" }),
+          }),
+        }),
+      ]),
+    );
+    await session.close({ reason: "deferred stall verified" });
+  });
+
+  it("treats steady provider streaming as activity rather than a stall", async () => {
+    const fixture = driverFixture(
+      {},
+      {
+        turnStallTimeoutMs: 80,
+        runtimeEventsFactory: async function* () {
+          for (let index = 0; index < 6; index += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            yield {
+              type: "text_delta" as const,
+              text: ".",
+              stream: "output" as const,
+            };
+          }
+          await new Promise<never>(() => undefined);
+        },
+      },
+    );
+    const session = await fixture.driver.openSession({
+      runId: "run-steady-stream",
+      normalizedSessionId: "session-1",
+      workingDirectory: "/workspace",
+    });
+    await session.startTurn({
+      message: { role: "user", text: "Keep streaming." },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(fixture.lastTurn?.cancel).not.toHaveBeenCalled();
+    expect(
+      (await session.transcript!()).events.some(
+        (event) => event.eventType === "turn.failed",
+      ),
+    ).toBe(false);
+    await expect(session.snapshot()).resolves.toMatchObject({
+      activeTurnId: expect.any(String),
+    });
+    await session.close({ reason: "streaming activity verified" });
+  });
+
   it("emits an interrupted terminal before closing an active stream", async () => {
     const fixture = driverFixture();
     const session = await fixture.driver.openSession({
@@ -3082,10 +3294,14 @@ function driverFixture(
   overrides: Partial<CodexAcpxDriverOptions> = {},
   fixtureOptions: {
     runtimeEvents?: readonly AcpRuntimeEvent[];
+    runtimeEventsFactory?: () => AsyncIterable<AcpRuntimeEvent>;
     runtimeEventFailure?: Promise<never>;
     closeSettlementTimeoutMs?: number;
     maxBufferedEvents?: number;
     terminalEventReserve?: number;
+    turnStallTimeoutMs?: number;
+    turnStartTimeoutMs?: number;
+    cancel?: () => Promise<void>;
     openHost?: NonNullable<CodexAcpxDriverDependencies["openHost"]>;
     readRecoveryWorkspace?: NonNullable<
       CodexAcpxDriverDependencies["readRecoveryWorkspace"]
@@ -3098,19 +3314,25 @@ function driverFixture(
   openHost: ReturnType<typeof vi.fn>;
   readRecoveryWorkspace: ReturnType<typeof vi.fn>;
   hostOptions: OpenAcpxRuntimeHostOptions | null;
+  lastTurn: AcpxRuntimeTurn | null;
   finishTurn(result: Awaited<AcpxRuntimeTurn["result"]>): void;
 } {
   let turnCount = 0;
+  let lastTurn: AcpxRuntimeTurn | null = null;
   let activeResult: ReturnType<
     typeof deferred<Awaited<AcpxRuntimeTurn["result"]>>
   > | null = null;
   const createTurn = (): AcpxRuntimeTurn => {
     activeResult = deferred<Awaited<AcpxRuntimeTurn["result"]>>();
-    return {
+    lastTurn = {
       requestId: `provider-turn-${++turnCount}`,
       promptStarted: Promise.resolve(),
       events: {
         async *[Symbol.asyncIterator]() {
+          if (fixtureOptions.runtimeEventsFactory) {
+            yield* fixtureOptions.runtimeEventsFactory();
+            return;
+          }
           yield* fixtureOptions.runtimeEvents ?? [
             {
               type: "text_delta" as const,
@@ -3137,9 +3359,10 @@ function driverFixture(
         },
       },
       result: activeResult.promise,
-      cancel: vi.fn(async () => undefined),
+      cancel: vi.fn(fixtureOptions.cancel ?? (async () => undefined)),
       closeStream: vi.fn(async () => undefined),
     };
+    return lastTurn;
   };
   const host = fakeHost(createTurn, () =>
     activeResult?.resolve({
@@ -3165,6 +3388,8 @@ function driverFixture(
     closeSettlementTimeoutMs: fixtureOptions.closeSettlementTimeoutMs,
     maxBufferedEvents: fixtureOptions.maxBufferedEvents,
     terminalEventReserve: fixtureOptions.terminalEventReserve,
+    turnStallTimeoutMs: fixtureOptions.turnStallTimeoutMs,
+    turnStartTimeoutMs: fixtureOptions.turnStartTimeoutMs,
   };
   const driver = new CodexAcpxDriver(
     {
@@ -3189,6 +3414,9 @@ function driverFixture(
     readRecoveryWorkspace,
     get hostOptions() {
       return hostOptions;
+    },
+    get lastTurn() {
+      return lastTurn;
     },
     finishTurn(result) {
       if (!activeResult) throw new Error("No active fixture turn");
