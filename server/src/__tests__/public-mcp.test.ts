@@ -106,7 +106,9 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
       expect(metadata.body.resource).toBe(config.resource);
       expect(select).not.toHaveBeenCalled();
       expect((await request(app).get("/mcp/setup.md")).status).toBe(200);
-      expect((await request(app).post("/mcp/paperclip")).status).toBe(401);
+      const challenge = await request(app).post("/mcp/paperclip");
+      expect(challenge.status).toBe(401);
+      expect(challenge.headers["www-authenticate"]).toContain('scope="paperclip:read paperclip:write paperclip:configure offline_access"');
     } finally {
       select.mockRestore();
     }
