@@ -62,3 +62,5 @@ CI evidence guard: require all four ACPX cancellation/sidecar/watchdog suites to
 Native terminal regression: after proven stalled-turn cancellation emits its terminal, a late duplicate Stop must be rejected and must not emit a second terminal. Pending CI; next verify native restart/receipt persistence.
 
 ACPX watchdog: first stream event now transitions directly to the stream deadline without allocating and immediately clearing a redundant timer. Focused fake-timer regression added; pending CI. Next: native restart/receipt persistence and completed CI evidence.
+
+Transport classification regression: a provider disconnect before the stream deadline must retain its original error rather than become a stall; disposal must remove the timer. Pending CI. Next: native restart/receipt persistence and completed CI evidence.

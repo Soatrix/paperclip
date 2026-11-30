@@ -92,3 +92,19 @@ it("arms exactly one stream deadline for the first provider event", () => {
     stall.dispose();
   }
 });
+
+it("preserves a transport failure before the stall deadline without synthesizing a stall", async () => {
+  vi.useFakeTimers();
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => false);
+  const transport = new Error("synthetic provider disconnect");
+  try {
+    stall.markStarted();
+    await vi.advanceTimersByTimeAsync(49);
+    await expect(stall.race(Promise.reject(transport))).rejects.toBe(transport);
+    stall.dispose();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    stall.dispose();
+  }
+});
