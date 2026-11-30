@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { recordSidecarShutdownThenQueue, sidecarShutdownSnapshot } from "./acpx-sidecar-shutdown.js";
+import { AcpxTurnStallWatchdog, AcpxTurnStalledError, ACPX_TURN_STALL_TIMEOUT_MS, ACPX_TURN_START_TIMEOUT_MS, TURN_STALL_TIMEOUT_ENV, TURN_START_TIMEOUT_ENV, environmentTimeoutMs } from "../drivers/acpx/turn-stall-watchdog.js";
 import { RUNNER_TOOL_BRIDGE_DIAGNOSTIC_CODE } from "../drivers/tool-input-coercion.js";
 import { classifyClaudeStatusBanner } from "../drivers/acpx/claude-status-banners.js";
 import { resolveGrokDisableWebSearch } from "../drivers/acpx/grok-web-search.js";
@@ -828,10 +829,49 @@ async function pumpTurn(
   sessionFailure: { value?: AcpxTerminalSessionFailure } = {},
 ): Promise<void> {
   let terminal: Record<string, unknown>;
+  let cancellationStarted = false;
+  let holdTurn = false;
+  const stall = new AcpxTurnStallWatchdog(
+    environmentTimeoutMs(process.env, TURN_STALL_TIMEOUT_ENV) ?? ACPX_TURN_STALL_TIMEOUT_MS,
+    environmentTimeoutMs(process.env, TURN_START_TIMEOUT_ENV) ?? ACPX_TURN_START_TIMEOUT_MS,
+    () => closing || shutdownRequested || outputFailed || process.stdout.writableNeedDrain
+      || tools.size > 0 || inputs.size > 0 || permissions.size > 0 || normalizingTools.size > 0,
+  );
+  void runtimeTurn.promptStarted.then(() => stall.markStarted(), () => undefined);
+  const iterator = runtimeTurn.events[Symbol.asyncIterator]();
+  const awaitProvider = async <T>(pending: Promise<T>): Promise<T> => {
+    if (cancellationStarted) return pending;
+    try {
+      return await stall.race(pending);
+    } catch (error) {
+      if (!(error instanceof AcpxTurnStalledError)) throw error;
+      cancellationStarted = true;
+      stall.dispose();
+      diagnostic("acpx_turn_stall_detected", safeMessage(error));
+      try {
+        // The managed runtime cancel waits for terminal evidence or owned
+        // retirement. A mere acknowledgement is not proof of termination.
+        await runtimeTurn.cancel({ reason: error.message });
+      } catch (cleanupError) {
+        holdTurn = true;
+        diagnostic("acpx_turn_stall_cleanup_unproven", safeMessage(cleanupError));
+        throw cleanupError;
+      }
+      // Drain the original pending read and result rather than starting
+      // another iterator or inventing a terminal. Preserve provider receipts.
+      return pending;
+    }
+  };
   try {
     const step = createRuntimeEventStep(currentTurnId, toolEvidence);
-    for await (const event of runtimeTurn.events) step.accept(event);
-    const result = await runtimeTurn.result;
+    for (;;) {
+      const next = await awaitProvider(iterator.next());
+      if (next.done) break;
+      stall.feed();
+      step.accept(next.value);
+    }
+    const result = await awaitProvider(runtimeTurn.result);
+    stall.dispose();
     if (result.status === "completed") step.settle();
     await drainExtensions();
     try {
@@ -864,6 +904,7 @@ async function pumpTurn(
     }
     terminal = openParams ? acpxTerminalResult(result, openParams.agent, process.env, sessionFailure.value) : boundedSidecarValue(result);
   } catch (error) {
+    if (holdTurn) return; // Keep the binding for explicit reconciliation.
     terminal = {
       status: "failed",
       error: {
@@ -874,8 +915,12 @@ async function pumpTurn(
       },
     };
   } finally {
-    rejectTurnWaiters(currentTurnId, "ACPX turn became terminal");
-    if (turnId === currentTurnId) turnId = null;
+    stall.dispose();
+    if (!holdTurn) {
+      void iterator.return?.().catch(() => undefined);
+      rejectTurnWaiters(currentTurnId, "ACPX turn became terminal");
+      if (turnId === currentTurnId) turnId = null;
+    }
   }
   emitSettledTurnTerminal(currentTurnId, terminal, activeHost);
 }

@@ -1,0 +1,40 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { AcpxTurnStallWatchdog, positiveTimeoutMs } from "./turn-stall-watchdog.js";
+
+afterEach(() => vi.useRealTimers());
+
+it("does not convert out-of-range configured timeouts to a 1 ms timer", () => {
+  expect(positiveTimeoutMs(3_000_000_000)).toBe(2_147_483_647);
+  expect(positiveTimeoutMs(0.1)).toBe(1);
+});
+
+it("defers the start and stream clocks while blocked and re-arms on activity", async () => {
+  vi.useFakeTimers();
+  let blocked = true;
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => blocked);
+  try {
+    await vi.advanceTimersByTimeAsync(200);
+    blocked = false;
+    stall.markStarted();
+    for (let index = 0; index < 10; index++) {
+      await expect(stall.race(Promise.resolve(index))).resolves.toBe(index);
+      await vi.advanceTimersByTimeAsync(40);
+      stall.feed();
+    }
+    const failure = expect(stall.race(new Promise<never>(() => undefined))).rejects.toThrow("no stream events");
+    await vi.advanceTimersByTimeAsync(50);
+    await failure;
+  } finally {
+    stall.dispose();
+  }
+});
+
+it("does not re-arm after disposal or a late prompt acknowledgement", async () => {
+  vi.useFakeTimers();
+  const stall = new AcpxTurnStallWatchdog(50, 100, () => false);
+  stall.dispose();
+  stall.markStarted();
+  stall.feed();
+  expect(vi.getTimerCount()).toBe(0);
+  await expect(stall.race(Promise.resolve("settled"))).resolves.toBe("settled");
+});

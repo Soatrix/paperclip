@@ -33,10 +33,14 @@ Commit db3615eef947 adds a TypeScript ACPX stall watchdog with separate start/st
 
 Added a synthetic cancellation regression for concurrent, repeated and late Stop requests: one provider cancellation, one owned runtime retirement, first reason retained, and no terminal before cleanup settles. Execution is pending CI; this does not prove server/controller or restart-level exact-once behavior.
 
+### Native sidecar stall candidate
+
+Extracted the common inactivity clock, bounded timer values to Node's supported range, and removed the per-event accumulation of reactions on a never-settled watchdog promise. The native sidecar's controller-started turn pump now defers during pending inputs/tools, output backpressure and shutdown, requests managed cancellation on expiry, drains the original provider result after proven settlement, and retains the active binding if cleanup fails. Synthetic sidecar process tests cover proven and unproven cancellation; shared clock tests cover deferral and late acknowledgements. All new tests are pending CI. Provider-started Claude cycles, Rust controller start-request bounds, and full restart/receipt integration remain separate qualification work.
+
 ## Remaining work
 
 - #17516: examine stop receipt retention in Rust Codex provider, and analogous ACPX sidecar/runner path; need synthetic interrupted-turn test and reliable ownership/terminal receipts. The containment patch above is deliberately conservative.
-- #18946: review the integrated TS watchdog for cancellation/receipt and backpressure behavior. Implement and test equivalent safe handling in the actual Rust ACPX sidecar path; the TS driver does not cover all native execution.
+- #18946: review the integrated TS watchdog for cancellation/receipt and backpressure behavior. Validate the new controller-started sidecar watchdog, then address provider-started Claude cycles and Rust controller request/ownership bounds; the TS driver alone does not cover all native execution.
 - Confirm real error propagation, saved-work recovery and exact-once semantics through server/runner integration.
 - Verify retry limits and ownership under concurrent scheduler activity; verify remaining 403 responses from specific redacted endpoints.
 - OAuth: metadata corrected, but client must request/consent to offline_access. Never silently grant it. Verify client behavior end-to-end.
@@ -45,4 +49,4 @@ Added a synthetic cancellation regression for concurrent, repeated and late Stop
 
 A local isolated Rust regression on 1e10f1ff reproduced a false reconciliation blocker when the provider delivered its matching turn/started notification after the stop fence. The follow-up compares that notification with the durable stop target. The same test passed after the change (one executed, 132 filtered). ACPX warm attachment passed 7/7 on the parent. Qualification is pending.
 
-Next action: review actual latest HEAD and CI for the added watchdog and ACPX turn suites. Continue independent implementation of the Rust ACPX sidecar watchdog, preserving terminal/usage receipts and ownership on unproven cleanup; verify test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.
+Next action: review actual latest HEAD and CI for the added watchdog and ACPX turn suites. Verify the native sidecar watchdog candidate and implement coverage for provider-started cycles and Rust restart/receipt handling; verify test counts and skips. Keep the existing stop fence for unknown, missing, or conflicting identities. Advance the remaining objectives above and verify disposable PostgreSQL restore and paired image digests before RC publication. No private operational information belongs in this public repo.

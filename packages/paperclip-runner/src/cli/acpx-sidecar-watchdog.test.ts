@@ -1,0 +1,78 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { ACPX_SIDECAR_PROTOCOL_VERSION } from "../drivers/acpx/sidecar-protocol.js";
+import { initializeRequest, SidecarProcess } from "../test-support/acpx-sidecar-process.js";
+
+it.each(["settled", "unproven"])("native sidecar retains stalled turn until cancellation is %s", async mode => {
+  const root = mkdtempSync(join(tmpdir(), "acpx-watchdog-"));
+  const loader = join(root, "loader.mjs"), fixture = join(root, "host.mjs");
+  const base = new URL("../test-support/acpx-blocked-output-host.mjs", import.meta.url).href;
+  writeFileSync(fixture, `import { AcpxRuntimeHost as Base } from ${JSON.stringify(base)};
+    import { existsSync } from "node:fs";
+    import { join } from "node:path";
+    export class AcpxRuntimeHost extends Base {
+      static async open(options) {
+        const host = await Base.open(options);
+        Object.setPrototypeOf(host, this.prototype);
+        return host;
+      }
+      isClosed() { return this.closed; }
+      startTurn({requestId}) {
+        const host = this;
+        return {
+          requestId, promptStarted: Promise.resolve(), result: host.result,
+          events: (async function* () { await host.result; })(),
+          cancel: async () => {
+            if (process.env.TEST_STALL_MODE === "unproven") throw new Error("cleanup unproven");
+            while (!existsSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"allow-settlement"))) {
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            host.settle({status:"cancelled",stopReason:"cancelled_after_runtime_close"});
+          },
+        };
+      }
+    }`);
+  writeFileSync(loader, `import { registerHooks } from "node:module"; import { pathToFileURL } from "node:url";
+    registerHooks({resolve(specifier,context,next){
+      if(context.parentURL?.includes("/acpx-runtime-sidecar.") && specifier.endsWith("/runtime-host.js"))
+        return {url:pathToFileURL(${JSON.stringify(fixture)}).href,shortCircuit:true};
+      return next(specifier,context);
+    }});`);
+  const sidecar = new SidecarProcess({loader, environment: {
+    PAPERCLIP_TEST_OUTPUT_ROOT: root, TEST_STALL_MODE: mode,
+    PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS: "100", PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS: "1000",
+  }});
+  const send = async (id: number, command: string, params: Record<string, unknown>) => {
+    sidecar.write({protocolVersion: ACPX_SIDECAR_PROTOCOL_VERSION, id, command, params});
+    return sidecar.next(frame => frame.id === id);
+  };
+  const diagnostic = (code: string) => (frame: Record<string, unknown>) =>
+    frame.eventType === "runtime.diagnostic" && (frame.payload as Record<string, unknown>).code === code;
+  const terminal = (frame: Record<string, unknown>) => frame.eventType === "runtime.turn_terminal";
+  try {
+    sidecar.write(initializeRequest(1,"codex"));
+    expect(await sidecar.next(frame => frame.id === 1)).toMatchObject({ok:true});
+    expect(await send(2,"session.open",{agent:"codex",model:"gpt-5.6-sol",runtimeDirectory:root,workingDirectory:root,
+      normalizedSessionId:"watchdog-session",permissionMode:"deny-all",systemInstructions:"Synthetic stall.",tools:[]})).toMatchObject({ok:true});
+    expect(await send(3,"run.attach",{runId:"watchdog-run",catalogRevision:1,tools:[]})).toMatchObject({ok:true});
+    expect(await send(4,"turn.start",{turnId:"stalled-turn",message:"Wait."})).toMatchObject({ok:true});
+    expect(await sidecar.next(diagnostic("acpx_turn_stall_detected"))).toMatchObject({turnId:"stalled-turn"});
+    if (mode === "unproven") {
+      expect(await sidecar.next(diagnostic("acpx_turn_stall_cleanup_unproven"))).toMatchObject({turnId:"stalled-turn"});
+    }
+    expect(await send(5,"turn.start",{turnId:"replacement-turn",message:"Do not replay."})).toMatchObject({ok:false});
+    expect(sidecar.pending(terminal)).toBe(0);
+    if (mode === "settled") {
+      writeFileSync(join(root,"allow-settlement"), "");
+      expect(await sidecar.next(terminal)).toMatchObject({turnId:"stalled-turn",payload:{status:"cancelled"}});
+      expect(sidecar.pending(terminal)).toBe(0);
+    }
+  } finally {
+    // Release the synthetic gate even when an assertion fails.
+    writeFileSync(join(root,"allow-settlement"), "");
+    await sidecar.close();
+    rmSync(root,{recursive:true,force:true});
+  }
+}, 15000);

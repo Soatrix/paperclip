@@ -1,3 +1,4 @@
+import { AcpxTurnStallWatchdog, AcpxTurnStalledError, ACPX_TURN_STALL_TIMEOUT_MS, ACPX_TURN_START_TIMEOUT_MS, TURN_STALL_TIMEOUT_ENV, TURN_START_TIMEOUT_ENV, positiveTimeoutMs, environmentTimeoutMs } from "./turn-stall-watchdog.js";
 import { type CopilotToolEvidence } from "./copilot-tool-evidence.js";
 import { RUNNER_TOOL_BRIDGE_DIAGNOSTIC_CODE } from "../tool-input-coercion.js";
 import { classifyClaudeStatusBanner } from "./claude-status-banners.js";
@@ -111,18 +112,6 @@ const MAX_RECOVERY_TERMINAL_TURNS = 4_096;
 const MAX_RECOVERY_TERMINAL_BYTES = 8 * 1024 * 1024;
 const MAX_PENDING_RUNTIME_REQUESTS = 16;
 const CLOSE_TURN_SETTLEMENT_TIMEOUT_MS = 2_000;
-// A provider turn that emits no stream events for this long is treated as a
-// stalled generation. The turn is first cancelled and that cancellation must
-// settle (the provider reported a terminal or the owned runtime was retired)
-// before the driver publishes `turn.failed`; a stalled turn may have performed
-// side effects, so its failure is never automatically replayed.
-const ACPX_TURN_STALL_TIMEOUT_MS = 15 * 60_000;
-// Admission can legitimately queue behind another provider generation. Give a
-// turn that has not yet been accepted by the provider a wider, separate bound
-// so queueing is not mistaken for a stall.
-const ACPX_TURN_START_TIMEOUT_MS = 30 * 60_000;
-const TURN_STALL_TIMEOUT_ENV = "PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS";
-const TURN_START_TIMEOUT_ENV = "PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS";
 const MAX_AUTONOMOUS_HOST_CLOSE_RETRIES = 3;
 const MAX_QUARANTINED_HOST_CLOSE_RETRIES = 3;
 const QUARANTINED_HOST_CLOSE_RETRY_MS = 60_000;
@@ -2676,130 +2665,6 @@ class TerminalEventCapacityError extends Error {
     );
     this.name = "TerminalEventCapacityError";
   }
-}
-
-class AcpxTurnStalledError extends Error {
-  readonly code = "acpx_turn_stalled";
-
-  constructor(boundMs: number, phase: "start" | "stream") {
-    const seconds = Math.max(1, Math.round(boundMs / 1_000));
-    super(
-      phase === "start"
-        ? `ACPX turn was not accepted by the provider within ${seconds}s; treating the provider generation as stalled`
-        : `ACPX turn produced no stream events for ${seconds}s; treating the provider generation as stalled`,
-    );
-    this.name = "AcpxTurnStalledError";
-  }
-}
-
-/**
- * Re-arming idle clock for one provider turn. Every observed stream event (or
- * the provider's prompt acknowledgement) feeds the clock. A turn the provider
- * has not accepted yet uses the wider start bound so legitimate queueing is
- * not mistaken for a stall. Expiry while a runtime answer is durably pending
- * simply re-arms: that turn is input-blocked, not stalled.
- */
-class AcpxTurnStallWatchdog {
-  readonly #streamTimeoutMs: number;
-  readonly #startTimeoutMs: number;
-  readonly #shouldDefer: () => boolean;
-  #started = false;
-  #timer: ReturnType<typeof setTimeout> | null = null;
-  #armedWallMs = 0;
-  #armedMonotonicMs = 0;
-  #armedBoundMs = 0;
-  #fail!: (error: Error) => void;
-  readonly #promise: Promise<never>;
-
-  constructor(
-    streamTimeoutMs: number,
-    startTimeoutMs: number,
-    shouldDefer: () => boolean,
-  ) {
-    this.#streamTimeoutMs = streamTimeoutMs;
-    this.#startTimeoutMs = Math.max(streamTimeoutMs, startTimeoutMs);
-    this.#shouldDefer = shouldDefer;
-    this.#promise = new Promise((_, reject) => {
-      this.#fail = reject;
-    });
-    // The stall promise may outlive its last raced wait; a stall nobody
-    // observed must not surface as an unhandled rejection.
-    void this.#promise.catch(() => undefined);
-    this.#arm();
-  }
-
-  markStarted(): void {
-    if (this.#started) return;
-    this.#started = true;
-    if (this.#timer !== null) this.#arm();
-  }
-
-  feed(): void {
-    this.markStarted();
-    this.#arm();
-  }
-
-  race<T>(pending: Promise<T>): Promise<T> {
-    return Promise.race([pending, this.#promise]);
-  }
-
-  dispose(): void {
-    this.#clearTimer();
-  }
-
-  #bound(): number {
-    return this.#started ? this.#streamTimeoutMs : this.#startTimeoutMs;
-  }
-
-  #arm(): void {
-    this.#clearTimer();
-    const bound = this.#bound();
-    this.#armedBoundMs = bound;
-    this.#armedWallMs = Date.now();
-    this.#armedMonotonicMs = performance.now();
-    this.#timer = setTimeout(() => {
-      this.#timer = null;
-      if (this.#shouldDefer()) {
-        this.#arm();
-        return;
-      }
-      // A suspended host or event-loop pause can deliver this callback after a
-      // long wall-clock gap while barely advancing the monotonic clock. Re-arm
-      // instead of declaring a provider stall for local inactivity.
-      const wallElapsed = Date.now() - this.#armedWallMs;
-      const monotonicElapsed = performance.now() - this.#armedMonotonicMs;
-      if (
-        wallElapsed > this.#armedBoundMs + 30_000 &&
-        monotonicElapsed < this.#armedBoundMs
-      ) {
-        this.#arm();
-        return;
-      }
-      this.#fail(new AcpxTurnStalledError(this.#armedBoundMs, this.#started ? "stream" : "start"));
-    }, bound);
-    this.#timer.unref?.();
-  }
-
-  #clearTimer(): void {
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
-  }
-}
-
-function positiveTimeoutMs(value: number): number {
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 1;
-}
-
-function environmentTimeoutMs(
-  environment: NodeJS.ProcessEnv,
-  key: string,
-): number | undefined {
-  const raw = environment[key]?.trim();
-  if (!raw) return undefined;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : undefined;
 }
 
 class AsyncQueue<T> implements AsyncIterable<T> {

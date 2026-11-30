@@ -109,7 +109,7 @@ jobs:
           JS
       - name: ACPX cancellation and sidecar shutdown regression
         working-directory: packages/paperclip-runner
-        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts
+        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts
       - name: Native Rust Codex and ACPX restart regression
         working-directory: packages/paperclip-runner
         run: cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test codex_provider --test acpx_warm_attachment --test acpx_provider_turns
