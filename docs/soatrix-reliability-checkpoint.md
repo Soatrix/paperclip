@@ -58,3 +58,5 @@ Stream-stall fan-out regression: concurrent waits must receive the same failure;
 Native sidecar ownership regression: a mismatched controller cancellation during stalled cleanup must be denied without releasing the active-turn fence or emitting a terminal. Covers settled and unproven cleanup modes; pending CI. Next: provider-started cycles and restart receipts.
 
 CI evidence guard: require all four ACPX cancellation/sidecar/watchdog suites to execute at least one test with no incomplete assertions; record per-suite counts in the job summary. Pending CI validation. Next: inspect completed counts and continue native restart/receipt work.
+
+Native terminal regression: after proven stalled-turn cancellation emits its terminal, a late duplicate Stop must be rejected and must not emit a second terminal. Pending CI; next verify native restart/receipt persistence.

@@ -71,6 +71,7 @@ it.each(["settled", "unproven"])("native sidecar retains stalled turn until canc
     if (mode === "settled") {
       writeFileSync(join(root,"allow-settlement"), "");
       expect(await sidecar.next(terminal)).toMatchObject({turnId:"stalled-turn",payload:{status:"cancelled"}});
+      expect(await send(8,"turn.cancel",{turnId:"stalled-turn",reason:"late duplicate stop"})).toMatchObject({ok:false});
       expect(sidecar.pending(terminal)).toBe(0);
     }
   } finally {
