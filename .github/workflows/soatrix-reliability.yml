@@ -59,6 +59,8 @@ jobs:
             src/services/run-accounting-contention.test.ts \
             src/services/saved-work-retry-eligibility.test.ts \
             src/services/native-runtime/native-restart-recovery-isolation.test.ts \
+            src/services/native-runtime/status-arbiter.test.ts \
+            src/services/native-runtime/native-provider-failure.test.ts \
             src/services/native-runtime/paperclip-runner-tool-authority.test.ts \
             src/__tests__/public-mcp.test.ts \
             src/services/native-runtime/native-replacement-evidence.test.ts \

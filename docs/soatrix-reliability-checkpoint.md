@@ -35,6 +35,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Added a second real ACPX Claude loopback provider scenario returning HTTP 429 with `Retry-After` before the initial stream, then accepting the retry. It requires exactly two initial attempts, a successful background cycle, terminal usage, and exactly-once tool admission. This uses no FCC/NIM credentials and awaits CI; sustained throttling and mid-stream disconnects are not yet qualified by this test.
 
+- Fixed an operator-Stop/failed-provider-terminal race: native arbitration preserves task status and releases only the source checkout instead of scheduling recovery or creating a provider blocker; finalization rechecks the stop marker under the run row lock before materializing the decision and the capacity retry lane independently refuses stopped sources. Added focused arbitration regressions for generic, capacity, exhausted, review and model rejection paths and made the arbiter/provider failure suites mandatory. CI pending; no physical ownership fence is relaxed.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

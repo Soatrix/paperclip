@@ -286,6 +286,8 @@ export function arbitrateNativeStatus(input: {
   providerModelRejected?: boolean;
   providerOverloaded?: boolean;
   providerFailureSuperseded?: boolean;
+  /** A durable operator stop can race a provider's failed terminal. */
+  stopRequested?: boolean;
   toolReceiptLimitStopped?: boolean;
   /** The current owner's blocked report names a system-owned environment or tool outage. */
   environmentBlocker?: boolean;
@@ -350,6 +352,16 @@ export function arbitrateNativeStatus(input: {
     policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
     statusAction: "preserve", toStatus: input.priorIssueStatus,
     reasonCode: "case_handoff_waiting_for_release", unblockDescriptor: null,
+    effects: [{ kind: "release_checkout" }],
+  };
+  // A provider can finish with a failure while an operator's Stop is
+  // settling. Do not interpret that terminal as permission to resume work
+  // or replace the session. Keep the issue and accepted evidence intact.
+  // Only release this run's logical checkout, not physical provider ownership.
+  if (input.stopRequested && input.terminalState === "failed") return {
+    policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
+    statusAction: "preserve", toStatus: input.priorIssueStatus,
+    reasonCode: "cancellation_run_only", unblockDescriptor: null,
     effects: [{ kind: "release_checkout" }],
   };
   if (input.providerModelRejected && input.terminalState === "failed" &&

@@ -42,6 +42,7 @@ export async function materializeNativeProviderCapacityRetry(input: NativeRetryT
     message: NATIVE_PROVIDER_OVERLOADED_MESSAGE,
     idempotencyPrefix: "native-capacity",
     exhaustedError: "native_capacity_retry_exhausted",
+    refuseStopped: true,
   });
 }
 
