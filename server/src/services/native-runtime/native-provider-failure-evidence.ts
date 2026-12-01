@@ -31,15 +31,11 @@ async function observePersistedNativeTurnFailure(
     sql`${heartbeatRunEvents.payload}->'prpEvent'->>'turnId' = ${turnId}`,
   )).orderBy(desc(heartbeatRunEvents.seq)).limit(1);
   if (!row) return null;
-  const parsed = validatePrpEvent(record(row.payload).prpEvent);
-  if (!parsed.ok || parsed.event.runId !== run.id || parsed.event.normalizedSessionId !== run.nativeSessionId ||
-      parsed.event.sourceKind !== "runner" || parsed.event.sourceInstanceId !== run.runnerInstanceId ||
-      parsed.event.sourceEventId !== row.sourceEventId || parsed.event.sourceSeq !== row.sourceSeq ||
-      parsed.event.eventType !== row.eventType || parsed.event.turnId !== turnId ||
-      row.sourcePayloadSha256 !== nativeSha256(parsed.event)) return null;
+  const event = boundNativeFailedTurnEvent(run, row);
+  if (!event || event.turnId !== turnId) return null;
   const observed = createNativeProviderFailureObservation(execution.provider);
-  observed.observe(parsed.event);
-  return observed;
+  observed.observe(event);
+  return { observed, providerTerminalUnobserved: event.payload.status === "failed" && event.payload.providerTerminalObserved === false };
 }
 
 /** Re-derive authority from immutable run-bound evidence, including after restart. */
@@ -47,7 +43,7 @@ export async function readPersistedNativeProviderFailure(
   ...args: Parameters<typeof observePersistedNativeTurnFailure>
 ) {
   const [, , turnId, terminal] = args;
-  return (await observePersistedNativeTurnFailure(...args))?.forTerminal(turnId, terminal) ?? null;
+  return (await observePersistedNativeTurnFailure(...args))?.observed.forTerminal(turnId, terminal) ?? null;
 }
 
 /**
@@ -58,11 +54,13 @@ export async function readPersistedNativeFailureEvidence(
   ...args: Parameters<typeof observePersistedNativeTurnFailure>
 ) {
   const [, , turnId, terminal] = args;
-  const observed = await observePersistedNativeTurnFailure(...args);
+  const evidence = await observePersistedNativeTurnFailure(...args);
+  const observed = evidence?.observed;
   return {
     providerFailure: observed?.forTerminal(turnId, terminal) ?? null,
     turnFailure: observed?.unclassifiedTurnFailure(turnId, terminal) ?? null,
     providerExplanation: observed?.providerFailureForTerminal(turnId, terminal) ?? null,
+    providerTerminalUnobserved: evidence?.providerTerminalUnobserved ?? false,
   };
 }
 
@@ -75,8 +73,8 @@ type NativeUsageLimitBinding = Pick<typeof heartbeatRuns.$inferSelect, "id" | "c
 type NativeUsageLimitReceipt = Pick<typeof heartbeatRunEvents.$inferSelect,
   "companyId" | "runId" | "eventType" | "payload" | "sourceInstanceId" | "sourceEventId" | "sourceSeq" | "sourcePayloadSha256">;
 
-/** Both immediate classification and delayed recovery use this same canonical receipt proof. */
-export function boundNativeUsageLimitEvent(run: NativeUsageLimitBinding, row: NativeUsageLimitReceipt) {
+/** A terminal's provenance is authoritative only on the exact bound runner receipt. */
+export function boundNativeFailedTurnEvent(run: NativeUsageLimitBinding, row: NativeUsageLimitReceipt) {
   if (run.runtimeMode !== "native" || !run.nativeSessionId || !run.runnerInstanceId ||
       row.companyId !== run.companyId || row.runId !== run.id ||
       row.eventType !== "turn.failed" || row.sourceInstanceId !== run.runnerInstanceId) return null;
@@ -85,7 +83,13 @@ export function boundNativeUsageLimitEvent(run: NativeUsageLimitBinding, row: Na
       parsed.event.sourceKind !== "runner" || parsed.event.sourceInstanceId !== run.runnerInstanceId ||
       parsed.event.sourceEventId !== row.sourceEventId || parsed.event.sourceSeq !== row.sourceSeq ||
       parsed.event.eventType !== row.eventType || row.sourcePayloadSha256 !== nativeSha256(parsed.event)) return null;
-  return nativeProviderUsageLimitFromEvent(parsed.event) ? parsed.event : null;
+  return parsed.event;
+}
+
+/** Both immediate classification and delayed recovery use this same canonical receipt proof. */
+export function boundNativeUsageLimitEvent(run: NativeUsageLimitBinding, row: NativeUsageLimitReceipt) {
+  const event = boundNativeFailedTurnEvent(run, row);
+  return event && nativeProviderUsageLimitFromEvent(event) ? event : null;
 }
 
 /**

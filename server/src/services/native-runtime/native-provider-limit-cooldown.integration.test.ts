@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, createDb, heartbeatRuns, heartbeatRunEvents } from "@paperclipai/db";
 import type { PrpEvent } from "../../vendor/paperclip-runner/index.js";
-import { readPersistedNativeTerminalUsageLimit } from "./native-provider-failure-evidence.js";
+import { boundNativeFailedTurnEvent, readPersistedNativeTerminalUsageLimit } from "./native-provider-failure-evidence.js";
 import { nativeSha256 } from "./canonical.js";
 import { eq } from "drizzle-orm";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
@@ -152,6 +152,16 @@ describe("native provider limit cooldown", () => {
       sourcePayloadSha256: nativeSha256(lost), protocolSchemaVersion: 1, payload: { prpEvent: lost }, createdAt: observedAt,
     });
     expect(await readNativeUsageLimitReset(db, run)).toBeNull();
+    const row = {
+      companyId, runId: run.id, eventType: lost.eventType, payload: { prpEvent: lost },
+      sourceInstanceId: lost.sourceInstanceId, sourceEventId: lost.sourceEventId, sourceSeq: lost.sourceSeq,
+      sourcePayloadSha256: nativeSha256(lost),
+    };
+    expect(boundNativeFailedTurnEvent(run, row)?.payload.providerTerminalObserved).toBe(false);
+    expect(boundNativeFailedTurnEvent(run, { ...row, sourcePayloadSha256: "sha256:invalid" })).toBeNull();
+    expect(boundNativeFailedTurnEvent(run, { ...row, payload: { providerTerminalObserved: false } })).toBeNull();
+    expect(boundNativeFailedTurnEvent({ ...run, nativeSessionId: randomUUID() }, row)).toBeNull();
+    expect(boundNativeFailedTurnEvent({ ...run, runnerInstanceId: randomUUID() }, row)).toBeNull();
   });
 
   it.each(["wrong-session", "wrong-runner", "wrong-phase", "outer-only", "outer-override"] as const)(

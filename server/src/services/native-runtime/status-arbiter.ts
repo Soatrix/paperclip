@@ -286,6 +286,8 @@ export function arbitrateNativeStatus(input: {
   providerModelRejected?: boolean;
   providerOverloaded?: boolean;
   providerFailureSuperseded?: boolean;
+  /** The canonical runner receipt explicitly says the provider terminal was not observed. */
+  providerTerminalUnobserved?: boolean;
   /** A durable operator stop can race a provider's failed terminal. */
   stopRequested?: boolean;
   toolReceiptLimitStopped?: boolean;
@@ -364,6 +366,26 @@ export function arbitrateNativeStatus(input: {
     reasonCode: "cancellation_run_only", unblockDescriptor: null,
     effects: [{ kind: "release_checkout" }],
   };
+  if (input.providerTerminalUnobserved && input.terminalState === "failed") {
+    // A retired process proves neither success nor absence of external effects.
+    // Keep existing review/dependency/approval/pause ownership intact; do not
+    // turn uncertainty into a generic or provider-specific continuation.
+    if (input.nativeReviewOutcome || input.governanceGate || input.hasUnresolvedIssueBlockers ||
+        input.hasActivePauseHold || input.priorIssueStatus === "blocked") return {
+      policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
+      statusAction: "preserve", toStatus: input.priorIssueStatus,
+      reasonCode: "native_provider_terminal_unobserved_held",
+      unblockDescriptor: null, effects: [{ kind: "release_checkout" }],
+    };
+    const action = "The provider stopped reporting before its outcome could be confirmed. Inspect saved work and reconcile any external effects before explicitly retrying the task.";
+    return {
+      policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
+      statusAction: "blocked", toStatus: "blocked",
+      reasonCode: "native_provider_terminal_unobserved",
+      unblockDescriptor: { owner: "board", action },
+      effects: [{ kind: "bind_blocker", owner: "board", action }],
+    };
+  }
   if (input.providerModelRejected && input.terminalState === "failed" &&
       input.nativeReviewOutcome !== "stale" && input.nativeReviewOutcome !== "resolved") {
     if (input.nativeReviewOutcome === "pending") {

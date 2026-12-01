@@ -58,6 +58,31 @@ describe("native status authority", () => {
       effects: [{ kind: "release_checkout" }], unblockDescriptor: null,
     });
   });
+  it.each([
+    {}, { providerOverloaded: true }, { providerModelRejected: true },
+    { toolReceiptLimitStopped: true }, { failedTurnContinuationUsed: true },
+  ])("blocks automatic replay after an explicitly unobserved provider terminal (%j)", overrides => {
+    expect(arbitrate({ terminalState: "failed", providerTerminalUnobserved: true, ...overrides }))
+      .toMatchObject({ statusAction: "blocked", toStatus: "blocked",
+        reasonCode: "native_provider_terminal_unobserved",
+        unblockDescriptor: { owner: "board", action: expect.stringContaining("reconcile any external effects") },
+        effects: [{ kind: "bind_blocker", owner: "board", action: expect.any(String) }] });
+  });
+  it.each([
+    { nativeReviewOutcome: "pending" as const }, { hasActivePauseHold: true },
+    { hasUnresolvedIssueBlockers: true }, { governanceGate: { kind: "approval" as const, id: "gate" } },
+    { priorIssueStatus: "blocked" as const },
+  ])("preserves existing authority without waking another run (%j)", overrides => {
+    expect(arbitrate({ terminalState: "failed", providerTerminalUnobserved: true, ...overrides }))
+      .toMatchObject({ statusAction: "preserve", reasonCode: "native_provider_terminal_unobserved_held",
+        unblockDescriptor: null, effects: [{ kind: "release_checkout" }] });
+  });
+  it("respects Stop, newer ownership and workspace failure over an uncertain provider terminal", () => {
+    const input = { terminalState: "failed" as const, providerTerminalUnobserved: true };
+    expect(arbitrate({ ...input, stopRequested: true })).toMatchObject({ reasonCode: "cancellation_run_only", effects: [{ kind: "release_checkout" }] });
+    expect(arbitrate({ ...input, providerFailureSuperseded: true })).toMatchObject({ reasonCode: "provider_failure_authority_superseded", effects: [] });
+    expect(arbitrate({ ...input, workspaceFinalizeStatus: "failed" })).toMatchObject({ reasonCode: "finalization_failed_claim_preserved" });
+  });
   it("preserves the existing automatic retry when there is no Stop", () => {
     expect(arbitrate({ terminalState: "failed", providerOverloaded: true, stopRequested: false }))
       .toMatchObject({ reasonCode: "native_provider_overloaded",

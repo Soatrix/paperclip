@@ -1790,8 +1790,8 @@ export async function finalizeNativeRun(input: {
         (!planWait || nativeSha256(planWait.result) !== nativeSha256(result))) {
       throw new Error("native_plan_wait_authority_lost");
     }
-    const { providerFailure, turnFailure, providerExplanation } = acceptedOutcome
-      ? { providerFailure: null, turnFailure: null, providerExplanation: null }
+    const { providerFailure, turnFailure, providerExplanation, providerTerminalUnobserved } = acceptedOutcome
+      ? { providerFailure: null, turnFailure: null, providerExplanation: null, providerTerminalUnobserved: false }
       : await readPersistedNativeFailureEvidence(input.db, run, resultRow.turnId, envelope.terminal as PrpTerminalState);
     const ownsProviderFailureDecision =
       (!authoritativeIssue.executionRunId || authoritativeIssue.executionRunId === run.id) &&
@@ -1851,7 +1851,8 @@ export async function finalizeNativeRun(input: {
       providerModelRejected: providerFailure?.errorCode === "native_provider_model_rejected" && ownsProviderFailureDecision,
       providerOverloaded: providerFailure?.errorCode === "native_provider_overloaded" && ownsProviderFailureDecision,
       stopRequested,
-      providerFailureSuperseded: providerFailure?.errorCode === "native_provider_overloaded" && !ownsProviderFailureDecision,
+      providerTerminalUnobserved: providerTerminalUnobserved && ownsProviderFailureDecision,
+      providerFailureSuperseded: (providerFailure?.errorCode === "native_provider_overloaded" || providerTerminalUnobserved) && !ownsProviderFailureDecision,
       toolReceiptLimitStopped: terminalState !== "succeeded" && ownsProviderFailureDecision && !reviewContext
         && !stopRequested && await readPersistedNativeToolReceiptLimitStop(input.db, run, resultRow.turnId),
       environmentBlocker: terminalState === "succeeded" && ownsProviderFailureDecision && !reviewContext && !stopRequested
@@ -2024,6 +2025,8 @@ export async function finalizeNativeRun(input: {
           ? { agentId: run.agentId, reviewContext }
           : undefined,
         requireProviderFailureOwner: decision.reasonCode?.startsWith("native_provider_overloaded")
+          || decision.reasonCode === "native_provider_terminal_unobserved"
+          || decision.reasonCode === "native_provider_terminal_unobserved_held"
           || decision.reasonCode === "native_run_failed_continuation_exhausted"
           || decision.reasonCode === NATIVE_TOOL_RECEIPT_LIMIT_CODE
           || decision.reasonCode === NATIVE_ENVIRONMENT_BLOCKER_CODE
@@ -2077,6 +2080,7 @@ export async function finalizeNativeRun(input: {
         ...(providerExplanation ? { providerFailure: providerExplanation } : {}),
         ...(providerFailure ? { nativeProviderFailure: providerFailure.diagnostic } : {}),
         ...(turnFailure ? { nativeTurnFailure: turnFailure } : {}),
+        ...(providerTerminalUnobserved ? { nativeProviderTerminalUnobserved: true } : {}),
         finalizationPhase,
         ...(finalizationPhase === "committed" ? { failureCode: null, originalFailureCode: null, nextAttemptAt: null } : {}),
         assessmentId: assessmentRow.id,
