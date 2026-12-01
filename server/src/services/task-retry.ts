@@ -6,6 +6,7 @@ import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { z } from "zod";
 import { recordedUserStop, userStopBoundaryAt } from "./run-cancellation.js";
 import { hasRecordedUserStopRequest } from "./acknowledged-native-stop.js";
+import { readPersistedNativeUnobservedTerminal } from "./native-runtime/native-provider-failure-evidence.js";
 import { readWorkspaceRecovery } from "./workspace-recovery-receipt.js";
 import { randomUUID } from "node:crypto";
 import { taskRetryRunAncestry } from "./recovery-run-ancestry.js";
@@ -325,7 +326,12 @@ function admitTaskRetry(input: TaskRetryRequest) {
     // under the run lock (after the issue lock) before creating a Retry receipt.
     // A provider failure can settle as failed after an operator requested Stop.
     if (input.initiatedBy) {
-      const [source] = await tx.select({ status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson })
+      const [source] = await tx.select({
+        id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
+        runtimeMode: heartbeatRuns.runtimeMode, nativeSessionId: heartbeatRuns.nativeSessionId,
+        runnerInstanceId: heartbeatRuns.runnerInstanceId,
+        status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
+      })
         .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, issue.companyId),
           eq(heartbeatRuns.id, latest.id))).for("update");
       if (!source || source.status !== latest.status)
@@ -333,6 +339,9 @@ function admitTaskRetry(input: TaskRetryRequest) {
       if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
         throw conflict("Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue.",
           { code: "automatic_retry_user_stop" });
+      if (await readPersistedNativeUnobservedTerminal(db, source))
+        throw conflict("Automatic Retry cannot replay a provider turn whose outcome is unknown. Reconcile saved work and external effects before explicitly retrying.",
+          { code: "automatic_retry_provider_outcome_unknown" });
     }
     if (input.retryAction === "move_forward" && !["queued", "running"].includes(latest.status) &&
         !(await undeliveredContinuation(tx, { companyId: issue.companyId, issueId: issue.id })))

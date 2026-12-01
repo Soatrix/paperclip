@@ -91,14 +91,14 @@ jobs:
           filter='acknowledged.*Stop|in-flight reassignment Stop'
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/native-stop-results.json" src/services/native-runtime/native-session-executor.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/native-stop-results.json" "$filter" 13 src/services/native-runtime/native-session-executor.test.ts
-      - name: Automatic Retry operator Stop admission
+      - name: Automatic Retry operator Stop and unknown-outcome admission
         working-directory: server
         shell: bash
         run: |
           set -euo pipefail
-          filter='refuses automatic Retry after operator Stop'
+          filter='refuses automatic Retry after operator Stop|checks automatic Retry unknown provider outcome'
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-stop.json" src/services/task-retry.test.ts -t "$filter"
-          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-stop.json" "$filter" 8 src/services/task-retry.test.ts
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-stop.json" "$filter" 18 src/services/task-retry.test.ts
       - name: Compile real Runner and synthetic provider binaries
         id: runner_build
         working-directory: packages/paperclip-runner

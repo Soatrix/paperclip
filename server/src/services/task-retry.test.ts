@@ -9,6 +9,8 @@ import { priorRecoveryApiReceipt, unresolvedRecoveryToolInvocation } from "./rec
 import { recordRunnerApiOutcome, runnerCallOutcomeMiddleware } from "../middleware/runner-call-outcome.js";
 import { RUNNER_API_CALL_HEADER } from "./native-runtime/runner-api-client.js";
 import { requestTaskRetry } from "./task-retry.js";
+import { nativeSha256 } from "./native-runtime/canonical.js";
+import type { PrpEvent } from "../vendor/paperclip-runner/index.js";
 import { HttpError } from "../errors.js";
 import { NativeChatReviewPresentationContentionError } from "./native-runtime/native-chat-review-presentation.js";
 import { readFreshWorkspaceReadiness } from "./fresh-workspace-continuation.js";
@@ -72,6 +74,44 @@ describe("durable task Retry admission", () => {
       expect(manual).toMatchObject({ accepted: true, observedRunId: input.observedRunId });
       const [source] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, input.observedRunId));
       expect(source.resultJson).toEqual(resultJson);
+    });
+  it.each((["restart_recovery", "provider_limit_reset"] as const).flatMap(initiatedBy =>
+    (["bound", "bad_digest", "wrong_session", "outer_only", "later_turn"] as const).map(evidence => ({ initiatedBy, evidence }))))(
+    "checks automatic Retry unknown provider outcome: $initiatedBy $evidence", async ({ initiatedBy, evidence }) => {
+      const input = await seed();
+      const [run] = await db.update(heartbeatRuns).set({ runtimeMode: "native",
+        nativeSessionId: randomUUID(), runnerInstanceId: randomUUID() })
+        .where(eq(heartbeatRuns.id, input.observedRunId)).returning();
+      const event: PrpEvent = {
+        schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+        runId: run.id, normalizedSessionId: evidence === "wrong_session" ? randomUUID() : run.nativeSessionId!,
+        sourceInstanceId: run.runnerInstanceId!, turnId: "interrupted-turn",
+        sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed", priority: 0,
+        emittedAt: new Date().toISOString(),
+        payload: { status: "failed", providerTerminalObserved: false, error: { code: "fixture_stream_lost" } },
+      };
+      const persist = (receipt: PrpEvent) => db.insert(heartbeatRunEvents).values({
+        companyId: run.companyId, agentId: run.agentId, runId: run.id,
+        seq: receipt.sourceSeq, eventType: receipt.eventType, sourceInstanceId: receipt.sourceInstanceId,
+        sourceEventId: receipt.sourceEventId, sourceSeq: receipt.sourceSeq, protocolSchemaVersion: 1,
+        sourcePayloadSha256: evidence === "bad_digest" ? "0".repeat(64) : nativeSha256(receipt),
+        payload: evidence === "outer_only" ? { providerTerminalObserved: false } : { prpEvent: receipt },
+      });
+      await persist(event);
+      if (evidence === "later_turn") await persist({ ...event, sourceEventId: randomUUID(), sourceSeq: 2,
+        turnId: "later-turn", eventType: "turn.accepted", payload: {} });
+      if (evidence === "bound") {
+        await expect(requestTaskRetry({ ...input, initiatedBy })).rejects.toMatchObject({
+          status: 409, details: { code: "automatic_retry_provider_outcome_unknown" },
+        });
+        expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, input.companyId))).toHaveLength(0);
+        expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, input.issueId))).toHaveLength(0);
+        // A deliberate Retry still uses existing execution/cleanup admission; this
+        // guard alone neither proves reconciliation nor starts a provider.
+        await expect(requestTaskRetry(input)).resolves.toMatchObject({ accepted: true, observedRunId: run.id });
+      } else {
+        await expect(requestTaskRetry({ ...input, initiatedBy })).resolves.toMatchObject({ accepted: true, observedRunId: run.id });
+      }
     });
   it.each(["valid", "wrong_run", "wrong_actor", "wrong_source", "wrong_generation", "unadmitted", "missing_authorization"])(
     "dispatches a preparation Retry with no recovery-action row only from its exact admitted receipt: %s", async state => {

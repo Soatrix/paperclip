@@ -92,24 +92,30 @@ export function boundNativeUsageLimitEvent(run: NativeUsageLimitBinding, row: Na
   return event && nativeProviderUsageLimitFromEvent(event) ? event : null;
 }
 
-/**
- * True only when the run's last committed runner turn terminal is an exhausted
- * provider allowance. A restart can end such a run before its executor saves
- * `native_provider_usage_limit`; this re-derives that fact from the same
- * immutable, run-bound event the executor classified.
- */
-export async function readPersistedNativeTerminalUsageLimit(
-  db: Db,
-  run: Pick<typeof heartbeatRuns.$inferSelect, "runtimeMode" | "id" | "companyId" | "nativeSessionId" | "runnerInstanceId">,
-): Promise<boolean> {
-  if (run.runtimeMode !== "native" || !run.nativeSessionId || !run.runnerInstanceId) return false;
+/** Read only the latest lifecycle receipt: a historical failure cannot
+ * authorize or prohibit recovery of a different, later turn. */
+async function readLatestBoundNativeFailedTurn(db: Db, run: NativeUsageLimitBinding): Promise<ReturnType<typeof boundNativeFailedTurnEvent>> {
+  if (run.runtimeMode !== "native" || !run.nativeSessionId || !run.runnerInstanceId) return null;
   const [row] = await db.select().from(heartbeatRunEvents).where(and(
     eq(heartbeatRunEvents.companyId, run.companyId), eq(heartbeatRunEvents.runId, run.id),
     sql`${heartbeatRunEvents.sourceInstanceId} is not null`,
     inArray(heartbeatRunEvents.eventType, [...TURN_LIFECYCLE_EVENT_TYPES]),
   )).orderBy(desc(heartbeatRunEvents.seq)).limit(1);
   // A later turn, or one from another runner, means this failure did not end the run.
-  return row ? boundNativeUsageLimitEvent(run, row) !== null : false;
+  return row ? boundNativeFailedTurnEvent(run, row) : null;
+}
+
+/** True only for the run's latest canonical failed turn with provider-limit evidence. */
+export async function readPersistedNativeTerminalUsageLimit(db: Db, run: NativeUsageLimitBinding): Promise<boolean> {
+  const event = await readLatestBoundNativeFailedTurn(db, run);
+  return event !== null && nativeProviderUsageLimitFromEvent(event);
+}
+
+/** A retired provider with an explicitly unknown terminal must not be replayed
+ * by an automatic task Retry, even before finalization projects its diagnosis. */
+export async function readPersistedNativeUnobservedTerminal(db: Db, run: NativeUsageLimitBinding): Promise<boolean> {
+  const event = await readLatestBoundNativeFailedTurn(db, run);
+  return event?.payload.status === "failed" && event.payload.providerTerminalObserved === false;
 }
 
 export async function readPersistedNativeModelRejection(
