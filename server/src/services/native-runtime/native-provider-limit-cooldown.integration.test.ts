@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, createDb, heartbeatRuns } from "@paperclipai/db";
+import { agents, companies, createDb, heartbeatRuns, heartbeatRunEvents } from "@paperclipai/db";
+import type { PrpEvent } from "../../vendor/paperclip-runner/index.js";
+import { readPersistedNativeTerminalUsageLimit } from "./native-provider-failure-evidence.js";
+import { nativeSha256 } from "./canonical.js";
 import { eq } from "drizzle-orm";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { agentProviderLimitCooldown, planNativeStartupRetry } from "./native-startup-retry.js";
@@ -69,6 +72,41 @@ describe("native provider limit cooldown", () => {
     });
     return agentId;
   }
+
+  it.each(["turn.submitted", "turn.started", "turn.accepted", "turn.completed", "turn.interrupted", "turn.cancelled", "turn.failed"] as const)(
+    "does not reuse an earlier 429 after a later %s", async eventType => {
+      const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));
+      const [run] = await db.update(heartbeatRuns).set({
+        runnerInstanceId: randomUUID(), nativeSessionId: randomUUID(),
+      }).where(eq(heartbeatRuns.agentId, agentId)).returning();
+      const failure: PrpEvent = {
+        schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+        runId: run.id, normalizedSessionId: run.nativeSessionId!, sourceInstanceId: run.runnerInstanceId!,
+        turnId: "first-turn", sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed",
+        priority: 0, emittedAt: new Date().toISOString(),
+        payload: { status: "failed", error: { providerFailure: {
+          schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "turn", category: "rate_limit",
+          httpStatus: 429, retryability: "unknown", message: "Fixture gateway rate limit.",
+        } } },
+      };
+      const persist = (event: PrpEvent, digest = nativeSha256(event)) => db.insert(heartbeatRunEvents).values({
+        companyId, agentId, runId: run.id, seq: event.sourceSeq, eventType: event.eventType,
+        sourceInstanceId: event.sourceInstanceId, sourceEventId: event.sourceEventId, sourceSeq: event.sourceSeq,
+        sourcePayloadSha256: digest, protocolSchemaVersion: 1, payload: { prpEvent: event },
+      });
+      await persist(failure);
+      expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(true);
+      await persist({ ...failure, sourceEventId: randomUUID(), sourceSeq: 2, turnId: "next-turn", eventType,
+        payload: eventType === "turn.failed" ? { status: "failed", error: { code: "duplex_channel_lost" } } : {} });
+      expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(false);
+      // A genuinely new, committed limit is still authoritative.
+      const nextLimit = { ...failure, sourceEventId: randomUUID(), sourceSeq: 3, turnId: "third-turn" };
+      await persist(nextLimit);
+      expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(true);
+      // A mismatched receipt must not be classified as a quota/rate-limit failure.
+      await persist({ ...nextLimit, sourceEventId: randomUUID(), sourceSeq: 4 }, "invalid-digest");
+      expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(false);
+    });
 
   it("holds an agent until a dated weekly-limit reset instead of the one-hour default", async () => {
     const resetAt = new Date(Math.ceil((Date.now() + 20 * HOUR_MS) / HOUR_MS) * HOUR_MS);

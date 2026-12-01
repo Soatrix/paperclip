@@ -39,6 +39,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Upstream merge PR #1 at d4c54785 integrated 28 commits through fb663253, retaining Soatrix history. No migration files changed. Upstream adds a single fresh-session continuation after explicitly refused resume (account binding mismatch or unavailable saved session). Fixed its retry-budget reset across intervening workspace/connection waits, runner updates, restarts and ordinary failures by persisting the independent counter in the existing server-owned retry ledger. No schema changes. Added seven focused accounting cases and two database-backed refusal cases, and required both suites in CI. Exact merged and follow-up revision qualification remains pending.
 
+- Fixed stale provider-limit attribution in the live native executor: removed the sticky run-wide flag and use the same latest committed, run/session/runner-bound lifecycle receipt as restart recovery. A historical 429 followed by a new turn or unrelated failure can no longer mask the real interruption; event replay conflict retains precedence. Added seven database-backed lifecycle regressions (including genuine later limit and invalid receipt digest checks) to mandatory qualification. No new migration or live provider call. Exact-SHA CI still pending; actual sustained FCC throttling and stream-disconnect qualification remain open.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

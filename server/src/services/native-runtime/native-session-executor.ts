@@ -133,7 +133,8 @@ import { createAgentIdentityRedactor } from "../agent-identity-redaction.js";
 import { redactNativeFailureError } from "./native-failure-redaction.js";
 import { parseCodexCliVersion } from "./codex-runtime-compatibility.js";
 import { createNativeToolTrace, type NativeToolTrace } from "./native-tool-trace.js";
-import { createNativeProviderFailureObservation, nativeProviderUsageLimitFromEvent } from "./native-provider-failure.js";
+import { createNativeProviderFailureObservation } from "./native-provider-failure.js";
+import { readPersistedNativeTerminalUsageLimit } from "./native-provider-failure-evidence.js";
 import { explainNativeTurnFailure } from "./native-run-failure-explanation.js";
 import { nativeStartupRetryExhaustedAction, nativeStartupRetryWait, planNativeStartupRetry } from "./native-startup-retry.js";
 import { admitUnclaimedNativeBootstrapRetry } from "./native-bootstrap-retry.js";
@@ -11813,7 +11814,6 @@ async function executePaperclipNativeSessionAttempt(
   let firstAgentEventRecorded = false;
   let firstTokenRecorded = false;
   const observeDeliverableText = createNativeDeliverableTextObservation();
-  let providerUsageLimitObserved = false;
   // Antigravity runs on a Gemini API key exactly when one is bound; otherwise
   // on a Google sign-in (the same rule its credential preparation applies).
   const providerFailureObservation = createNativeProviderFailureObservation(input.execution.provider,
@@ -12047,7 +12047,6 @@ async function executePaperclipNativeSessionAttempt(
         }
         await liveQuestions.observe(event);
         await projectSessionGoalEvent(event);
-        providerUsageLimitObserved ||= nativeProviderUsageLimitFromEvent(event);
         providerFailureObservation.observe(event);
         const eventAtMs = Date.parse(event.emittedAt);
         const milestoneAtMs = Number.isFinite(eventAtMs)
@@ -12295,7 +12294,6 @@ async function executePaperclipNativeSessionAttempt(
         await observeAccountingEvent(event);
         await liveQuestions.observe(event);
         await projectSessionGoalEvent(event);
-        providerUsageLimitObserved ||= nativeProviderUsageLimitFromEvent(event);
         providerFailureObservation.observe(event);
         const questionFallback = await materializeRuntimeQuestionFallback({
           db: input.db,
@@ -13522,10 +13520,20 @@ async function executePaperclipNativeSessionAttempt(
         : null;
       const repeatedRemoteStartupFailure = remoteStartupRejection
         && nativeRepeatedStartupFailure(error, previousStartupSignature);
+      // A prior rate-limited turn can have been followed by another turn, and
+      // duplicate callbacks can replay that old failure after newer progress.
+      // Use the same last committed, identity-bound lifecycle event as restart
+      // recovery. Never let a historical 429 mask a later transport failure.
+      const terminalUsageLimit = classifiedFailureCode !== "native_event_replay_conflict" &&
+        await readPersistedNativeTerminalUsageLimit(input.db, {
+          runtimeMode: "native", id: input.execution.binding.runId,
+          companyId: input.execution.binding.companyId, nativeSessionId: nativeSessionKey(input.execution),
+          runnerInstanceId: effectiveRunnerInstanceId,
+        });
       const sourceFailureCode =
         classifiedFailureCode === "native_event_replay_conflict"
           ? classifiedFailureCode
-          : providerUsageLimitObserved
+          : terminalUsageLimit
             ? "native_provider_usage_limit"
             : nativeRemoteStartupRejectionCode(classifiedFailureCode, error, input.runnerExecutionTarget?.kind === "remote",
               previousStartupSignature);
