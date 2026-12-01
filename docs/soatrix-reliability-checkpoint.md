@@ -52,6 +52,9 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Fixed elapsed gateway 429 reset handling: a provider Retry-After deadline that passes before durable settlement previously discarded the task recovery plan. Both task recovery and agent cooldown now use the same 60-second backoff for already-elapsed rate-limit advice; future advice and the existing unknown-reset default remain unchanged. Quota/billing rules, proven-terminal requirement, existing automatic retry cap and normal Retry admission remain intact. Six standalone deadline cases passed; four added PostgreSQL regression cases (including unknown terminal and startup boundaries) await exact-SHA CI. Sustained real ACP Claude throttling and mid-stream disconnect qualification remain open.
 
+
+- Extended the mandatory real Claude ACP loopback suite to four gateway scenarios: normal, one transient 429, sustained 429 (including non-stream fallback), and a truncated SSE response after one completed local MCP tool. New cases require bounded request counts, no false completion, typed rate-limit classification for sustained throttling, exactly one admitted tool before stream loss, and rejection of a late replay. Failure simulations use disposable loopback HTTP only. These are qualification regressions; the real pinned Claude harness has not yet executed them in CI, so neither scenario is claimed fixed or qualified. The existing server retry cap and uncertain-terminal ownership fences remain unchanged.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.
