@@ -20,6 +20,29 @@ const terminal: PrpTerminalState = {
 const observation = () => createNativeProviderFailureObservation({ kind: "codex", model });
 
 describe("native provider failure observation", () => {
+  it.each([
+    ["rate_limit", "transient"],
+    ["quota_exhausted", "requires_action"],
+    ["overloaded", "transient"],
+    ["model_unavailable", "requires_action"],
+  ] as const)("does not grant turn recovery authority to a startup-phase %s receipt", (category, retryability) => {
+    const observed = createNativeProviderFailureObservation({ kind: "acpx", agent: "antigravity", model });
+    const providerFailure = { schema: "paperclip.provider-failure.v1", provider: "antigravity",
+      phase: "startup", category, message: "Fixture startup refusal", retryability };
+    const input = { ...event, payload: { status: "failed", error: { providerFailure } } };
+    observed.observe(input);
+    expect(nativeProviderUsageLimitFromEvent(input)).toBe(false);
+    expect(observed.forTerminal("turn", terminal)).toBeNull();
+    expect(observed.providerFailureForTerminal("turn", terminal)).toBeNull();
+    // The malformed receipt must not shadow a later correctly typed turn receipt.
+    const turnFailure = { ...providerFailure, phase: "turn" };
+    const valid = { ...input, sourceEventId: "valid-turn", sourceSeq: 2,
+      payload: { status: "failed", error: { providerFailure: turnFailure } } };
+    observed.observe(valid);
+    expect(observed.providerFailureForTerminal("turn", terminal)).toEqual(turnFailure);
+    expect(nativeProviderUsageLimitFromEvent(valid)).toBe(category === "rate_limit" || category === "quota_exhausted");
+    expect(Boolean(observed.forTerminal("turn", terminal))).toBe(category === "overloaded" || category === "model_unavailable");
+  });
   it.each(["acpx", "codex", "opencode"])("retains a typed explanation for %s without granting recovery authority", kind => {
     const observed = createNativeProviderFailureObservation({ kind });
     const providerFailure = { schema: "paperclip.provider-failure.v1", provider: "new-provider", phase: "turn",

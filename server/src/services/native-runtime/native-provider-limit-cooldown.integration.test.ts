@@ -184,6 +184,7 @@ describe("native provider limit cooldown", () => {
         payload: scenario === "outer-only" ? outer : scenario === "outer-override" ? { ...outer, prpEvent: event } : { prpEvent: event },
       });
       const reset = await readNativeUsageLimitReset(db, run);
+      expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(scenario === "outer-override");
       if (scenario === "outer-override") {
         expect(reset?.resetAt).toEqual(new Date(failure.retryAt));
       } else expect(reset).toBeNull();

@@ -64,6 +64,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Delayed provider-limit task recovery previously accepted a raw or wrapped error on the latest event without verifying runner/session identity or the canonical receipt digest. Reuse the same bound receipt validator as native terminal classification, only read its canonical provider failure, require turn phase, and leave startup refusals unchanged. Extended seven lifecycle cases to check scheduled recovery and added five database regressions for mismatched session/runner, startup phase in a turn, raw-only and conflicting outer metadata. Legacy unbound turn failures no longer independently authorize automatic provider-limit Retry; normal manual Retry admission remains available. No migration; exact CI pending.
 
+- Closed the startup-versus-turn provenance gap in native failure classification: typed startup failures embedded in failed-turn receipts cannot authorize usage-limit recovery, model rejection or Antigravity capacity retry, nor shadow a later valid turn receipt. Native Codex-specific terminal classification and actual startup admission remain unchanged. Four focused unit cases and the existing five canonical receipt integration cases cover immediate and delayed classification. Exact-SHA CI pending; no schema changes.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.
