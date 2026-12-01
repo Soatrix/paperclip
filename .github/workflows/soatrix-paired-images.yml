@@ -73,7 +73,8 @@ jobs:
             tags = ["soatrix-server:test"]
           }
           EOF
-          docker buildx bake --file "$RUNNER_TEMP/paired.hcl" --load
+          docker buildx bake --file "$RUNNER_TEMP/paired.hcl" --load \
+            --metadata-file "$RUNNER_TEMP/paired-build-metadata.json"
       - name: Verify embedded provider pack, authenticated boot and shutdown
         run: |
           set -euo pipefail
@@ -114,26 +115,30 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           publish() {
-            local image="$1" repository="$2" local_id digest
+            local image="$1" repository="$2" target="$3" local_id digest config
             local reference="$repository:$tag"
             [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
             [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ]]
             [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+            # Use structured Buildx export metadata, not human-oriented push
+            # output. The manifest digest and config digest are distinct.
+            digest=$(jq -er --arg target "$target" '.[$target]["containerimage.digest"] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/paired-build-metadata.json")
+            config=$(jq -er --arg target "$target" '.[$target]["containerimage.config.digest"] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/paired-build-metadata.json")
             local_id=$(docker image inspect --format '{{.Id}}' "$image")
+            printf '%s: local=%s manifest=%s config=%s\n' "$target" "$local_id" "$digest" "$config" >&2
+            [[ "$local_id" == "$config" || "$local_id" == "$digest" ]] || { echo "::error::Loaded $target does not match build metadata" >&2; return 1; }
             docker tag "$image" "$reference"
-            docker push "$reference" | tee "$RUNNER_TEMP/push-${image%%:*}.log" >&2
-            digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+.*$/\1/p' "$RUNNER_TEMP/push-${image%%:*}.log" | tail -n 1)
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            # Confirm that the registry manifest refers to the actual tested
-            # local image config, both by tag and immutable digest.
+            docker push "$reference" >&2
+            # Require the pushed tag to resolve to the exact built manifest
+            # and its config; an index or a changed manifest fails closed.
             docker buildx imagetools inspect --raw "$reference" > "$RUNNER_TEMP/tag-manifest.json"
             docker buildx imagetools inspect --raw "$repository@$digest" > "$RUNNER_TEMP/digest-manifest.json"
-            cmp "$RUNNER_TEMP/tag-manifest.json" "$RUNNER_TEMP/digest-manifest.json"
-            jq -e --arg id "$local_id" '.config.digest == $id and (.layers | length > 0)' "$RUNNER_TEMP/digest-manifest.json" >/dev/null
+            cmp "$RUNNER_TEMP/tag-manifest.json" "$RUNNER_TEMP/digest-manifest.json" || { echo "::error::Registry tag differs from the built $target digest" >&2; return 1; }
+            jq -e --arg id "$config" '.config.digest == $id and (.layers | length > 0)' "$RUNNER_TEMP/digest-manifest.json" >/dev/null || { echo "::error::Registry $target manifest does not bind the built config" >&2; return 1; }
             printf '%s@%s\n' "$repository" "$digest"
           }
-          runner=$(publish soatrix-runner:test ghcr.io/soatrix/paperclip-runner)
-          server=$(publish soatrix-server:test ghcr.io/soatrix/paperclip)
+          runner=$(publish soatrix-runner:test ghcr.io/soatrix/paperclip-runner runner)
+          server=$(publish soatrix-server:test ghcr.io/soatrix/paperclip server)
           jq -n --arg source "$GITHUB_SHA" --arg tag "$tag" --arg runner "$runner" --arg server "$server" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '{sourceRevision:$source, tag:$tag, platform:"linux/amd64", runner:$runner, server:$server, qualificationRun:$run}' \
