@@ -6427,12 +6427,22 @@ fn durable_stop_does_not_wait_for_a_repeated_interrupt_acknowledgement() {
         }
         events.extend(batch);
     }
-    let usage = events.iter().find(|event| event.event_type == "usage.reported")
+    let usage = events
+        .iter()
+        .find(|event| event.event_type == "usage.reported")
         .expect("stop must preserve provider usage");
     assert_eq!(usage.payload["cumulative"]["inputTokens"], 12);
     assert_eq!(usage.payload["cumulative"]["outputTokens"], 3);
-    assert_eq!(events.iter().filter(|event| event.event_type == "turn.interrupted").count(), 1);
-    assert!(events.iter().all(|event| event.event_type != "run.result.proposed"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == "turn.interrupted")
+            .count(),
+        1
+    );
+    assert!(events
+        .iter()
+        .all(|event| event.event_type != "run.result.proposed"));
     assert_eq!(call_count(&directory, "thread/start"), 1);
     assert_eq!(call_count(&directory, "thread/resume"), 0);
     assert_eq!(call_count(&directory, "turn/start"), 1);

@@ -9088,7 +9088,7 @@ function armWarmNativeSessionIdleTimer(
   entry.idleTimer.unref();
 }
 
-export { nativeProviderUsageLimitFromEvent };
+export { nativeProviderUsageLimitFromEvent } from "./native-provider-failure.js";
 
 /**
  * The run's error text. A refused /swarm carries one plain sentence for the

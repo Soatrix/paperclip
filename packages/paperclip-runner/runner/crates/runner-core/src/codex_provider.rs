@@ -3858,7 +3858,9 @@ impl CodexProvider {
         &mut self,
         stopped_turn_id: &str,
     ) -> Result<Vec<(String, Value)>, LocalRunnerError> {
-        if !self.expected_shutdown || self.process.try_wait()?.is_none() || self.quarantined
+        if !self.expected_shutdown
+            || self.process.try_wait()?.is_none()
+            || self.quarantined
             || self.ambiguous_turn_start_pending
         {
             return Err(LocalRunnerError::invalid(
@@ -3882,8 +3884,8 @@ impl CodexProvider {
                         || method == "paperclip/resumeUsageSnapshot"
                         || normalized_codex_terminal_event_type(&method, &params).is_some()
                     {
-                        receipt_bytes =
-                            receipt_bytes.saturating_add(json_size(&params, "Codex shutdown receipt")?);
+                        receipt_bytes = receipt_bytes
+                            .saturating_add(json_size(&params, "Codex shutdown receipt")?);
                         if receipt_bytes > MAX_BUFFERED_MESSAGE_BYTES {
                             return Err(LocalRunnerError::invalid(
                                 "Codex shutdown receipt drain exceeded its byte limit",

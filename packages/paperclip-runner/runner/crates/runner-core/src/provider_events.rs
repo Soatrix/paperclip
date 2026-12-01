@@ -402,8 +402,12 @@ pub fn project_acpx_state_event(
             // A local sidecar failure is not a provider-reported terminal.
             // Preserve the provenance used by server restart reconciliation.
             if error.as_ref().is_some_and(|error| {
-                error.get("providerTerminalObserved").and_then(Value::as_bool) == Some(false)
-                    || error.get("code").and_then(Value::as_str) == Some("ACPX_PROVIDER_PROCESS_LOST")
+                error
+                    .get("providerTerminalObserved")
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                    || error.get("code").and_then(Value::as_str)
+                        == Some("ACPX_PROVIDER_PROCESS_LOST")
             }) {
                 payload["providerTerminalObserved"] = json!(false);
             }

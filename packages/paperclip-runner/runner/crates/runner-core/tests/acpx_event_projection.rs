@@ -708,5 +708,8 @@ fn local_acpx_stream_failure_preserves_unknown_provider_terminal_provenance() {
         status: AcpxTurnStatus::Failed,
         error: Some(json!({"message":"provider rejected request"})),
     });
-    assert!(reported[0].payload.get("providerTerminalObserved").is_none());
+    assert!(reported[0]
+        .payload
+        .get("providerTerminalObserved")
+        .is_none());
 }

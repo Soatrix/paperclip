@@ -1069,7 +1069,9 @@ fn an_interrupted_or_retired_turn_restarts_at_the_next_turn_start() {
         .interrupt_turn("turn-1", "Paperclip interruption")
         .unwrap();
     let terminal = session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
-    assert!(matches!(terminal.last(), Some(AcpxProviderStateEvent::TurnTerminal { turn_id, .. }) if turn_id == "turn-1"));
+    assert!(
+        matches!(terminal.last(), Some(AcpxProviderStateEvent::TurnTerminal { turn_id, .. }) if turn_id == "turn-1")
+    );
     assert!(session.state().active_turn_id().is_none());
     let interrupted_pid = session.process_id();
     assert!(!session.can_restart_after_turn());

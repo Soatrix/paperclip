@@ -6902,7 +6902,7 @@ describe("executeNativeSession recovery", () => {
       const completeRun = vi.fn(async () => undefined);
       const openSession = vi.fn();
       const openReplacementSession = vi.fn();
-      const recoverSession = vi.fn(async () => ({
+      const recoverSession = vi.fn(async (): Promise<NativeSessionRecoveryResult> => ({
         recovered: false as const,
         reason: "HarnessMissingActiveTurnError: persisted active turn turn-missing-active is missing from thread/read",
         failureClass: PROVIDER_SIDE_EFFECT_PENDING,

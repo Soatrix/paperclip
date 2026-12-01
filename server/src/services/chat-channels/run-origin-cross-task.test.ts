@@ -1,3 +1,4 @@
+// test-budget:allow-standalone-db: Isolated real Postgres provenance fixture exercises cross-task ancestry and foreign chat linkage; no existing run-origin database suite.
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

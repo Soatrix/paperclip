@@ -2606,11 +2606,20 @@ impl CodexCommandExecutor {
 
     fn restore_provider_if_needed(&mut self) -> Result<(), DurableRunnerError> {
         self.assert_startup_admitted()?;
-        if self.state.as_ref().is_some_and(|state| state.stop_receipt_drain_pending) {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
             // The stop intent was saved before consuming stdout. A crash or
             // failed drain cannot certify the remaining suffix or restore work.
-            if self.state.as_ref().is_some_and(|state| state.lifecycle != "reconciliation_required") {
-                self.state.as_mut().expect("state exists").lifecycle = "reconciliation_required".to_owned();
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle != "reconciliation_required")
+            {
+                self.state.as_mut().expect("state exists").lifecycle =
+                    "reconciliation_required".to_owned();
                 self.save_state()?;
             }
             return Ok(());
@@ -4374,7 +4383,11 @@ impl CodexCommandExecutor {
         reason: &str,
     ) -> Result<CommandExecution, DurableRunnerError> {
         self.restore_provider_if_needed()?;
-        if self.state.as_ref().is_some_and(|state| state.stop_receipt_drain_pending) {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
             return Err(DurableRunnerError::invalid(
                 "Codex shutdown receipts require explicit reconciliation",
             ));
@@ -4414,9 +4427,13 @@ impl CodexCommandExecutor {
                     "failed to prove provider termination at the suspension boundary: {error}"
                 )));
             }
-            provider.drain_shutdown_receipts(stopped_turn_id).map_err(|error| {
-                DurableRunnerError::invalid(format!("failed to retain Codex shutdown receipts: {error}"))
-            })?
+            provider
+                .drain_shutdown_receipts(stopped_turn_id)
+                .map_err(|error| {
+                    DurableRunnerError::invalid(format!(
+                        "failed to retain Codex shutdown receipts: {error}"
+                    ))
+                })?
         } else {
             self.stop_owned_provider().map_err(|error| {
                 DurableRunnerError::invalid(format!(
@@ -5309,7 +5326,11 @@ impl CodexCommandExecutor {
 
     fn close_session(&mut self) -> Result<CommandExecution, DurableRunnerError> {
         self.stop_owned_provider()?;
-        if self.state.as_ref().is_some_and(|state| state.stop_receipt_drain_pending) {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
             return Err(DurableRunnerError::invalid(
                 "Codex shutdown receipts require explicit reconciliation",
             ));
@@ -5423,7 +5444,11 @@ impl CodexCommandExecutor {
         &mut self,
         allow_control: bool,
     ) -> Result<(), DurableRunnerError> {
-        if self.state.as_ref().is_some_and(|state| state.stop_receipt_drain_pending) {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
             // Never resume control or dispatch tool requests from a failed drain.
             return Ok(());
         }
@@ -6326,7 +6351,8 @@ impl CommandExecutor for CodexCommandExecutor {
         })?;
         state.validate()?;
         Ok(
-            if state.lifecycle == "prepared" && state.active_provider_turn_id.is_none()
+            if state.lifecycle == "prepared"
+                && state.active_provider_turn_id.is_none()
                 && !state.stop_receipt_drain_pending
             {
                 TerminalDeliveryReconciliation::CleanupCompleted
