@@ -6,7 +6,7 @@ import type { DbOrTransaction } from "./runtime-types.js";
 import { notifyChatInboundWakeNotices } from "../chat-inbound-wake-notice-notifications.js";
 import { assertDurableChatWakeupReceipt, createDurableChatWakeupRequest } from "../durable-chat-wakeup.js";
 import { deliveredQueuedCommentIds } from "../queued-comment-delivery.js";
-import { queuedCommentIdsFromRunContext } from "../../lib/queued-comment-context.js";
+import { queuedCommentIdsFromRunContext, withQueuedCommentIdsInWakePayload } from "../../lib/queued-comment-context.js";
 
 export const taskRetryInputSchema = z.object({
   // This is a server-selected snapshot of the durable queue, not client input.
@@ -117,14 +117,21 @@ export async function preserveRefusedRetryChatInput(tx: Db, run: typeof heartbea
     if (!comment || (await deliveredQueuedCommentIds(tx, {
       companyId: run.companyId, agentId: run.agentId, issueId, commentIds: [commentId.data],
     })).has(commentId.data)) continue;
+    // A coalesced receipt may contain only its original wakeCommentId.
+    // Restore the exact already-validated comment as queued input so the
+    // ordinary deferred admission path can recognize it. Do not copy the
+    // refused successor's historical comments or continuation context.
+    const payload = withQueuedCommentIdsInWakePayload({
+      ...wake.payload,
+      automaticRetryInputHold: { refusedRunId: run.id, sourceRunId, retryActionId: retry.id },
+      executionWait: { reason: "automatic_retry_input_held",
+        message: "Your connected message is saved. The earlier execution must be reconciled before continuation." },
+    }, [commentId.data], { preserveSource: true });
+    delete payload.coalescedIntoWakeupRequestId;
+    delete payload.chatResume;
     await tx.update(agentWakeupRequests).set({
       status: "deferred_issue_execution", runId: null, claimedAt: null, finishedAt: null, error: null,
-      payload: sql`(${agentWakeupRequests.payload} - 'coalescedIntoWakeupRequestId' - 'chatResume') ||
-        ${JSON.stringify({
-          automaticRetryInputHold: { refusedRunId: run.id, sourceRunId, retryActionId: retry.id },
-          executionWait: { reason: "automatic_retry_input_held",
-            message: "Your connected message is saved. The earlier execution must be reconciled before continuation." },
-        })}::jsonb`, updatedAt: now,
+      payload, updatedAt: now,
     }).where(and(eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.id, wake.id),
       eq(agentWakeupRequests.runId, run.id), eq(agentWakeupRequests.status, "coalesced")));
   }

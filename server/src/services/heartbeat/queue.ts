@@ -3593,7 +3593,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             const isAnnotationQuestionReceipt = isHumanAnnotationQuestionWake()
               && pending?.payload?.mutation === "annotation_reaction"
               && readNonEmptyString(pending.payload.annotationCommentId) === readNonEmptyString(enrichedContextSnapshot.annotationCommentId);
-            if (pending?.payload?.automaticRetryInputHold) return { kind: "deferred" as const };
+            // An exact server-owned inbound resume must reach its live
+            // authorization callback below, which checks the explicit Retry
+            // and clears the hold under this issue lock. Generic wakes and
+            // failed-run replay still cannot cross this boundary.
+            if (pending?.payload?.automaticRetryInputHold &&
+                !(durableRequest?.resumeDeferred && !durableRequest.failedRunRetry &&
+                  durableRequest.id === pending.id && durableRequest.commentId === wakeCommentId &&
+                  durableRequest.requestedByActorType === "user" &&
+                  durableRequest.requestedByActorId === pending.requestedByActorId)) return { kind: "deferred" as const };
             if (!pending || (!opts.taskRetryRequestId && !isAnnotationQuestionReceipt && !(wakeCommentId && queuedCommentIdsFromWakePayload(pending.payload).includes(wakeCommentId)) &&
                 !(opts.queuedCommentInterruptId && await readQueuedInteractionResponse(tx as unknown as Db,
                   agent.companyId, issueId, pending.payload)))) {
@@ -3778,6 +3786,16 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             if (issueId !== durableRequest.issueId)
               throw new Error("chat_inbound_wakeup_binding_denied");
             await durableRequest.authorize(tx as unknown as Db);
+            if (executionWaitRequestId === durableRequest.id) {
+              // Authorization is not itself proof that a hold was released.
+              // Re-read the exact receipt before normal queue admission.
+              const [authorizedReceipt] = await tx.select({ payload: agentWakeupRequests.payload })
+                .from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, agent.companyId),
+                  eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.id, durableRequest.id),
+                  eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId)));
+              if (authorizedReceipt?.payload?.automaticRetryInputHold)
+                return { kind: "deferred" as const };
+            }
             if (opts.taskRetryRequestId) {
               const [retryWake] = await tx.select().from(agentWakeupRequests).where(and(
                 eq(agentWakeupRequests.companyId, agent.companyId), eq(agentWakeupRequests.id, opts.taskRetryRequestId),

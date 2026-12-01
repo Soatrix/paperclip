@@ -962,6 +962,9 @@ describeEmbeddedPostgres("chat channels: github retry and recovery", () => {
         expect(held).toMatchObject({ status: "deferred_issue_execution", runId: null,
           payload: { automaticRetryInputHold: { refusedRunId: runId, sourceRunId: f.runId, retryActionId: accepted.chatActionId } } });
         expect(held.payload).not.toHaveProperty("coalescedIntoWakeupRequestId");
+        expect(held.payload).toMatchObject({ _paperclipWakeContext: {
+          wakeCommentIds: [f.pending!.payload.commentId],
+        } });
         expect((await readChatActionsById(f.pending!.id))[0].status).toBe("processed");
         f.wakeup.mockClear();
         await durableChatWakeup.resumeDeferredChatWake(db, { companyId, agentId, issueId, requestId: held.id, recoverySweep: true });
@@ -980,6 +983,9 @@ describeEmbeddedPostgres("chat channels: github retry and recovery", () => {
         expect((await readAgentWakeupRequestsById(held.id))[0]).toEqual(held);
         // The live owner reauthorizes the saved input; it does not create a
         // second failed-run Retry or reuse the refused provider turn.
+        expect(await db.transaction(tx => taskRetryModule.heldChatRetryReleaseState(tx as unknown as Db, {
+          companyId, issueId, agentId, requestId: held.id, intentId: manual.requestId!,
+        }))).toBe("ready");
         await reconcileTaskChatRetryReceipts(db, { companyId, requestId: manual.requestId! });
         const [released] = await readAgentWakeupRequestsById(held.id);
         expect(released.runId).toEqual(expect.any(String));
