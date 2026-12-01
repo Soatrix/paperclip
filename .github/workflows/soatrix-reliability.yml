@@ -6,8 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
+  # Keep one expensive qualification running to completion. GitHub may replace
+  # a pending run with a newer revision; publication still requires exact-SHA
+  # evidence from both integration workflows.
   group: soatrix-regression-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   regression:
     if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/develop'
