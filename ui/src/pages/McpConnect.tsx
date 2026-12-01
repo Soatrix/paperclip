@@ -57,6 +57,7 @@ function McpConnectRequest({ id, device = false, agentPairingOnly = false, onEdi
   const [companyId, setCompanyId] = useState("");
   const [pairingCode, setPairingCode] = useState("");
   const [writeEnabled, setWriteEnabled] = useState(true);
+  const [offlineEnabled, setOfflineEnabled] = useState(false);
   const [deviceResult, setDeviceResult] = useState<"approved" | "denied" | null>(null);
   const request = useQuery({ queryKey: [device ? "mcp-device" : agentPairingOnly ? "dot-mcp-request" : "mcp-request", id], queryFn: () => api.get<McpConnectionRequest>(device ? `/mcp/device?user_code=${encodeURIComponent(id)}` : `${requestPrefix}/${encodeURIComponent(id)}`) });
   const requestView = useQueryView(request);
@@ -87,7 +88,7 @@ function McpConnectRequest({ id, device = false, agentPairingOnly = false, onEdi
   const allowWrites = Boolean(data?.requestedWrite && canApproveWrites);
   const allowConfiguration = Boolean(data?.requestedConfigure && canApproveWrites);
   const consent = useMutation({
-    mutationFn: (decision: "approve" | "deny") => api.post<{ redirectUrl?: string; status?: "approved" | "denied" }>(device ? "/mcp/device/consent" : `/mcp/requests/${encodeURIComponent(id)}/consent`, { decision, companyId: selectedCompanyId || undefined, allowWrites: decision === "approve" && allowWrites, allowConfiguration: decision === "approve" && allowConfiguration, ...(device ? { userCode: id } : {}) }),
+    mutationFn: (decision: "approve" | "deny") => api.post<{ redirectUrl?: string; status?: "approved" | "denied" }>(device ? "/mcp/device/consent" : `/mcp/requests/${encodeURIComponent(id)}/consent`, { decision, companyId: selectedCompanyId || undefined, allowWrites: decision === "approve" && allowWrites, allowConfiguration: decision === "approve" && allowConfiguration, ...(!device && data?.canRequestOfflineAccess && decision === "approve" && offlineEnabled ? { allowOfflineAccess: true } : {}), ...(device ? { userCode: id } : {}) }),
     onSuccess: ({ redirectUrl, status }) => { if (device && status) setDeviceResult(status); else if (redirectUrl) window.location.assign(redirectUrl); },
   });
   const pairDot = useMutation({
@@ -150,6 +151,11 @@ function McpConnectRequest({ id, device = false, agentPairingOnly = false, onEdi
             </span>
             <span>Write all of your Paperclip data</span>
           </label>}
+          {!device && !data.agentConnection && data.canRequestOfflineAccess && <label htmlFor="mcp-allow-offline" className="flex items-start gap-3 text-sm leading-6">
+            <span className="flex h-6 shrink-0 items-center"><Checkbox id="mcp-allow-offline" checked={offlineEnabled} disabled={consent.isPending} onCheckedChange={checked => setOfflineEnabled(checked === true)} /></span>
+            <span>Keep this assistant connected between sessions (allows renewal of access for up to 30 days without use). You can revoke access at any time.</span>
+          </label>}
+          {!data.agentConnection && data.offlineAccess && <p className="text-sm text-muted-foreground">This assistant requests ongoing access. It can renew its connection until revoked or inactive for 30 days.</p>}
           {company && !company.canWrite && <p className="text-sm text-muted-foreground">Your role in this organization is read-only.</p>}
           {consent.error && <p role="alert" className="text-sm text-destructive">{describeError(consent.error).body}</p>}
           <div className="flex items-center justify-between gap-3">

@@ -499,6 +499,42 @@ describe.skipIf(!support.supported)("public MCP OAuth and tool boundary", () => 
     expect(refresh.body.error).toBe("invalid_grant");
   });
 
+  it("allows explicit ongoing personal consent for a refresh-capable client that omitted offline_access", async () => {
+    const f = await fixture("member", false);
+    const client = await oauth.register({ client_name: "Refresh-capable assistant", redirect_uris: [redirectUri] }, randomUUID());
+    const url = await oauth.authorize({ client_id: client.client_id, redirect_uri: redirectUri, resource: config.resource,
+      scope: "paperclip:read paperclip:write", response_type: "code", code_challenge: challenge, code_challenge_method: "S256" });
+    const id = url.split("/").at(-1)!;
+    expect(await oauth.describeRequest(id, f.actor, null)).toMatchObject({ offlineAccess: false, canRequestOfflineAccess: true });
+    const consent = await oauth.consent(id, f.actor, { decision: "approve", companyId: f.company.id, allowWrites: false, allowOfflineAccess: true });
+    const tokens = await oauth.token({ grant_type: "authorization_code", client_id: client.client_id, redirect_uri: redirectUri,
+      resource: config.resource, code: new URL(consent.redirectUrl).searchParams.get("code")!, code_verifier: verifier });
+    expect(tokens.scope).toBe("paperclip:read offline_access");
+    expect(tokens.refresh_token).toBeTruthy();
+    const principal = await oauth.authenticate(tokens.access_token);
+    await db.update(mcpOauthTokens).set({ expiresAt: new Date(0) }).where(eq(mcpOauthTokens.tokenHash, hashMcpSecret(tokens.access_token)));
+    const replica = createPublicMcpOAuth(db, config);
+    await expect(replica.authenticate(tokens.access_token)).rejects.toThrow();
+    const refresh = { grant_type: "refresh_token", client_id: client.client_id, refresh_token: tokens.refresh_token };
+    await expect(replica.token({ ...refresh, resource: "https://wrong.example/mcp" })).rejects.toMatchObject({ code: "invalid_target" });
+    const renewed = await replica.token(refresh);
+    expect(renewed.refresh_token).not.toBe(tokens.refresh_token);
+    expect((await replica.authenticate(renewed.access_token)).grant.id).toBe(principal.grant.id);
+    expect(renewed.scope).toBe("paperclip:read offline_access");
+    await replica.revokeToken(renewed.refresh_token!, client.client_id);
+    await expect(replica.token({ ...refresh, refresh_token: renewed.refresh_token })).rejects.toMatchObject({ code: "invalid_grant" });
+  });
+
+  it("rejects ongoing personal consent for a client without refresh support", async () => {
+    const f = await fixture("member", false);
+    const client = await oauth.register({ client_name: "Short-lived assistant", redirect_uris: [redirectUri], grant_types: ["authorization_code"] }, randomUUID());
+    const url = await oauth.authorize({ client_id: client.client_id, redirect_uri: redirectUri, resource: config.resource,
+      scope: "paperclip:read", response_type: "code", code_challenge: challenge, code_challenge_method: "S256" });
+    const id = url.split("/").at(-1)!;
+    expect(await oauth.describeRequest(id, f.actor, null)).toMatchObject({ offlineAccess: false, canRequestOfflineAccess: false });
+    await expect(oauth.consent(id, f.actor, { decision: "approve", companyId: f.company.id, allowWrites: false, allowOfflineAccess: true })).rejects.toMatchObject({ code: "invalid_scope" });
+  });
+
   it("renews explicitly consented personal access after expiry without expanding authority", async () => {
     const f = await fixture("member", false);
     const before = await oauth.authenticate(f.tokens.access_token);

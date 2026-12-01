@@ -577,11 +577,12 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
         agentConnection, id, clientName: row.client.name, redirectOrigin: new URL(row.request.redirectUri).origin,
         clientOrigin: row.client.id.startsWith("https://") ? new URL(row.client.id).origin : null,
         requestedConfigure: row.request.scopes.includes("paperclip:configure"), requestedWrite: row.request.scopes.includes("paperclip:write"), offlineAccess: row.request.scopes.includes("offline_access"),
+        canRequestOfflineAccess: !agentConnection && !row.request.scopes.includes("offline_access") && row.client.grantTypes.includes("refresh_token"),
         requestedCompanyId: row.request.requestedCompanyId,
         ...await consentContext(actor, row.request.requestedCompanyId), setupUrl,
       };
     },
-    async consent(id: string, actor: Request["actor"], input: { decision: "approve" | "deny"; companyId?: string; allowWrites: boolean; allowConfiguration?: boolean }) {
+    async consent(id: string, actor: Request["actor"], input: { decision: "approve" | "deny"; companyId?: string; allowWrites: boolean; allowConfiguration?: boolean; allowOfflineAccess?: boolean }) {
       if (museAgentConnection) throw new McpOAuthError("access_denied", "Muse uses an operator-authorized pairing ticket, not personal MCP consent.");
       await assertEnabled();
       if (actor.type !== "board" || !actor.userId || !["session", "cloud_tenant"].includes(actor.source ?? "")) {
@@ -606,7 +607,17 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
         if (row.requestedCompanyId && input.companyId !== row.requestedCompanyId) {
           throw new McpOAuthError("access_denied", "This request is for a different organization. Start a new connection to change organizations.", 403);
         }
-        const grant = await approveGrant(tx as unknown as Db, actor, row, input);
+        // A client may omit offline_access even though it supports token refresh.
+        // Only a fresh, explicit personal consent can add this scope; never upgrade an existing grant.
+        let approvedRequest = row;
+        if (input.allowOfflineAccess === true && !row.scopes.includes("offline_access")) {
+          const [client] = await tx.select().from(mcpOauthClients).where(eq(mcpOauthClients.id, row.clientId));
+          if (agentConnection || !client?.grantTypes.includes("refresh_token")) {
+            throw new McpOAuthError("invalid_scope", "This client does not support ongoing personal access.");
+          }
+          approvedRequest = { ...row, scopes: [...row.scopes, "offline_access"] };
+        }
+        const grant = await approveGrant(tx as unknown as Db, actor, approvedRequest, input);
         const code = secret("pcmcp_code_");
         await tx.update(mcpOauthRequests).set({
           grantId: grant!.id, codeHash: hashMcpSecret(code), decidedAt: new Date(), expiresAt: new Date(Date.now() + minute),
@@ -666,7 +677,10 @@ export function createPublicMcpOAuth(db: Db, config: PublicMcpConfig, options: {
       await assertEnabled();
       const clientId = typeof input.client_id === "string" ? input.client_id : "";
       input = withResource(input) as Record<string, unknown>;
-      if (!clientId || input.resource !== config.resource) {
+      // RFC 8707 permits refresh requests without a resource indicator. The stored
+      // personal grant is still checked against this exact resource before rotation.
+      const implicitPersonalRefreshResource = !agentConnection && input.grant_type === "refresh_token" && input.resource === undefined;
+      if (!clientId || (input.resource !== config.resource && !implicitPersonalRefreshResource)) {
         if(observation&&typeof input.code==="string") {
           const failedChecks:MuseCodeExchangeCheck[]=[];
           if(!clientId)failedChecks.push("client_mismatch");
