@@ -310,7 +310,12 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
         // failure. The typed terminal boundary must preserve that distinction.
         expect(terminal.status).toBe("fulfilled");
         if (terminal.status === "fulfilled" && terminal.value.status === "failed") {
-          expect(acpxProviderFailure(terminal.value.error, "claude", "turn", {}, true, sessionFailure))
+          const classified = acpxProviderFailure(terminal.value.error, "claude", "turn", {}, true, sessionFailure);
+          // Closed synthetic diagnostics help distinguish missing terminal
+          // metadata from a classification failure without dumping provider prose.
+          expect(classified, JSON.stringify({ hasSessionFailure: Boolean(sessionFailure),
+            terminalCategory: sessionFailure?.category, recoveryActions: sessionFailure?.actions,
+            classifiedCategory: classified?.category, httpStatus: classified?.httpStatus }))
             .toMatchObject({ category: "rate_limit" });
         }
         expect(events.status).toBe("fulfilled");

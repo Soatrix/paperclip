@@ -158,6 +158,7 @@ jobs:
           set -euo pipefail
           suites=(
             src/drivers/provider-rate-limits.test.ts
+            src/drivers/provider-failure.test.ts
             src/drivers/acpx/claude-gateway-retry.test.ts
             src/drivers/acpx/claude-provider-turns.test.ts
             src/drivers/acpx/acpx-runtime-adapter.claude-provider-turn.test.ts
