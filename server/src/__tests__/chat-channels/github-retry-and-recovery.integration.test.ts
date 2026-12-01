@@ -11,6 +11,8 @@ import { budgetService } from "../../services/budgets.js";
 import { readFreshWorkspaceReadiness } from "../../services/fresh-workspace-continuation.js";
 import { requestTaskRetry, reconcileTaskChatRetryReceipts } from "../../services/task-retry.js";
 import * as taskRetryModule from "../../services/task-retry.js";
+import { nativeSha256 } from "../../services/native-runtime/canonical.js";
+import type { PrpEvent } from "../../vendor/paperclip-runner/index.js";
 import { taskInterruptionPresentation } from "../../services/task-interruption-presentation.js";
 import { withQueuedCommentIdsInWakePayload } from "../../services/issue-queued-comment-queue.js";
 import { createSystemRecovery } from "../../services/system-recovery-state.js";
@@ -851,6 +853,70 @@ describeEmbeddedPostgres("chat channels: github retry and recovery", () => {
     } finally { await f.service.shutdown(); }
   }, 60_000);
 
+  it.each((["restart_recovery", "provider_limit_reset"] as const).flatMap(initiatedBy =>
+    (["before_child", "deferred_child"] as const).flatMap(stage =>
+      (["operator_stop", "unknown_outcome"] as const).map(evidence => ({ initiatedBy, stage, evidence })))))(
+    "rechecks connected automatic Retry before wake admission: $initiatedBy $stage $evidence", async ({ initiatedBy, stage, evidence }) => {
+      const f = await currentGitHubTaskRetryFixture(true);
+      try {
+        const companyId = f.fixture.companyId, issueId = f.issue.id;
+        const [run] = await db.update(heartbeatRuns).set({ nativeSessionId: randomUUID(), runnerInstanceId: randomUUID() })
+          .where(eq(heartbeatRuns.id, f.runId)).returning();
+        const input = { db, companyId, issueId, actorId: "owner-user", actorSource: "cloud_tenant" as const,
+          observedRunId: f.runId, idempotencyKey: randomUUID(), prepareChatRetry: f.service.prepareFailedChatRunRetry };
+        const accepted = await requestTaskRetry({ ...input, initiatedBy });
+        expect(accepted).toMatchObject({ accepted: true, chatActionId: expect.any(String) });
+        if (stage === "deferred_child") {
+          f.wakeup.mockImplementationOnce(async (_agentId, options) => {
+            const request = options!.durableChatRequest!;
+            await db.insert(agentWakeupRequests).values({ id: request.id, companyId, agentId: request.agentId,
+              source: options!.source!, triggerDetail: options!.triggerDetail, reason: options!.reason,
+              requestedByActorType: request.requestedByActorType, requestedByActorId: request.requestedByActorId,
+              requestedAt: request.requestedAt, idempotencyKey: request.idempotencyKey,
+              status: "deferred_issue_execution", payload: { ...options!.payload,
+                taskRetryRequestId: accepted.requestId, _paperclipWakeContext: options!.contextSnapshot } });
+            return null;
+          });
+          expect(await f.service.processFailedChatRunRetry(accepted.chatActionId!)).toMatchObject({ status: "deferred" });
+          await reconcileTaskChatRetryReceipts(db, { companyId, requestId: accepted.requestId! });
+        }
+        if (evidence === "operator_stop") {
+          await db.update(heartbeatRuns).set({ resultJson: { ...run.resultJson, cancellation: {
+            source: "operator", expected: true, initiator: { type: "user", id: input.actorId },
+            reason: "Operator Stop", recordedAt: new Date().toISOString(),
+          } } }).where(eq(heartbeatRuns.id, run.id));
+        } else {
+          const event: PrpEvent = {
+            schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+            runId: run.id, normalizedSessionId: run.nativeSessionId!, sourceInstanceId: run.runnerInstanceId!,
+            turnId: "late-chat-terminal", sourceEventId: randomUUID(), sourceSeq: 2, eventType: "turn.failed", priority: 0,
+            emittedAt: new Date().toISOString(),
+            payload: { status: "failed", providerTerminalObserved: false, error: { code: "fixture_stream_lost" } },
+          };
+          await db.insert(heartbeatRunEvents).values({ companyId, agentId: run.agentId, runId: run.id,
+            seq: 2, eventType: event.eventType, sourceInstanceId: event.sourceInstanceId, sourceEventId: event.sourceEventId,
+            sourceSeq: 2, protocolSchemaVersion: 1, sourcePayloadSha256: nativeSha256(event), payload: { prpEvent: event } });
+        }
+        f.wakeup.mockClear();
+        const code = evidence === "operator_stop" ? "automatic_retry_user_stop" : "automatic_retry_provider_outcome_unknown";
+        expect(await f.service.processFailedChatRunRetry(accepted.chatActionId!)).toMatchObject({ status: "failed" });
+        expect(f.wakeup).not.toHaveBeenCalled();
+        await reconcileTaskChatRetryReceipts(db, { companyId, requestId: accepted.requestId!, settleOnly: true });
+        expect((await readChatActionsById(accepted.chatActionId!))[0]).toMatchObject({
+          status: "failed", result: { automaticRetryRefusal: code, taskRetryInputReconciled: true },
+        });
+        const children = await readAgentWakeupRequestsById(accepted.chatActionId!);
+        if (stage === "deferred_child") expect(children[0]).toMatchObject({ status: "failed", runId: null });
+        else expect(children).toHaveLength(0);
+        expect((await readAgentWakeupRequestsById(accepted.requestId!))[0]).toMatchObject({ status: "failed", runId: null });
+        expect((await readAgentWakeupRequestsById(f.pending!.id))[0]).toMatchObject({ status: "deferred_issue_execution", runId: null });
+        expect((await readHeartbeatRunsByCompanyId(companyId))
+          .filter(candidate => candidate.contextSnapshot?.taskRetryRequestId === accepted.requestId)).toHaveLength(0);
+        await f.service.processFailedChatRunRetry(accepted.chatActionId!);
+        expect(f.wakeup).not.toHaveBeenCalled();
+      } finally { await f.service.shutdown(); }
+    });
+  
   it("leaves saved GitHub input pending when a persisted Retry wait loses board authority", async () => {
     const f = await currentGitHubTaskRetryFixture(true);
     try {

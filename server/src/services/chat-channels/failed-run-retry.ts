@@ -15,7 +15,7 @@ import { FAILED_RUN_RETRY_STALE_MS, dueChatAction } from "../chat-action-work.js
 import { readChatAuthorizationRun } from "./authorization-run-read.js";
 import { selectTaskRetryInput, claimTaskRetryInput, settleTaskRetryInput, releaseUnadmittedTaskRetryInput, taskRetryInputSchema, type TaskRetryInput } from "./task-retry-input.js";
 import { queuedCommentIdsFromWakePayload } from "../issue-queued-comment-queue.js";
-import { taskRetryMutationAllowed } from "../task-retry.js";
+import { automaticTaskRetrySourceRefusal, taskRetryMutationAllowed } from "../task-retry.js";
 import { z } from "zod";
 import type { TaskRetryWakeAuthority } from "./github/task-retry-authorization.js";
 
@@ -845,10 +845,24 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
         ["backlog", "done", "cancelled"].includes(issue.status))
     )
       throw failedChatRetryDenied();
-    if (input.taskRetryIntentId && !await readTaskChatRetryIntent(tx as unknown as Db, {
-      companyId: input.companyId, issueId: issue.id, agentId: input.agentId,
-      sourceRunId: failedRun.id, intentId: input.taskRetryIntentId,
-    })) throw failedChatRetryDenied();
+    if (input.taskRetryIntentId) {
+      const retry = await readTaskChatRetryIntent(tx as unknown as Db, {
+        companyId: input.companyId, issueId: issue.id, agentId: input.agentId,
+        sourceRunId: failedRun.id, intentId: input.taskRetryIntentId,
+        // Bind the current action, not historical retry ancestors.
+        ...(visited.size === 0 && input.retryActionId ? { chatActionId: input.retryActionId } : {}),
+      });
+      if (!retry) throw failedChatRetryDenied();
+      // Authorization also serves historical publication and admitted-run
+      // checks. Only refuse the unadmitted automatic child, not its history.
+      if (visited.size === 0 && input.retryActionId && !input.publication && !input.committedResponse &&
+          !input.runId && !retry.wake.runId && retry.intent.initiatedBy && evidence.kind === "retry") {
+        const refusal = await automaticTaskRetrySourceRefusal(tx as unknown as Db, evidence.run);
+        if (refusal) throw conflict(refusal.message, {
+          code: "chat_failed_run_retry_not_authorized", automaticRetryRefusal: refusal.code,
+        });
+      }
+    }
     if (failedRun.runtimeMode === "native" && evidence.kind === "retry" && !input.taskRetryIntentId)
       await failedNativeRetryCoordinator(tx, evidence.run, issue.id);
     const context = failedRun.contextSnapshot ?? {};
@@ -2062,6 +2076,10 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
           "chat_failed_run_retry_not_authorized",
           "chat_action_authorization_changed",
         ].includes(String(error.details.code));
+      const refusalCode = error instanceof HttpError
+        ? (error.details as Record<string, unknown> | undefined)?.automaticRetryRefusal : undefined;
+      const automaticRetryRefusal = refusalCode === "automatic_retry_user_stop" ||
+        refusalCode === "automatic_retry_provider_outcome_unknown" ? { automaticRetryRefusal: refusalCode } : {};
       if (receipt) {
         if (denied && typeof claimed.payload.taskRetryIntentId === "string" &&
             receipt.status === "deferred_issue_execution" && !receipt.runId &&
@@ -2080,7 +2098,7 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
               eq(agentWakeupRequests.companyId, claimed.companyId),
               eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId)));
           });
-          return settle("failed", { code: "failed_chat_retry_not_authorized", attemptCount });
+          return settle("failed", { code: "failed_chat_retry_not_authorized", attemptCount, ...automaticRetryRefusal });
         }
         return settle(["skipped", "failed", "cancelled"].includes(receipt.status) ? "failed" : "processed", {
           code: "failed_chat_retry_durable", attemptCount,
@@ -2110,6 +2128,7 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
           ? "failed_chat_retry_contended"
           : "failed_chat_retry_not_authorized",
         attemptCount,
+        ...automaticRetryRefusal,
         ...(retryable
           ? {
               retryAt: new Date(

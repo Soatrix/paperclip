@@ -306,6 +306,13 @@ export async function automaticTaskRetryRefusal(db: Db, input: {
     eq(heartbeatRuns.id, input.sourceRunId))).for("update");
   if (!source || (input.expectedStatus !== undefined && source.status !== input.expectedStatus))
     return { code: "automatic_retry_source_changed", message: "The source run changed before automatic Retry." };
+  return automaticTaskRetrySourceRefusal(db, source);
+}
+
+/** Reuse the same evidence when the chat authorization path already holds
+ * the exact source run's share lock under the issue lock. */
+export async function automaticTaskRetrySourceRefusal(db: Db, source: Pick<typeof heartbeatRuns.$inferSelect,
+  "id" | "companyId" | "runtimeMode" | "nativeSessionId" | "runnerInstanceId" | "status" | "resultJson">) {
   if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
     return { code: "automatic_retry_user_stop",
       message: "Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue." };
@@ -568,6 +575,10 @@ async function taskHasUnadmittedChatInput(db: Db, input: { companyId: string; is
 
 async function continueRefusedTaskChatRetry(db: Db, wake: typeof agentWakeupRequests.$inferSelect,
   intent: TaskRetryIntent, chat: typeof chatActions.$inferSelect) {
+  // A late safety refusal requires a new deliberate instruction; do not turn
+  // a previously joined click into a generic saved-work replay.
+  if (chat.result?.automaticRetryRefusal === "automatic_retry_user_stop" ||
+      chat.result?.automaticRetryRefusal === "automatic_retry_provider_outcome_unknown") return false;
   if (intent.canonicalIntentId || intent.queuedChatRequestId || intent.generationId !== wake.id ||
       wake.requestedByActorType !== "user" || wake.requestedByActorId !== intent.actorId ||
       !wake.idempotencyKey?.startsWith("task-retry:") || chat.status !== "failed" ||
