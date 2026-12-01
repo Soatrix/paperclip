@@ -33,6 +33,14 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
   let sequence = 0;
   let cycleToolUseId = "";
   let initialPromptAttempts = 0;
+  let backgroundToolResponses = 0;
+  // Keep diagnostics bounded and limited to the synthetic request shape. In
+  // particular, do not print headers, messages, credentials or tool arguments.
+  const requestShapes: Array<Record<string, unknown>> = [];
+  let messageRequests = 0;
+  const fixtureEvidence = () => JSON.stringify({ messageRequests, initialPromptAttempts,
+    backgroundToolResponses, throttledResponses, failureRequests, droppedStreams,
+    toolResultRequests, admittedTools: dispatched.length, requestShapes });
   let throttledResponses = 0;
   let failureRequests = 0;
   let droppedStreams = 0;
@@ -60,8 +68,22 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
     const conversation = (body.messages ?? []).filter(message => message.role === "user" || message.role === "assistant");
     const last = conversation.at(-1)?.content;
     const results = Array.isArray(last) ? last.filter(block => block.type === "tool_result") : [];
+    // The real Claude CLI also sends auxiliary requests containing the prompt
+    // (for example a tool-free request). Only a Bash-capable primary request
+    // can start the background shell, as in the existing background fixture.
+    const offersBash = (body.tools ?? []).some(tool => tool.name === "Bash");
+    const offersProbe = (body.tools ?? []).some(tool => tool.name === "mcp__paperclip__probe");
+    const backgroundPrompt = /BACKGROUND-TURN/.test(textOf(last));
+    const backgroundStart = offersBash && results.length === 0 && backgroundPrompt
+      && !/<task-notification>/.test(textOf(last));
     const failurePrompt = conversation.some(message => message.role === "user" && /GATEWAY-FAILURE-TURN/.test(textOf(message.content)))
       || results.some(block => block.tool_use_id === failureToolUseId);
+    messageRequests++;
+    if (requestShapes.length < 32) requestShapes.push({
+      stream: body.stream === true, offersBash, offersProbe, backgroundPrompt,
+      backgroundStart, failurePrompt, toolResults: results.length,
+      failureToolResult: results.some(block => block.tool_use_id === failureToolUseId),
+    });
     if (failureScenario && failurePrompt) {
       failureRequests++;
       if (results.some(block => block.tool_use_id === failureToolUseId)) toolResultRequests++;
@@ -107,7 +129,7 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
     }
     // Model the FCC/NIM gateway returning a transient limit before the
     // provider starts streaming. No tool or provider turn is admitted yet.
-    if (results.length === 0 && /BACKGROUND-TURN/.test(textOf(last))) {
+    if (backgroundStart) {
       initialPromptAttempts++;
       if (throttle && initialPromptAttempts === 1) {
         throttledResponses++;
@@ -132,10 +154,11 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
       tool(failureToolUseId, "mcp__paperclip__probe", { tag: "before-stream-loss" });
     } else if (results.length > 0) {
       text("Done.");
-    } else if (/<task-notification>/.test(textOf(last))) {
+    } else if (offersProbe && /<task-notification>/.test(textOf(last))) {
       cycleToolUseId = `toolu_01Cycle${sequence}`;
       tool(cycleToolUseId, "mcp__paperclip__probe", { tag: "finished" });
-    } else if (/BACKGROUND-TURN/.test(textOf(last))) {
+    } else if (backgroundStart) {
+      backgroundToolResponses++;
       tool(`toolu_01Background${sequence}`, "Bash", { command: "sleep 3; echo background-done", description: "background sleep", run_in_background: true });
     } else {
       text("Nothing to run.");
@@ -229,7 +252,14 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
       const drain = async () => { for await (const event of turn.events) admission.observe("turn-1", event); };
       // A lost transport may reject rather than yield a provider terminal. In
       // either case the actual result must never claim success.
-      const [events, terminal] = await Promise.allSettled([drain(), turn.result]);
+      // Fail before Vitest abandons the still-running test, so the finally
+      // block gets a chance to retire the runtime and release loopback sockets.
+      // This deadline is a test failure, never a substitute terminal receipt.
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const observed = Promise.allSettled([drain(), turn.result] as const);
+      const [events, terminal] = await Promise.race([observed, new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Gateway terminal was not observed within 90s: " + fixtureEvidence())), 90_000);
+      })]).finally(() => { if (deadline) clearTimeout(deadline); });
       admission.endTurn("turn-1");
       expect(failureRequests).toBeGreaterThan(1);
       expect(failureRequests).toBeLessThanOrEqual(maxFailureRequests);
@@ -262,7 +292,8 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
     for await (const event of turn.events) admission.observe("turn-1", event);
     expect(await turn.result).toMatchObject({ status: "completed" });
     expect(throttledResponses).toBe(throttle ? 1 : 0);
-    expect(initialPromptAttempts).toBe(throttle ? 2 : 1);
+    expect(initialPromptAttempts, fixtureEvidence()).toBe(throttle ? 2 : 1);
+    expect(backgroundToolResponses, fixtureEvidence()).toBe(1);
     admission.endTurn("turn-1");
     expect(port.backgroundTaskState?.()).toEqual({ live: 1 });
 
@@ -281,7 +312,11 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
     await expect(admission.admit(cycle!.requestId, cycleToolUseId, new AbortController().signal))
       .rejects.toThrow("not bound to the active turn");
     expect(dispatched).toHaveLength(1);
+  } catch (error) {
+    console.error("Claude gateway fixture evidence", scenario, fixtureEvidence());
+    throw error;
   } finally {
+    admission.endTurn("turn-1");
     try { await port?.close({ reason: "provider-started turn verified" }); }
     finally {
       await bridge.close();
