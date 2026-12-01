@@ -11,7 +11,7 @@ import type { Db } from "@paperclipai/db";
 import { createDurableChatWakeupRequest, assertDurableChatWakeupReceipt, registerDeferredChatWakeOwner, CLOSED_TASK_CHAT_WAKE_REOPEN_WINDOW_MS, type DeferredChatWakeDecline } from "../../durable-chat-wakeup.js";
 import { agentWakeupRequests, chatActions, chatConversations, chatDeliveries, chatEndpoints, heartbeatRuns, issues } from "@paperclipai/db";
 import { issueService } from "../../issues.js";
-import { forbidden } from "../../../errors.js";
+import { conflict, forbidden } from "../../../errors.js";
 import { logger } from "../../../middleware/logger.js";
 import { queueIssueAssignmentWakeup } from "../../issue-assignment-wakeup.js";
 import { isGitHubAutomaticDelivery, acknowledgeGitHubWakeup } from "../github/wake-authority.js";
@@ -486,7 +486,8 @@ export function createInboundWakeups(db: Db, options: WakeupOptions) {
       eq(agentWakeupRequests.id, scope.requestId), eq(agentWakeupRequests.companyId, scope.companyId),
       eq(agentWakeupRequests.agentId, scope.agentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
     ));
-    if (!receipt || receipt.runId || receipt.payload?.automaticRetryInputHold) return;
+    if (!receipt || receipt.runId ||
+        (receipt.payload?.automaticRetryInputHold && (!scope.heldRetryIntentId || scope.recoverySweep))) return;
     const sweep = scope.recoverySweep === true;
     if (["preparing", "issued", "processing"].includes(source.status)) return sweep ? { retry: "source_pending" } : undefined;
     if (source.status !== "processed" || source.payload.agentId !== scope.agentId ||
@@ -549,7 +550,23 @@ export function createInboundWakeups(db: Db, options: WakeupOptions) {
         const [currentPrimary] = await tx.select({ payload: agentWakeupRequests.payload })
           .from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, scope.companyId),
             eq(agentWakeupRequests.id, action.id))).for("update");
-        if (currentPrimary?.payload?.automaticRetryInputHold) throw new Error("chat_automatic_retry_input_held");
+        if (currentPrimary?.payload?.automaticRetryInputHold) {
+          // The earlier lookup is only a hint. Under the admission's issue lock,
+          // recheck the durable manual Retry, refusal lineage and cleanup after
+          // current external sender authorization. Clear only this receipt's
+          // hold in the same transaction as ordinary admission.
+          const { heldChatRetryReleaseState } = await import("../../task-retry.js");
+          if (!scope.heldRetryIntentId || scope.recoverySweep ||
+              await heldChatRetryReleaseState(tx, { ...scope, requestId: action.id,
+                intentId: scope.heldRetryIntentId }) !== "ready")
+            throw conflict("The saved connected message is still held for execution reconciliation.");
+          await tx.update(agentWakeupRequests).set({
+            payload: sql`${agentWakeupRequests.payload} - 'automaticRetryInputHold' - 'executionWait'`,
+            updatedAt: new Date(),
+          }).where(and(eq(agentWakeupRequests.companyId, scope.companyId),
+            eq(agentWakeupRequests.agentId, scope.agentId), eq(agentWakeupRequests.id, action.id),
+            eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId)));
+        }
         await githubAdmission?.authorize(tx, authorized.issue);
         if (!riders.length) return;
         const current = await tx.select({ status: agentWakeupRequests.status, runId: agentWakeupRequests.runId, payload: agentWakeupRequests.payload })

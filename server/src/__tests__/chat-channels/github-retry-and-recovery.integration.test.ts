@@ -955,6 +955,27 @@ describeEmbeddedPostgres("chat channels: github retry and recovery", () => {
           { companyId, issueId, requestId: held.id }, { settle: "source_missing" })).toBeNull();
         expect(f.wakeup).not.toHaveBeenCalled();
         expect((await readAgentWakeupRequestsById(held.id))[0]).toEqual(held);
+        // A new deliberate click is the only path which may release this hold.
+        // The original connected sender and original refusal stay history.
+        const manual = await requestTaskRetry({ db, companyId, issueId,
+          actorId: String(f.pending!.payload.requestedByActorId), actorSource: "cloud_tenant",
+          observedRunId: runId, idempotencyKey: randomUUID(), prepareChatRetry: f.service.prepareFailedChatRunRetry });
+        expect(manual).toMatchObject({ accepted: true, chatActionId: undefined });
+        const [intent] = await readAgentWakeupRequestsById(manual.requestId!);
+        expect(taskRetryModule.readTaskRetryIntent(intent.payload)).toMatchObject({ queuedChatRequestId: held.id });
+        expect((await readAgentWakeupRequestsById(held.id))[0]).toEqual(held);
+        // The live owner reauthorizes the saved input; it does not create a
+        // second failed-run Retry or reuse the refused provider turn.
+        await reconcileTaskChatRetryReceipts(db, { companyId, requestId: manual.requestId! });
+        const [released] = await readAgentWakeupRequestsById(held.id);
+        expect(released.runId).toEqual(expect.any(String));
+        expect(released.runId).not.toBe(runId);
+        expect(released.payload).not.toHaveProperty("automaticRetryInputHold");
+        expect((await readHeartbeatRunsById(released.runId!))[0]).toMatchObject({
+          retryOfRunId: null, wakeupRequestId: held.id,
+        });
+        await reconcileTaskChatRetryReceipts(db, { companyId, requestId: manual.requestId! });
+        expect((await readAgentWakeupRequestsById(held.id))[0].runId).toBe(released.runId);
       } finally { await f.service.shutdown(); }
     });
 

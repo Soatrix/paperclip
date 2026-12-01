@@ -236,6 +236,8 @@ export interface DeferredChatWakeScope {
   issueId: string;
   requestId: string;
   recoverySweep?: boolean;
+  /** Internal hint only: live admission verifies the exact manual Retry receipt. */
+  heldRetryIntentId?: string;
 }
 
 export type DeferredChatWakeDecline = { settle: string } | { retry: string };
