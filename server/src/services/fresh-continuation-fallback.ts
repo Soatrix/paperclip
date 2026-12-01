@@ -30,7 +30,7 @@ import { readRunCancellation } from "./run-cancellation.js";
 import { activeIssueInteractionCondition } from "./issue-question-context.js";
 import { readSystemRecovery } from "./system-recovery-state.js";
 import { readWorkspaceProviderFailure } from "./workspace-provider-failure.js";
-import { RESTART_CLASS_FAILURE_CODES, continuationCauseIsSystemOwned, isLegacyLaunchUnpreparedFailure, isPersonOwnedFailureCode }
+import { RESTART_CLASS_FAILURE_CODES, continuationCauseIsSystemOwned, isLegacyLaunchUnpreparedFailure, isPersonOwnedFailureCode, isRecoveryRun }
   from "./continuation-cause.js";
 import { sharedContinuationAttempts } from "./recovery/continuation-ledger.js";
 import { BACKLOG_CONTINUATION_MAX_AGE_MS, failureOwnsBlock, heldExecutionWhere, heldRunIdSql, interruptionEligibility,
@@ -84,6 +84,10 @@ export const FRESH_CONTINUATION_CHECK_KEY = "freshContinuationCheck" as const;
 export const FRESH_CONTINUATIONS_PER_HOUR = 6;
 export const FRESH_CONTINUATION_WINDOW_MS = 60 * 60_000;
 const PERSON_RECHECK_MS = 60 * 60_000;
+// A 15-minute provider turn can fail repeatedly without reaching six attempts/hour.
+// Bound consecutive uncertain outcomes across fresh runs on a longer rolling window.
+const REPEATED_UNCERTAIN_CONTINUATION_WINDOW_MS = 24 * 60 * 60_000;
+const REPEATED_UNCERTAIN_CONTINUATION_LIMIT = 3;
 /** Consecutive pending checks (about 12 minutes) before the fallback stops waiting. */
 /** Worst case from the first pending check to the fresh continuation. */
 export const FRESH_CONTINUATION_PENDING_BOUND_MS = 10 * 60_000;
@@ -119,7 +123,7 @@ export type FreshContinuationResult =
   | { kind: "successor_exists" }
   | { kind: "dependency_wait" }
   | { kind: "person_owned"; reason: string }
-  | { kind: "backoff"; retryAt: Date }
+  | { kind: "backoff"; retryAt: Date; reason?: string }
   | { kind: "exact_recovery_pending"; reason: string; retryAt: Date; progressAt?: number; savedWorkSignature?: string }
   | { kind: "not_applicable"; reason: string };
 
@@ -577,6 +581,44 @@ export async function continueFreshInTransaction(tx: Db, input: Input): Promise<
     if (!commentIds.length || (await undeliveredLegacyUserCommentIds(tx, companyId, issue.id, run.agentId, commentIds)).length) {
       savedInput = wake;
       break;
+    }
+  }
+  // Do not turn repeated missing-turn/uncertain provider outcomes into an
+  // endless sequence of fresh runs just because each took longer than ten
+  // minutes. Use durable task-scoped history under the existing task lock,
+  // not a per-run counter. A new human input or recorded durable progress
+  // keeps the ordinary recovery path. No old owner is unfenced or replayed.
+  if (!personAsked && !savedInput && run.errorCode === "native_provider_side_effect_pending") {
+    const since = new Date(now.getTime() - REPEATED_UNCERTAIN_CONTINUATION_WINDOW_MS);
+    const recent = await tx.select({
+      id: heartbeatRuns.id, status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode,
+      finishedAt: heartbeatRuns.finishedAt, retryOfRunId: heartbeatRuns.retryOfRunId,
+      scheduledRetryReason: heartbeatRuns.scheduledRetryReason, contextSnapshot: heartbeatRuns.contextSnapshot,
+    }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, run.agentId),
+      or(eq(heartbeatRuns.nativeIssueId, issue.id), eq(heartbeatRuns.issueId, issue.id),
+        sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issue.id}`),
+      sql`${heartbeatRuns.startedAt} is not null`, gt(heartbeatRuns.finishedAt, since),
+    )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(REPEATED_UNCERTAIN_CONTINUATION_LIMIT);
+    const oldest = recent[REPEATED_UNCERTAIN_CONTINUATION_LIMIT - 1];
+    if (recent[0]?.id === run.id && oldest?.finishedAt &&
+      recent.every(candidate => UNFINISHED_STATUSES.includes(candidate.status) &&
+        candidate.errorCode === "native_provider_side_effect_pending") &&
+      recent.slice(0, -1).every(isRecoveryRun)) {
+      const ids = recent.map(candidate => candidate.id);
+      const [revisions, children, comments] = await Promise.all([
+        tx.select({ id: documentRevisions.id }).from(documentRevisions).where(and(
+          eq(documentRevisions.companyId, companyId), inArray(documentRevisions.createdByRunId, ids))).limit(1),
+        tx.select({ id: issues.id }).from(issues).where(and(
+          eq(issues.companyId, companyId), inArray(issues.originRunId, ids), isNull(issues.hiddenAt))).limit(1),
+        tx.select({ id: issueComments.id }).from(issueComments).where(and(
+          eq(issueComments.companyId, companyId), eq(issueComments.issueId, issue.id),
+          inArray(issueComments.createdByRunId, ids), isNull(issueComments.deletedAt))).limit(1),
+      ]);
+      if (!revisions.length && !children.length && !comments.length) {
+        return { kind: "backoff", reason: "repeated_uncertain_provider_outcome_without_saved_progress",
+          retryAt: new Date(oldest.finishedAt.getTime() + REPEATED_UNCERTAIN_CONTINUATION_WINDOW_MS) };
+      }
     }
   }
   let delivery: "recorded" | "caller_owns" | "saved_input" = input.delivery === "caller_owns" ? "caller_owns"

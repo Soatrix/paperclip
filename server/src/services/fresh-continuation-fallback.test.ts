@@ -1169,6 +1169,36 @@ suite("fresh-continuation fallback", () => {
     expect(await successors(f.runId)).toHaveLength(0);
   }, 60_000);
 
+  it.each([false, true])("bounds repeated uncertain provider continuations across runs (saved progress: %s)", async savedProgress => {
+    const code = "native_provider_side_effect_pending";
+    const f = await unfinishedRun({ runtime: "native", errorCode: code });
+    const first = randomUUID(), second = randomUUID();
+    const now = new Date();
+    for (const [id, previous, minutes] of [[first, null, 33], [second, first, 17]] as const) {
+      const finishedAt = new Date(now.getTime() - minutes * 60_000);
+      await db.insert(heartbeatRuns).values({ id, companyId, agentId, issueId: f.issueId,
+        nativeIssueId: f.issueId, runtimeMode: "native", invocationSource: "assignment",
+        status: "failed", errorCode: code, startedAt: new Date(finishedAt.getTime() - 15 * 60_000),
+        finishedAt, createdAt: new Date(finishedAt.getTime() - 16 * 60_000),
+        contextSnapshot: { issueId: f.issueId, ...(previous ? { previousRunId: previous } : {}) } });
+    }
+    await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: f.issueId, previousRunId: second } })
+      .where(eq(heartbeatRuns.id, f.runId));
+    if (savedProgress) await db.insert(issueComments).values({ companyId, issueId: f.issueId,
+      authorAgentId: agentId, createdByRunId: second, body: "Saved findings for the next continuation" } as typeof issueComments.$inferInsert);
+    const result = await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "recovery_refused", now });
+    if (savedProgress) {
+      expect(result).toMatchObject({ kind: "continued" });
+    } else {
+      expect(result).toMatchObject({ kind: "backoff", reason: "repeated_uncertain_provider_outcome_without_saved_progress",
+        retryAt: new Date(now.getTime() + (24 * 60 - 33) * 60_000) });
+      expect(await issue(f.issueId)).toMatchObject({ status: "blocked" });
+      expect(await successors(f.runId)).toHaveLength(0);
+      const [hold] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId!));
+      expect(hold!.evidence.freshContinuation).toBeUndefined();
+    }
+  });
+
   it("bounds continuations with the server-restart lane's hourly cap", () => {
     expect(FRESH_CONTINUATIONS_PER_HOUR).toBe(SERVER_RESTART_RETRY_MAX_ATTEMPTS);
     expect(FRESH_CONTINUATION_WINDOW_MS).toBe(SERVER_RESTART_RETRY_WINDOW_MS);
