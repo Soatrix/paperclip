@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { ACPX_SIDECAR_PROTOCOL_VERSION } from "../drivers/acpx/sidecar-protocol.js";
 import { initializeRequest, SidecarProcess } from "../test-support/acpx-sidecar-process.js";
 
-it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettled turn until owned cleanup (%s)", async mode => {
+it.each(["settled", "unproven", "stream-lost", "drain-stuck-stream", "drain-stuck-result"])("native sidecar retains unsettled turn until owned cleanup (%s)", async mode => {
   const root = mkdtempSync(join(tmpdir(), "acpx-watchdog-"));
   const loader = join(root, "loader.mjs"), fixture = join(root, "host.mjs");
   const base = new URL("../test-support/acpx-blocked-output-host.mjs", import.meta.url).href;
@@ -31,6 +31,8 @@ it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettle
       }
       startTurn({requestId}) {
         const host = this;
+        let finishEvents;
+        const cancelled = new Promise(resolve => { finishEvents = resolve; });
         return {
           requestId, promptStarted: Promise.resolve(), result: host.result,
           events: (async function* () {
@@ -38,14 +40,23 @@ it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettle
               yield {type:"text_delta",text:"partial provider output"};
               throw new Error("fixture provider stream disconnected");
             }
-            await host.result;
+            if (process.env.TEST_STALL_MODE === "drain-stuck-stream") {
+              await new Promise(() => {});
+            } else if (process.env.TEST_STALL_MODE === "drain-stuck-result") {
+              await cancelled;
+            } else {
+              await host.result;
+            }
           })(),
           cancel: async () => {
             if (process.env.TEST_STALL_MODE === "unproven") throw new Error("cleanup unproven");
             while (!existsSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"allow-settlement"))) {
               await new Promise(resolve => setTimeout(resolve, 10));
             }
-            host.settle({status:"cancelled",stopReason:"cancelled_after_runtime_close"});
+            finishEvents();
+            if (process.env.TEST_STALL_MODE !== "drain-stuck-result") {
+              host.settle({status:"cancelled",stopReason:"cancelled_after_runtime_close"});
+            }
           },
         };
       }
@@ -102,6 +113,15 @@ it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettle
       writeFileSync(join(root,"allow-settlement"), "");
       expect(await sidecar.next(terminal)).toMatchObject({turnId:"stalled-turn",payload:{status:"failed",error:{providerTerminalObserved:false}}});
       expect(await send(8,"turn.start",{turnId:"replacement-after-stream-loss",message:"Do not reuse a retired provider."})).toMatchObject({ok:false});
+      expect(sidecar.pending(terminal)).toBe(0);
+    } else if (mode.startsWith("drain-stuck-")) {
+      writeFileSync(join(root,"allow-settlement"), "");
+      expect(await sidecar.next(diagnostic("acpx_turn_stall_drain_timeout"))).toMatchObject({turnId:"stalled-turn"});
+      await sidecar.next(diagnostic("sidecar_shutdown_requested"));
+      expect(await sidecar.exited()).toMatchObject({code:0,signal:null});
+      expect(JSON.parse(readFileSync(join(root,"provider-cleanup.json"),"utf8"))).toMatchObject({
+        closeCount:1, code:0, signal:null,
+      });
       expect(sidecar.pending(terminal)).toBe(0);
     } else if (mode === "settled") {
       writeFileSync(join(root,"allow-settlement"), "");

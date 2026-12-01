@@ -124,6 +124,9 @@ import { AcpxTurnControlLedger, parseAcpxTurnControl } from "../drivers/acpx/tur
 import { createAcpxTurnDispatchJournal } from "../drivers/acpx/turn-dispatch-journal.js";
 
 const turnControls = new AcpxTurnControlLedger();
+// Cancellation owns a bounded terminal-or-retirement wait. Its subsequent
+// receipt drain must also be finite even if a retired transport never wakes.
+const POST_STALL_CANCELLATION_DRAIN_MS = 2_000;
 const MAX_PENDING_TOOLS = 512;
 const MAX_PENDING_INPUTS = 16;
 const MAX_BUFFERED_OUTPUT_BYTES = 4 * ACPX_SIDECAR_MAX_FRAME_BYTES;
@@ -833,6 +836,8 @@ async function pumpTurn(
 ): Promise<void> {
   let terminal: Record<string, unknown>;
   let cancellationStarted = false;
+  let drainDeadline = 0;
+  const drainTimeout = new Error("ACPX stalled turn did not drain after cancellation");
   let holdTurn = false;
   let providerResultObserved = false;
   const stall = new AcpxTurnStallWatchdog(
@@ -843,8 +848,24 @@ async function pumpTurn(
   );
   void runtimeTurn.promptStarted.then(() => stall.markStarted(), () => undefined);
   const iterator = runtimeTurn.events[Symbol.asyncIterator]();
+  const drainAfterCancellation = async <T>(pending: Promise<T>): Promise<T> => {
+    const remaining = drainDeadline - performance.now();
+    if (remaining <= 0) {
+      void pending.catch(() => undefined);
+      throw drainTimeout;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(drainTimeout), remaining); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const awaitProvider = async <T>(pending: Promise<T>): Promise<T> => {
-    if (cancellationStarted) return pending;
+    if (cancellationStarted) return drainAfterCancellation(pending);
     try {
       return await stall.race(pending);
     } catch (error) {
@@ -867,8 +888,10 @@ async function pumpTurn(
         throw cleanupError;
       }
       // Drain the original pending read and result rather than starting
-      // another iterator or inventing a terminal. Preserve provider receipts.
-      return pending;
+      // another iterator or inventing a terminal. Use one absolute monotonic
+      // deadline: late stream activity must not extend cancelled work.
+      drainDeadline = performance.now() + POST_STALL_CANCELLATION_DRAIN_MS;
+      return drainAfterCancellation(pending);
     }
   };
   try {
@@ -915,6 +938,15 @@ async function pumpTurn(
     terminal = openParams ? acpxTerminalResult(result, openParams.agent, process.env, sessionFailure.value) : boundedSidecarValue(result);
   } catch (error) {
     if (holdTurn) return; // Keep the binding for explicit reconciliation.
+    if (error === drainTimeout) {
+      // Cancellation settlement is not evidence of the original turn's
+      // outcome. Never turn a missing receipt into a successful Stop/retry.
+      holdTurn = true;
+      rejectTurnWaiters(currentTurnId, "ACPX cancelled provider receipt unavailable");
+      diagnostic("acpx_turn_stall_drain_timeout", safeMessage(error));
+      requestShutdown("ACPX stalled provider receipt requires reconciliation");
+      return;
+    }
     // A rejected iterator or result is not a provider terminal receipt. End
     // callback admission immediately, then prove retirement before publishing
     // a local failure. A retired process still cannot prove the effects of
