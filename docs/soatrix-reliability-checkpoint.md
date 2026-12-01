@@ -49,6 +49,9 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Hardened qualification evidence: the primary server suite gate previously accepted any returned suite list, including omitted files; cancellation and reconciliation relied on aggregate exit status. Require every named suite exactly once, all unfiltered assertions passed, and at least the 13 previously verified Stop cases matched and passed with only explicit filter exclusions. Added standalone report-validator tests. This is a release-evidence fix, not a runtime behavior change; full exact-SHA CI remains pending.
 
+
+- Fixed elapsed gateway 429 reset handling: a provider Retry-After deadline that passes before durable settlement previously discarded the task recovery plan. Both task recovery and agent cooldown now use the same 60-second backoff for already-elapsed rate-limit advice; future advice and the existing unknown-reset default remain unchanged. Quota/billing rules, proven-terminal requirement, existing automatic retry cap and normal Retry admission remain intact. Six standalone deadline cases passed; four added PostgreSQL regression cases (including unknown terminal and startup boundaries) await exact-SHA CI. Sustained real ACP Claude throttling and mid-stream disconnect qualification remain open.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

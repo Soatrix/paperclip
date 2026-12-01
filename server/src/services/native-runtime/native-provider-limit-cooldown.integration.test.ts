@@ -7,6 +7,8 @@ import { nativeSha256 } from "./canonical.js";
 import { eq } from "drizzle-orm";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { agentProviderLimitCooldown, planNativeStartupRetry } from "./native-startup-retry.js";
+import { readNativeUsageLimitReset } from "./provider-limit-resume.js";
+import { ELAPSED_RATE_LIMIT_BACKOFF_MS } from "./provider-rate-limit-deadline.js";
 
 const HOUR_MS = 60 * 60_000;
 /** These agents sign in with the host's own account. */
@@ -107,6 +109,59 @@ describe("native provider limit cooldown", () => {
       await persist({ ...nextLimit, sourceEventId: randomUUID(), sourceSeq: 4 }, "invalid-digest");
       expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(false);
     });
+
+  it.each([0, -1000, 30_000])("keeps a settled gateway 429 recoverable when the reset offset is %s ms", async offset => {
+    const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));
+    const observedAt = new Date(Date.now() - 1000);
+    const [run] = await db.update(heartbeatRuns).set({ finishedAt: observedAt }).where(eq(heartbeatRuns.agentId, agentId)).returning();
+    const failure = {
+      schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "turn", category: "rate_limit",
+      message: "Fixture gateway rate limit.", httpStatus: 429, retryability: "transient",
+      retryAt: new Date(observedAt.getTime() + offset).toISOString(),
+    };
+    const event: PrpEvent = {
+      schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+      runId: run.id, normalizedSessionId: randomUUID(), sourceInstanceId: randomUUID(),
+      turnId: "gateway-turn", sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed",
+      priority: 0, emittedAt: observedAt.toISOString(),
+      payload: { status: "failed", error: { providerFailure: failure } },
+    };
+    await db.insert(heartbeatRunEvents).values({
+      companyId, agentId, runId: run.id, seq: 1, eventType: event.eventType,
+      sourceInstanceId: event.sourceInstanceId, sourceEventId: event.sourceEventId, sourceSeq: event.sourceSeq,
+      sourcePayloadSha256: nativeSha256(event), protocolSchemaVersion: 1, payload: { prpEvent: event }, createdAt: observedAt,
+    });
+    await db.update(heartbeatRuns).set({ resultJson: { providerFailure: failure } }).where(eq(heartbeatRuns.id, run.id));
+    const expected = new Date(observedAt.getTime() + (offset > 0 ? offset : ELAPSED_RATE_LIMIT_BACKOFF_MS));
+    const reset = await readNativeUsageLimitReset(db, run);
+    expect(reset).toMatchObject({ resetAt: expected, observedAt, withinAutomaticWait: true });
+    expect(Boolean(reset?.estimated)).toBe(offset <= 0);
+    expect(await agentProviderLimitCooldown(db, { companyId, agentId, credential: HOST, now: new Date() }))
+      .toMatchObject({ resetAt: expected, resetReported: offset > 0 });
+    const lost: PrpEvent = { ...event, sourceEventId: randomUUID(), sourceSeq: 2,
+      payload: { ...event.payload, providerTerminalObserved: false } };
+    await db.insert(heartbeatRunEvents).values({
+      companyId, agentId, runId: run.id, seq: 2, eventType: lost.eventType,
+      sourceInstanceId: lost.sourceInstanceId, sourceEventId: lost.sourceEventId, sourceSeq: lost.sourceSeq,
+      sourcePayloadSha256: nativeSha256(lost), protocolSchemaVersion: 1, payload: { prpEvent: lost }, createdAt: observedAt,
+    });
+    expect(await readNativeUsageLimitReset(db, run)).toBeNull();
+  });
+
+  it("keeps an elapsed quota reset out of automatic recovery, but retains a short startup 429", async () => {
+    const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
+    const observedAt = new Date();
+    const failure = {
+      schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "startup", category: "rate_limit",
+      message: "Fixture gateway rate limit.", httpStatus: 429, retryability: "transient",
+      retryAt: observedAt.toISOString(),
+    } as const;
+    expect(await readNativeUsageLimitReset(db, run, { failure, observedAt })).toMatchObject({
+      resetAt: new Date(observedAt.getTime() + ELAPSED_RATE_LIMIT_BACKOFF_MS), estimated: true,
+    });
+    expect(await readNativeUsageLimitReset(db, run, { failure: { ...failure, category: "quota_exhausted", retryability: "requires_action" }, observedAt })).toBeNull();
+  });
 
   it("holds an agent until a dated weekly-limit reset instead of the one-hour default", async () => {
     const resetAt = new Date(Math.ceil((Date.now() + 20 * HOUR_MS) / HOUR_MS) * HOUR_MS);
