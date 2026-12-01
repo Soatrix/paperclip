@@ -5,12 +5,37 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: soatrix-paired-images-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   paired-images:
-    if: github.repository == 'Soatrix/paperclip'
+    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/image-qualification'
+    permissions:
+      contents: read
+      actions: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 110
     steps:
+      - name: Require exact integration revision qualification before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for workflow in soatrix-reliability.yml backup-checkpoint-qualification.yml; do
+            run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f head_sha="$GITHUB_SHA" -f branch=soatrix/develop -f event=push -f per_page=100 \
+              --jq '.workflow_runs | sort_by(.created_at) | last | select(.status == "completed" and .conclusion == "success") | .id')
+            [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "Missing successful integration run for $workflow at $GITHUB_SHA" >&2; exit 1; }
+            case "$workflow" in
+              soatrix-reliability.yml) job=regression ;;
+              backup-checkpoint-qualification.yml) job=backup-checkpoint ;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" \
+              | jq -e --arg job "$job" '[.jobs[] | select(.name == $job)] | length == 1 and all(.[]; .conclusion == "success" and (.steps | length > 0) and all(.steps[]; .conclusion == "success"))' >/dev/null
+            printf 'Qualified %s: %s/%s/actions/runs/%s\n' "$workflow" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$run_id" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -76,3 +101,50 @@ jobs:
           docker stop --time 45 server
           code=$(docker inspect --format '{{.State.ExitCode}}' server)
           [[ "$code" == 0 || "$code" == 143 ]]
+
+      - name: Publish only the smoke-tested pair under unique commit-specific tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          # A distinct run/attempt suffix avoids replacing an earlier candidate.
+          # No mutable stable/latest tag is published.
+          tag="rc-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          publish() {
+            local image="$1" repository="$2" local_id digest
+            local reference="$repository:$tag"
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ]]
+            [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+            local_id=$(docker image inspect --format '{{.Id}}' "$image")
+            docker tag "$image" "$reference"
+            docker push "$reference" | tee "$RUNNER_TEMP/push-${image%%:*}.log" >&2
+            digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+.*$/\1/p' "$RUNNER_TEMP/push-${image%%:*}.log" | tail -n 1)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            # Confirm that the registry manifest refers to the actual tested
+            # local image config, both by tag and immutable digest.
+            docker buildx imagetools inspect --raw "$reference" > "$RUNNER_TEMP/tag-manifest.json"
+            docker buildx imagetools inspect --raw "$repository@$digest" > "$RUNNER_TEMP/digest-manifest.json"
+            cmp "$RUNNER_TEMP/tag-manifest.json" "$RUNNER_TEMP/digest-manifest.json"
+            jq -e --arg id "$local_id" '.config.digest == $id and (.layers | length > 0)' "$RUNNER_TEMP/digest-manifest.json" >/dev/null
+            printf '%s@%s\n' "$repository" "$digest"
+          }
+          runner=$(publish soatrix-runner:test ghcr.io/soatrix/paperclip-runner)
+          server=$(publish soatrix-server:test ghcr.io/soatrix/paperclip)
+          jq -n --arg source "$GITHUB_SHA" --arg tag "$tag" --arg runner "$runner" --arg server "$server" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{sourceRevision:$source, tag:$tag, platform:"linux/amd64", runner:$runner, server:$server, qualificationRun:$run}' \
+            > "$RUNNER_TEMP/paired-release.json"
+          {
+            printf '### Qualified release-candidate pair\n\n'
+            printf 'Source: `%s`\n\nRunner: `%s`\n\nServer: `%s`\n' "$GITHUB_SHA" "$runner" "$server"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach digest-pinned release receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: soatrix-paired-release
+          path: ${{ runner.temp }}/paired-release.json
+          if-no-files-found: error
