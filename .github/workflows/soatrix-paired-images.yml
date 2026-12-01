@@ -124,26 +124,37 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           publish() {
-            local image="$1" repository="$2" target="$3" local_id digest config
-            local reference="$repository:$tag"
-            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
-            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ]]
-            [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
-            # Use structured Buildx export metadata, not human-oriented push
-            # output. The manifest digest and config digest are distinct.
-            digest=$(jq -er --arg target "$target" '.[$target]["containerimage.digest"] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/paired-build-metadata.json")
-            config=$(jq -er --arg target "$target" '.[$target]["containerimage.config.digest"] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/paired-build-metadata.json")
+            local image="$1" repository="$2" target="$3" local_id digest config config_path
+            local reference="$repository:$tag" dir="$RUNNER_TEMP/publish-$target"
+            mkdir -p "$dir"
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]] || { echo "::error::Wrong $target revision" >&2; return 1; }
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ]] || { echo "::error::Wrong $target source" >&2; return 1; }
+            [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]] || { echo "::error::Wrong $target platform" >&2; return 1; }
             local_id=$(docker image inspect --format '{{.Id}}' "$image")
-            printf '%s: local=%s manifest=%s config=%s\n' "$target" "$local_id" "$digest" "$config" >&2
-            [[ "$local_id" == "$config" || "$local_id" == "$digest" ]] || { echo "::error::Loaded $target does not match build metadata" >&2; return 1; }
+            [[ "$local_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid local $target image ID" >&2; return 1; }
             docker tag "$image" "$reference"
-            docker push "$reference" >&2
-            # Require the pushed tag to resolve to the exact built manifest
-            # and its config; an index or a changed manifest fails closed.
-            docker buildx imagetools inspect --raw "$reference" > "$RUNNER_TEMP/tag-manifest.json"
-            docker buildx imagetools inspect --raw "$repository@$digest" > "$RUNNER_TEMP/digest-manifest.json"
-            cmp "$RUNNER_TEMP/tag-manifest.json" "$RUNNER_TEMP/digest-manifest.json" || { echo "::error::Registry tag differs from the built $target digest" >&2; return 1; }
-            jq -e --arg id "$config" '.config.digest == $id and (.layers | length > 0)' "$RUNNER_TEMP/digest-manifest.json" >/dev/null || { echo "::error::Registry $target manifest does not bind the built config" >&2; return 1; }
+            docker push --platform linux/amd64 "$reference" >&2
+            # Docker's registry descriptor is authoritative; local Bake --load
+            # does not guarantee the exporter digest keys used by push exporters.
+            docker buildx imagetools inspect --format '{{json .Manifest}}' "$reference" > "$dir/descriptor.json"
+            digest=$(jq -er '.digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$dir/descriptor.json") || { echo "::error::No registry digest for $target" >&2; return 1; }
+            docker buildx imagetools inspect --raw "$reference" > "$dir/tag.json"
+            docker buildx imagetools inspect --raw "$repository@$digest" > "$dir/digest.json"
+            cmp "$dir/tag.json" "$dir/digest.json" || { echo "::error::Registry tag differs from immutable $target digest" >&2; return 1; }
+            config=$(jq -er 'select(.schemaVersion == 2 and (.layers | type == "array" and length > 0)) | .config.digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$dir/digest.json") || { echo "::error::Invalid single-platform registry manifest for $target" >&2; return 1; }
+            # Classic Docker uses the config digest as its image ID; containerd
+            # can expose the manifest ID instead. A platform-only push may also
+            # serialize a different manifest around the identical config.
+            if [[ "$local_id" != "$config" && "$local_id" != "$digest" ]]; then
+              docker image save --platform linux/amd64 "$image" | tar -xOf - manifest.json > "$dir/local-manifest.json"
+              config_path=$(jq -er 'select(type == "array" and length == 1) | .[0].Config | select(type == "string")' "$dir/local-manifest.json") || { echo "::error::Cannot identify local $target config" >&2; return 1; }
+              case "$config_path" in
+                blobs/sha256/*) config_path=${config_path#blobs/sha256/} ;;
+                *.json) config_path=${config_path%.json} ;;
+              esac
+              [[ "$config_path" =~ ^[0-9a-f]{64}$ && "sha256:$config_path" == "$config" ]] || { echo "::error::Registry $target config does not match smoke-tested image" >&2; return 1; }
+            fi
+            printf 'Verified %s: local=%s manifest=%s config=%s\n' "$target" "$local_id" "$digest" "$config" >&2
             printf '%s@%s\n' "$repository" "$digest"
           }
           runner=$(publish soatrix-runner:test ghcr.io/soatrix/paperclip-runner runner)
