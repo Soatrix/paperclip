@@ -930,7 +930,13 @@ describeEmbeddedPostgres("chat channels: github retry and recovery", () => {
         const [child] = await readAgentWakeupRequestsById(accepted.chatActionId!);
         const runId = child.runId!;
         expect((await readAgentWakeupRequestsById(f.pending!.id))[0]).toMatchObject({ status: "coalesced", runId });
+        // This fixture holds an unrelated execution open to prevent a real
+        // provider start. Model the queued successor's execution claim before
+        // exercising the actual locked provider handoff gate.
         await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, runId));
+        await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
+        expect((await db.select({ executionRunId: issues.executionRunId }).from(issues)
+          .where(eq(issues.id, issueId)))[0]?.executionRunId).toBe(runId);
         await db.update(heartbeatRuns).set({ resultJson: { cancellation: {
           source: "operator", expected: true, initiator: { type: "user", id: "owner-user" },
           reason: "Operator Stop", recordedAt: new Date().toISOString(),
