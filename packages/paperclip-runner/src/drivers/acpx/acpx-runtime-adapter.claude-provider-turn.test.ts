@@ -23,6 +23,34 @@ type Message = { role: string; content: string | Block[] };
 const textOf = (content: string | Block[] | undefined): string => typeof content === "string" ? content
   : (content ?? []).map(block => block.text ?? "").join("\n");
 
+const gatewayProbeName = "mcp__paperclip__probe";
+const failureToolUseId = "toolu_01GatewayProbe";
+
+function gatewayFailureRequest(messages: Message[], tools: Array<{ name: string }>) {
+  const last = messages.at(-1)?.content;
+  const results = Array.isArray(last) ? last.filter(block => block.type === "tool_result") : [];
+  const hasProbeResult = results.some(block => block.tool_use_id === failureToolUseId);
+  const failurePrompt = messages.some(message => message.role === "user" &&
+    /GATEWAY-FAILURE-TURN/.test(textOf(message.content)));
+  const offersProbe = tools.some(tool => tool.name === gatewayProbeName);
+  // Auxiliary requests may copy the prompt and even its history. A primary
+  // execution request advertises the probe, or carries its exact tool result.
+  return { failurePrompt, hasProbeResult, primary: hasProbeResult || (failurePrompt && offersProbe) };
+}
+
+it("isolates gateway faults from auxiliary Claude requests", () => {
+  const prompt: Message = { role: "user", content: "GATEWAY-FAILURE-TURN: call the probe tool once." };
+  const probe = [{ name: gatewayProbeName }];
+  expect(gatewayFailureRequest([prompt], []).primary).toBe(false);
+  expect(gatewayFailureRequest([prompt], [{ name: "Other" }]).primary).toBe(false);
+  expect(gatewayFailureRequest([prompt], probe).primary).toBe(true);
+  expect(gatewayFailureRequest([prompt, { role: "assistant", content: "auxiliary" }], []).primary).toBe(false);
+  expect(gatewayFailureRequest([{ role: "user", content: [{ type: "tool_result", tool_use_id: failureToolUseId }] }], []))
+    .toMatchObject({ primary: true, hasProbeResult: true });
+  expect(gatewayFailureRequest([{ role: "user", content: [{ type: "tool_result", tool_use_id: "other-tool" }] }], []))
+    .toMatchObject({ primary: false, hasProbeResult: false });
+});
+
 it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
   "qualifies the real Claude ACP gateway path (%s)", async (scenario) => {
   const throttle = scenario === "transient-429";
@@ -40,12 +68,12 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
   let messageRequests = 0;
   const fixtureEvidence = () => JSON.stringify({ messageRequests, initialPromptAttempts,
     backgroundToolResponses, throttledResponses, failureRequests, droppedStreams,
-    toolResultRequests, admittedTools: dispatched.length, requestShapes });
+    toolResultRequests, prematureReplayRequests, admittedTools: dispatched.length, requestShapes });
   let throttledResponses = 0;
   let failureRequests = 0;
   let droppedStreams = 0;
   let toolResultRequests = 0;
-  const failureToolUseId = "toolu_01GatewayProbe";
+  let prematureReplayRequests = 0;
   let failureToolSent = false;
   // A generous ceiling catches a runaway SDK retry loop without depending on
   // the pinned SDK's precise retry count or jitter.
@@ -72,21 +100,20 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
     // (for example a tool-free request). Only a Bash-capable primary request
     // can start the background shell, as in the existing background fixture.
     const offersBash = (body.tools ?? []).some(tool => tool.name === "Bash");
-    const offersProbe = (body.tools ?? []).some(tool => tool.name === "mcp__paperclip__probe");
+    const offersProbe = (body.tools ?? []).some(tool => tool.name === gatewayProbeName);
     const backgroundPrompt = /BACKGROUND-TURN/.test(textOf(last));
     const backgroundStart = offersBash && results.length === 0 && backgroundPrompt
       && !/<task-notification>/.test(textOf(last));
-    const failurePrompt = conversation.some(message => message.role === "user" && /GATEWAY-FAILURE-TURN/.test(textOf(message.content)))
-      || results.some(block => block.tool_use_id === failureToolUseId);
+    const failure = gatewayFailureRequest(conversation, body.tools ?? []);
     messageRequests++;
     if (requestShapes.length < 32) requestShapes.push({
       stream: body.stream === true, offersBash, offersProbe, backgroundPrompt,
-      backgroundStart, failurePrompt, toolResults: results.length,
-      failureToolResult: results.some(block => block.tool_use_id === failureToolUseId),
+      backgroundStart, failurePrompt: failure.failurePrompt, failurePrimary: failure.primary, toolResults: results.length,
+      failureToolResult: failure.hasProbeResult,
     });
-    if (failureScenario && failurePrompt) {
+    if (failureScenario && failure.primary) {
       failureRequests++;
-      if (results.some(block => block.tool_use_id === failureToolUseId)) toolResultRequests++;
+      if (failure.hasProbeResult) toolResultRequests++;
       if (failureRequests > maxFailureRequests) {
         response.writeHead(400, { "content-type": "application/json" });
         response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Fixture retry ceiling exceeded" } }));
@@ -98,13 +125,22 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
         response.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Local fixture capacity exhausted" } }));
         return;
       }
+      // Never mistake a second pre-tool prompt for post-tool stream loss.
+      // A real repeat of that primary prompt is a failed qualification, even
+      // if the SDK later settles. Auxiliary requests are excluded above.
+      if (failureToolSent && !failure.hasProbeResult) {
+        prematureReplayRequests++;
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Fixture received a repeated pre-tool prompt" } }));
+        return;
+      }
       // Do not allow the SDK's non-streaming fallback to manufacture a success.
       if (body.stream !== true) {
         response.writeHead(503, { "content-type": "application/json" });
         response.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Local fixture stream unavailable" } }));
         return;
       }
-      if (failureToolSent) {
+      if (failureToolSent && failure.hasProbeResult) {
         droppedStreams++;
         const partial = [
           { type: "message_start", message: { id: `msg_lost_${droppedStreams}`, type: "message", role: "assistant", model,
@@ -149,7 +185,7 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
       { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } },
       { type: "content_block_stop", index: 0 },
       { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 3 } });
-    if (scenario === "stream-loss" && failurePrompt && !failureToolSent) {
+    if (scenario === "stream-loss" && failure.primary && offersProbe && !failure.hasProbeResult && !failureToolSent) {
       failureToolSent = true;
       tool(failureToolUseId, "mcp__paperclip__probe", { tag: "before-stream-loss" });
     } else if (results.length > 0) {
@@ -263,6 +299,8 @@ it.each(["normal", "transient-429", "sustained-429", "stream-loss"] as const)(
       admission.endTurn("turn-1");
       expect(failureRequests).toBeGreaterThan(1);
       expect(failureRequests).toBeLessThanOrEqual(maxFailureRequests);
+      expect(messageRequests, fixtureEvidence()).toBeLessThanOrEqual(32);
+      expect(prematureReplayRequests, fixtureEvidence()).toBe(0);
       if (terminal.status === "fulfilled") expect(terminal.value.status).toBe("failed");
       if (scenario === "sustained-429") {
         expect(throttledResponses).toBe(failureRequests);
