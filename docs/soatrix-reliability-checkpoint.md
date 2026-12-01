@@ -33,6 +33,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Extended the mandatory release regression with managed warm checkpoint ownership (including coordinator detachment and renewal loss), real database document revision and cross-company authorization, deliverable integrity, provider retry metadata, local mocked Claude background turns, durable dispatch journaling and real runnerd restart while waiting. Every newly required file must execute with zero skipped tests on Linux. This is added qualification coverage, not a new runtime fix; results pending.
 
+- Added a second real ACPX Claude loopback provider scenario returning HTTP 429 with `Retry-After` before the initial stream, then accepting the retry. It requires exactly two initial attempts, a successful background cycle, terminal usage, and exactly-once tool admission. This uses no FCC/NIM credentials and awaits CI; sustained throttling and mid-stream disconnects are not yet qualified by this test.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.
