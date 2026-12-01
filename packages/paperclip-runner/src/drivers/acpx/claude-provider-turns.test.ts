@@ -102,6 +102,29 @@ describe("Claude provider-started turns", () => {
     expect(cycles.observe("inbound", update({ sessionUpdate: "tool_call", toolCallId: "x", title: "t" }, "child-session"))).toBe(false);
   });
 
+  it.each([0, 1] as const)("keeps background state unknown after a failed foreground prompt with %i tracked live shells", (live) => {
+    const cycles = new ClaudeProviderCycles({ sessionId: () => SESSION, promptActive: () => true });
+    const meta = { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } };
+    cycles.observe("outbound", { jsonrpc: "2.0", id: 1, method: "initialize", params: { clientCapabilities: { _meta: meta } } });
+    cycles.observe("inbound", { jsonrpc: "2.0", id: 1, result: { protocolVersion: 1, _meta: meta } });
+    cycles.observe("outbound", { jsonrpc: "2.0", id: 2, method: "session/prompt", params: { sessionId: SESSION } });
+    if (live) cycles.observe("inbound", update({ sessionUpdate: "async_task_spawned", asyncTaskId: "shell-1", taskType: "shell" }));
+    cycles.observe("inbound", { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+    expect(cycles.backgroundTasks()).toEqual({ live });
+
+    // ACP may return end_turn with AIR failure metadata, or reject before
+    // returning a prompt result. The foreground adapter owns this signal.
+    cycles.foregroundPromptFailed();
+    expect(cycles.backgroundTasks()).toBeNull();
+    // A later task update or successful prompt cannot resurrect a stale
+    // count: it takes an independently established runtime to prove it again.
+    if (live) cycles.observe("inbound", update({ sessionUpdate: "async_task_state_update", asyncTaskId: "shell-1", state: "completed" }));
+    cycles.observe("outbound", { jsonrpc: "2.0", id: 3, method: "session/prompt", params: { sessionId: SESSION } });
+    cycles.observe("inbound", { jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
+    expect(cycles.backgroundTasks()).toBeNull();
+    cycles.close();
+  });
+
   it("retires adoption when the turn is not admitted so the background state stays unknown", async () => {
     const { cycles } = harness({}, false);
     expect(cycles.observe("inbound", toolCall("toolu_1"))).toBe(true);

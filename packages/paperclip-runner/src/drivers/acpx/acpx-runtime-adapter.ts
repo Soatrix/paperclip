@@ -1782,6 +1782,7 @@ function runtimePort(
           },
         });
       } catch (error) {
+        providerCycles?.cycles.foregroundPromptFailed();
         releaseExtensionTurn();
         if (permissionBoundary.active === approval) { permissionBoundary.active = null; permissionBoundary.handler = undefined; }
         void finishOwnershipAdmission().catch(() => undefined);
@@ -1795,6 +1796,10 @@ function runtimePort(
         (settled) => {
           copilotPolicy?.assertActive();
           const value = typedTerminalTurnResult(settled, input.onTerminalSessionFailure);
+          // AIR can turn an apparently completed ACP response into a failed
+          // foreground prompt. Invalidate the background snapshot before
+          // releasing turn ownership, even when no shell was reported.
+          if (value.status !== "completed") providerCycles?.cycles.foregroundPromptFailed();
           if (monitorProviderDeath && value.status === "failed"
             && (value.error?.code === "AGENT_DISCONNECTED" || value.error?.detailCode === "AGENT_DISCONNECTED")) {
             // ACP can terminalize before the independent exit observer runs.
@@ -1811,7 +1816,10 @@ function runtimePort(
           return value;
         },
         (error: unknown) => { copilotPolicy?.assertActive(); approval.signal.throwIfAborted(); throw error; },
-      ).finally(() => {
+      ).catch((error: unknown) => {
+        providerCycles?.cycles.foregroundPromptFailed();
+        throw error;
+      }).finally(() => {
         releaseExtensionTurn();
         if (permissionBoundary.active === approval) { permissionBoundary.active = null; permissionBoundary.handler = undefined; approval.abort(); }
       });
