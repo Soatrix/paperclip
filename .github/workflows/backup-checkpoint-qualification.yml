@@ -15,8 +15,7 @@ on:
       - '.github/actions/setup-ci-dependencies/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
-  push:
-    branches: [master, soatrix/develop]
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -40,6 +39,10 @@ jobs:
       PAPERCLIP_BACKUP_QUALIFICATION_RECEIPT: ${{ github.workspace }}/backup-checkpoint-evidence/qualification.json
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact checkout identity
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
         with:
           version: 9.15.4

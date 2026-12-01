@@ -1,19 +1,17 @@
 name: Soatrix reliability regression
 on:
-  push:
-    branches: [soatrix/develop]
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  # Keep one expensive qualification running to completion. GitHub may replace
-  # a pending run with a newer revision; publication still requires exact-SHA
-  # evidence from both integration workflows.
+  # The master release pipeline calls this exact-revision qualification.
+  # Do not cancel a running qualification in favor of a newer push.
   group: soatrix-regression-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   regression:
-    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/develop'
+    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
