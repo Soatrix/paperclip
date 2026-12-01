@@ -90,6 +90,9 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     await db.delete(issues);
     await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
+    // Runs may reference wake receipts, which in turn reference agents.
+    // Remove the receipts after runs and before deleting their agents.
+    await db.delete(agentWakeupRequests);
     await db.delete(projects);
     await db.delete(agents);
     await db.delete(companies);
