@@ -113,6 +113,56 @@ describe("durable task Retry admission", () => {
         await expect(requestTaskRetry({ ...input, initiatedBy })).resolves.toMatchObject({ accepted: true, observedRunId: run.id });
       }
     });
+  it.each((["restart_recovery", "provider_limit_reset"] as const).flatMap(initiatedBy =>
+    (["unknown_outcome", "operator_stop"] as const).map(evidence => ({ initiatedBy, evidence }))))(
+    "rechecks deferred automatic Retry before dispatch: $initiatedBy $evidence", async ({ initiatedBy, evidence }) => {
+      const input = { ...await seed(), actorSource: "local_implicit" as const };
+      const [run] = await db.update(heartbeatRuns).set({ runtimeMode: "native",
+        nativeSessionId: randomUUID(), runnerInstanceId: randomUUID() })
+        .where(eq(heartbeatRuns.id, input.observedRunId)).returning();
+      await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } })
+        .where(eq(agents.id, run.agentId));
+      // Keep a separate slot occupied so even a broken guard cannot start a provider.
+      await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: run.agentId, status: "running" });
+      const first = await requestTaskRetry({ ...input, initiatedBy });
+      expect(first.accepted).toBe(true);
+      expect(first.requestId).toBeTruthy();
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, first.requestId!)))[0])
+        .toMatchObject({ status: "deferred_issue_execution", runId: null });
+      if (evidence === "operator_stop") {
+        await db.update(heartbeatRuns).set({ resultJson: { cancellation: { source: "operator", expected: true,
+          initiator: { type: "user", id: input.actorId }, reason: "Operator Stop", recordedAt: new Date().toISOString() } } })
+          .where(eq(heartbeatRuns.id, run.id));
+      } else {
+        const event: PrpEvent = {
+          schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+          runId: run.id, normalizedSessionId: run.nativeSessionId!, sourceInstanceId: run.runnerInstanceId!,
+          turnId: "late-failed-turn", sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed", priority: 0,
+          emittedAt: new Date().toISOString(),
+          payload: { status: "failed", providerTerminalObserved: false, error: { code: "fixture_stream_lost" } },
+        };
+        await db.insert(heartbeatRunEvents).values({
+          companyId: run.companyId, agentId: run.agentId, runId: run.id, seq: 1, eventType: event.eventType,
+          sourceInstanceId: event.sourceInstanceId, sourceEventId: event.sourceEventId, sourceSeq: 1,
+          protocolSchemaVersion: 1, sourcePayloadSha256: nativeSha256(event), payload: { prpEvent: event },
+        });
+      }
+      const heartbeat = heartbeatService(db);
+      await heartbeat.resumeTaskRetry(input.companyId, first.requestId!);
+      await heartbeat.resumeTaskRetry(input.companyId, first.requestId!);
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, first.requestId!)))[0])
+        .toMatchObject({ status: "deferred_issue_execution", runId: null, payload: { executionWait: {
+          reason: evidence === "operator_stop" ? "automatic_retry_user_stop" : "automatic_retry_provider_outcome_unknown",
+        } } });
+      expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId),
+        eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
+      // The refusal belongs to the automatic intent, not a subsequent deliberate click.
+      const manual = await requestTaskRetry({ ...input, idempotencyKey: randomUUID() });
+      expect(manual.accepted).toBe(true);
+      expect(manual.requestId).not.toBe(first.requestId);
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, first.requestId!)))[0])
+        .toMatchObject({ status: "skipped", error: "task_retry_replaced", runId: null });
+    });
   it.each(["valid", "wrong_run", "wrong_actor", "wrong_source", "wrong_generation", "unadmitted", "missing_authorization"])(
     "dispatches a preparation Retry with no recovery-action row only from its exact admitted receipt: %s", async state => {
       const input = await seed();

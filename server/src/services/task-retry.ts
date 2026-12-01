@@ -67,7 +67,8 @@ export type TaskRetryIntent = z.infer<typeof taskRetryIntentSchema>;
  * not the task's shared state, prevents it from starting; a click by a user
  * with access replaces it. An edited saved board message
  * (`retry_source_changed`) is terminal: only new input continues. */
-export const DECLINED_TASK_RETRY_REASONS = ["retry_authority_denied"] as const;
+export const DECLINED_TASK_RETRY_REASONS = ["retry_authority_denied",
+  "automatic_retry_user_stop", "automatic_retry_provider_outcome_unknown"] as const;
 export function isDeclinedTaskRetry(payload: Record<string, unknown> | null | undefined) {
   const wait = payload?.executionWait;
   const reason = wait && typeof wait === "object" && !Array.isArray(wait) ? (wait as Record<string, unknown>).reason : null;
@@ -290,6 +291,30 @@ export async function requestTaskRetry(input: TaskRetryRequest) {
   }
 }
 
+/** Automatic Retry is not a fresh operator instruction. Re-read the exact
+ * source under the issue-first/run lock order, using canonical runner evidence.
+ * The caller must hold the issue lock and keep this transaction through admission. */
+export async function automaticTaskRetryRefusal(db: Db, input: {
+  companyId: string; sourceRunId: string; expectedStatus?: string;
+}) {
+  const [source] = await db.select({
+    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
+    runtimeMode: heartbeatRuns.runtimeMode, nativeSessionId: heartbeatRuns.nativeSessionId,
+    runnerInstanceId: heartbeatRuns.runnerInstanceId,
+    status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
+  }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId),
+    eq(heartbeatRuns.id, input.sourceRunId))).for("update");
+  if (!source || (input.expectedStatus !== undefined && source.status !== input.expectedStatus))
+    return { code: "automatic_retry_source_changed", message: "The source run changed before automatic Retry." };
+  if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
+    return { code: "automatic_retry_user_stop",
+      message: "Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue." };
+  if (await readPersistedNativeUnobservedTerminal(db, source))
+    return { code: "automatic_retry_provider_outcome_unknown",
+      message: "Automatic Retry cannot replay a provider turn whose outcome is unknown. Reconcile saved work and external effects before explicitly retrying." };
+  return null;
+}
+
 function admitTaskRetry(input: TaskRetryRequest) {
   return writeExecutionControl(input.db, DELIVERY_QUEUES.workspaceRecovery, async tx => {
     const db = tx as unknown as Db;
@@ -326,22 +351,9 @@ function admitTaskRetry(input: TaskRetryRequest) {
     // under the run lock (after the issue lock) before creating a Retry receipt.
     // A provider failure can settle as failed after an operator requested Stop.
     if (input.initiatedBy) {
-      const [source] = await tx.select({
-        id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
-        runtimeMode: heartbeatRuns.runtimeMode, nativeSessionId: heartbeatRuns.nativeSessionId,
-        runnerInstanceId: heartbeatRuns.runnerInstanceId,
-        status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
-      })
-        .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, issue.companyId),
-          eq(heartbeatRuns.id, latest.id))).for("update");
-      if (!source || source.status !== latest.status)
-        throw conflict("The source run changed before automatic Retry.", { code: "automatic_retry_source_changed" });
-      if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
-        throw conflict("Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue.",
-          { code: "automatic_retry_user_stop" });
-      if (await readPersistedNativeUnobservedTerminal(db, source))
-        throw conflict("Automatic Retry cannot replay a provider turn whose outcome is unknown. Reconcile saved work and external effects before explicitly retrying.",
-          { code: "automatic_retry_provider_outcome_unknown" });
+      const refusal = await automaticTaskRetryRefusal(db, { companyId: issue.companyId,
+        sourceRunId: latest.id, expectedStatus: latest.status });
+      if (refusal) throw conflict(refusal.message, { code: refusal.code });
     }
     if (input.retryAction === "move_forward" && !["queued", "running"].includes(latest.status) &&
         !(await undeliveredContinuation(tx, { companyId: issue.companyId, issueId: issue.id })))
