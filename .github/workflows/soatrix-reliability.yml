@@ -33,6 +33,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Verify exact checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Qualification checkout: %s\n' "$GITHUB_SHA"
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
         with:
           version: 9.15.4
@@ -109,19 +115,7 @@ jobs:
             src/services/provider-retry-after.test.ts
           )
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/ownership-documents.json" "${suites[@]}"
-          node --input-type=module - "${suites[@]}" <<'JS'
-          import { readFileSync, appendFileSync } from 'node:fs';
-          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/ownership-documents.json', 'utf8'));
-          for (const file of process.argv.slice(2)) {
-            const suites = testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/' + file));
-            const tests = suites.flatMap(suite => suite.assertionResults);
-            const passed = tests.filter(test => test.status === 'passed').length;
-            if (suites.length !== 1 || tests.length === 0 || passed !== tests.length) {
-              throw new Error('Missing or incomplete qualification suite: ' + file);
-            }
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, file + ': ' + passed + ' passed; 0 incomplete\n');
-          }
-          JS
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/ownership-documents.json" - 1 "${suites[@]}"
       - name: Provider rate-limit and durable ACPX dispatch qualification
         working-directory: packages/paperclip-runner
         shell: bash
@@ -135,17 +129,19 @@ jobs:
             src/live/runnerd-acpx-provider-turn-wait.test.ts
           )
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-dispatch.json" "${suites[@]}"
-          node --input-type=module - "${suites[@]}" <<'JS'
-          import { readFileSync, appendFileSync } from 'node:fs';
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/acpx-dispatch.json" - 1 "${suites[@]}"
+          # Check the four named gateway cases, not merely the suite's presence.
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
           const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/acpx-dispatch.json', 'utf8'));
-          for (const file of process.argv.slice(2)) {
-            const suites = testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/' + file));
-            const tests = suites.flatMap(suite => suite.assertionResults);
-            const passed = tests.filter(test => test.status === 'passed').length;
-            if (suites.length !== 1 || tests.length === 0 || passed !== tests.length) {
-              throw new Error('Missing or incomplete qualification suite: ' + file);
+          const file = 'src/drivers/acpx/acpx-runtime-adapter.claude-provider-turn.test.ts';
+          const suite = testResults.find(item => item.name.replaceAll('\\', '/').endsWith('/' + file));
+          for (const scenario of ['normal', 'transient-429', 'sustained-429', 'stream-loss']) {
+            const title = 'qualifies the real Claude ACP gateway path (' + scenario + ')';
+            const cases = (suite?.assertionResults ?? []).filter(test => test.title === title);
+            if (cases.length !== 1 || cases[0].status !== 'passed') {
+              throw new Error('Missing, duplicate or incomplete gateway regression: ' + scenario);
             }
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, file + ': ' + passed + ' passed; 0 incomplete\n');
           }
           JS
       - name: Native runtime reconciliation regression
@@ -181,27 +177,7 @@ jobs:
         working-directory: packages/paperclip-runner
         run: |
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-native-results.json" src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
-          node --input-type=module <<'JS'
-          import { readFileSync, appendFileSync } from 'node:fs';
-          const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/acpx-native-results.json', 'utf8'));
-          const required = [
-            'src/drivers/acpx/turn-cancellation.test.ts',
-            'src/cli/acpx-sidecar-shutdown.test.ts',
-            'src/drivers/acpx/turn-stall-watchdog.test.ts',
-            'src/cli/acpx-sidecar-watchdog.test.ts',
-            'src/cli/acpx-runtime-sidecar.provider-turn.test.ts',
-          ];
-          for (const file of required) {
-            const suites = report.testResults.filter(suite => suite.name.replaceAll('\\\\', '/').endsWith('/' + file));
-            const tests = suites.flatMap(suite => suite.assertionResults);
-            const passed = tests.filter(test => test.status === 'passed').length;
-            const incomplete = tests.length - passed;
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, `ACPX \`${file}\`: ${passed} passed, ${incomplete} incomplete, ${tests.length} total\n`);
-            if (suites.length !== 1 || tests.length === 0 || incomplete !== 0) {
-              throw new Error('Missing, skipped, or failed ACPX regression suite: ' + file);
-            }
-          }
-          JS
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/acpx-native-results.json" - 1 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
       - name: Native Rust Codex and ACPX restart regression
         working-directory: packages/paperclip-runner
         shell: bash
