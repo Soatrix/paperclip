@@ -100,9 +100,11 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-stop.json" src/services/task-retry.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-stop.json" "$filter" 8 src/services/task-retry.test.ts
       - name: Compile real Runner and synthetic provider binaries
+        id: runner_build
         working-directory: packages/paperclip-runner
         run: pnpm run build:rust
       - name: Typecheck Runner
+        id: runner_typecheck
         working-directory: packages/paperclip-runner
         run: pnpm run typecheck:typescript
       - name: Database-backed ownership, document and deliverable qualification
@@ -128,7 +130,12 @@ jobs:
           )
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/ownership-documents.json" "${suites[@]}"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/ownership-documents.json" - 1 "${suites[@]}"
+      # Once Runner compilation and typechecking have passed, these independent
+      # suites must report their own results even if a preceding suite failed.
+      # Do not use continue-on-error: any failure still fails the job and blocks
+      # exact-SHA paired-image publication. Cancellation still stops the work.
       - name: Provider rate-limit and durable ACPX dispatch qualification
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
         working-directory: packages/paperclip-runner
         shell: bash
         run: |
@@ -157,6 +164,7 @@ jobs:
           }
           JS
       - name: Native runtime reconciliation regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
         working-directory: packages/paperclip-runner
         shell: bash
         run: |
@@ -165,6 +173,7 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/reconciliation-results.json" "${suites[@]}"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/reconciliation-results.json" - 1 "${suites[@]}"
       - name: ACPX watchdog regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
         working-directory: packages/paperclip-runner
         run: |
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/watchdog-results.json" src/drivers/acpx/codex-acpx-driver.test.ts -t 'fails a stalled provider turn|keeps the checkpoint when a stalled provider|defers the stall watchdog|treats steady provider streaming'
@@ -186,11 +195,13 @@ jobs:
           }
           JS
       - name: ACPX cancellation and sidecar shutdown regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
         working-directory: packages/paperclip-runner
         run: |
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-native-results.json" src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/acpx-native-results.json" - 1 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
       - name: Native Rust Codex and ACPX restart regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
         working-directory: packages/paperclip-runner
         shell: bash
         run: |
