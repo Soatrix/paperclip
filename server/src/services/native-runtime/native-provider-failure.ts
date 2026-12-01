@@ -274,7 +274,23 @@ export function createNativeProviderFailureObservation(
   return {
     observe(event: PrpEvent) {
       // Local stream/transport loss is not authority for provider-specific retries.
-      if (event.payload.providerTerminalObserved === false) return;
+      // Keep only the closed, runner-issued OpenCode transport diagnostic.
+      // In particular, never retain a providerFailure or its retry metadata from
+      // a terminal the provider did not actually report.
+      if (event.payload.providerTerminalObserved === false) {
+        if (provider.kind === "opencode" && event.sourceKind === "runner" &&
+            event.eventType === "turn.failed" && event.turnId && event.payload.status === "failed") {
+          const failure = record(event.payload.error);
+          if (failure.code === "opencode_server_exited" || failure.code === "opencode_event_stream_lost") {
+            failedTurns.set(event.turnId, {
+              provider: "opencode", category: "turn_failed",
+              ...runnerFailureCodeField(failure.code, OPENCODE_TURN_FAILURE_RUNNER_CODES),
+              ...openCodeStreamFailureFields(failure.opencodeFailure),
+            });
+          }
+        }
+        return;
+      }
       if (event.sourceKind === "runner" && event.eventType === "turn.failed" && event.turnId
         && event.payload.status === "failed") {
         const failure = readProviderFailure(record(event.payload.error).providerFailure);
