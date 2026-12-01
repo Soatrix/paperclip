@@ -6890,8 +6890,17 @@ describe("executeNativeSession recovery", () => {
     expect(openSession).not.toHaveBeenCalled();
   });
 
-  it.each(["same_session_only", "allow_replacement_after_resume_failure", "allow_replacement_after_governed_wait"] as const)(
-    "holds an unknown missing active turn without replay or replacement (%s)", async (providerRecoveryPolicy) => {
+  const missingActiveTurnRecoveryPolicies = ["same_session_only", "allow_replacement_after_resume_failure", "allow_replacement_after_governed_wait"] as const;
+  const missingActiveTurnRecoveryFailures: { label: string; reason: string; failureClass?: typeof PROVIDER_SIDE_EFFECT_PENDING }[] = [
+    { label: "typed", reason: "HarnessMissingActiveTurnError: persisted active turn turn-missing-active is missing from thread/read", failureClass: PROVIDER_SIDE_EFFECT_PENDING },
+    { label: "named without classification", reason: "HarnessMissingActiveTurnError: persisted active turn turn-missing-active is missing from thread/read" },
+    { label: "legacy reconciliation error", reason: "HarnessReconciliationError: persisted active turn turn-missing-active is missing from thread/read" },
+    { label: "bare legacy reason", reason: "persisted active turn turn-missing-active is missing from thread/read" },
+  ];
+  it.each(missingActiveTurnRecoveryPolicies.flatMap(providerRecoveryPolicy =>
+    missingActiveTurnRecoveryFailures.map(failure => ({ providerRecoveryPolicy, failure })),
+  ))(
+    "holds an unknown missing active turn without replay or replacement ($providerRecoveryPolicy, $failure.label)", async ({ providerRecoveryPolicy, failure }) => {
       const checkpoint: PersistedNativeSession = {
         backendKind: "mock", sessionId: "driver-missing-active", identity,
         providerSessionId: "provider-missing-active", providerRecoveryPolicy,
@@ -6904,8 +6913,8 @@ describe("executeNativeSession recovery", () => {
       const openReplacementSession = vi.fn();
       const recoverSession = vi.fn(async (): Promise<NativeSessionRecoveryResult> => ({
         recovered: false as const,
-        reason: "HarnessMissingActiveTurnError: persisted active turn turn-missing-active is missing from thread/read",
-        failureClass: PROVIDER_SIDE_EFFECT_PENDING,
+        reason: failure.reason,
+        ...(failure.failureClass ? { failureClass: failure.failureClass } : {}),
       }));
       const backend: NativeSessionBackend = {
         descriptor: async () => ({ kind: "mock", name: "missing-turn", version: "1",

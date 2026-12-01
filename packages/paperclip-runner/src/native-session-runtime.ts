@@ -2780,6 +2780,7 @@ export async function executeNativeSession(
       const activeTurnId = providerRecoveryCheckpoint.activeTurnId;
       const missingActiveTurn = activeTurnId != null &&
         (recovery.reason === `HarnessReconciliationError: persisted active turn ${activeTurnId} is missing from thread/read` ||
+         recovery.reason === `HarnessMissingActiveTurnError: persisted active turn ${activeTurnId} is missing from thread/read` ||
          recovery.reason === `persisted active turn ${activeTurnId} is missing from thread/read`);
       if (recovery.failureClass === PROVIDER_SIDE_EFFECT_PENDING || missingActiveTurn) {
         throw new NativeProviderSideEffectPendingError(recovery.reason ?? "unknown");
