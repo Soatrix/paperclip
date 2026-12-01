@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { ACPX_SIDECAR_PROTOCOL_VERSION } from "../drivers/acpx/sidecar-protocol.js";
 import { initializeRequest, SidecarProcess } from "../test-support/acpx-sidecar-process.js";
 
-it.each(["settled", "unproven", "stream-lost", "drain-stuck-stream", "drain-stuck-result"])("native sidecar retains unsettled turn until owned cleanup (%s)", async mode => {
+it.each(["settled", "unproven", "stream-lost", "drain-stuck-stream", "drain-stuck-result", "startup-stall", "startup-drained", "startup-signal"])("native sidecar retains unsettled turn until owned cleanup (%s)", async mode => {
   const root = mkdtempSync(join(tmpdir(), "acpx-watchdog-"));
   const loader = join(root, "loader.mjs"), fixture = join(root, "host.mjs");
   const base = new URL("../test-support/acpx-blocked-output-host.mjs", import.meta.url).href;
@@ -33,8 +33,10 @@ it.each(["settled", "unproven", "stream-lost", "drain-stuck-stream", "drain-stuc
         const host = this;
         let finishEvents;
         const cancelled = new Promise(resolve => { finishEvents = resolve; });
+        const startup = process.env.TEST_STALL_MODE.startsWith("startup-");
+        if (startup) writeFileSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"prompt-started"), "");
         return {
-          requestId, promptStarted: Promise.resolve(), result: host.result,
+          requestId, promptStarted: startup ? new Promise(() => {}) : Promise.resolve(), result: host.result,
           events: (async function* () {
             if (process.env.TEST_STALL_MODE === "stream-lost") {
               yield {type:"text_delta",text:"partial provider output"};
@@ -49,7 +51,7 @@ it.each(["settled", "unproven", "stream-lost", "drain-stuck-stream", "drain-stuc
             }
           })(),
           cancel: async () => {
-            if (process.env.TEST_STALL_MODE === "unproven") throw new Error("cleanup unproven");
+            if (["unproven", "startup-stall"].includes(process.env.TEST_STALL_MODE)) throw new Error("cleanup unproven");
             while (!existsSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"allow-settlement"))) {
               await new Promise(resolve => setTimeout(resolve, 10));
             }
@@ -84,6 +86,26 @@ it.each(["settled", "unproven", "stream-lost", "drain-stuck-stream", "drain-stuc
     expect(await send(2,"session.open",{agent:"codex",model:"gpt-5.6-sol",runtimeDirectory:root,workingDirectory:root,
       normalizedSessionId:"watchdog-session",permissionMode:"deny-all",systemInstructions:"Synthetic stall.",tools:[]})).toMatchObject({ok:true});
     expect(await send(3,"run.attach",{runId:"watchdog-run",catalogRevision:1,tools:[]})).toMatchObject({ok:true});
+    if (mode.startsWith("startup-")) {
+      // Do not await the intentionally missing acknowledgement.
+      sidecar.write({protocolVersion:ACPX_SIDECAR_PROTOCOL_VERSION,id:4,command:"turn.start",params:{turnId:"stalled-turn",message:"Wait."}});
+      await vi.waitFor(() => expect(existsSync(join(root,"prompt-started"))).toBe(true));
+      if (mode === "startup-signal") {
+        expect(await sidecar.shutdown("SIGTERM")).toMatchObject({code:0,signal:null});
+      } else {
+        expect(await sidecar.next(diagnostic("acpx_turn_stall_detected"))).toMatchObject({turnId:"stalled-turn"});
+        if (mode === "startup-drained") writeFileSync(join(root,"allow-settlement"), "");
+        else expect(await sidecar.next(diagnostic("acpx_turn_stall_cleanup_unproven"))).toMatchObject({turnId:"stalled-turn"});
+        await sidecar.next(diagnostic("sidecar_shutdown_requested"));
+        expect(await sidecar.exited()).toMatchObject({code:0,signal:null});
+      }
+      expect(await sidecar.next(frame => frame.id === 4)).toMatchObject({ok:false});
+      expect(JSON.parse(readFileSync(join(root,"provider-cleanup.json"),"utf8"))).toMatchObject({
+        closeCount:1, code:0, signal:null,
+      });
+      if (mode === "startup-stall") expect(sidecar.pending(terminal)).toBe(0);
+      return;
+    }
     expect(await send(4,"turn.start",{turnId:"stalled-turn",message:"Wait."})).toMatchObject({ok:true});
     expect(await sidecar.next(diagnostic(mode === "stream-lost" ? "acpx_turn_stream_lost" : "acpx_turn_stall_detected"))).toMatchObject({turnId:"stalled-turn"});
     if (mode === "unproven") {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { recordSidecarShutdownThenQueue, sidecarShutdownSnapshot } from "./acpx-sidecar-shutdown.js";
+import { awaitSidecarPromptAcknowledgement, recordSidecarShutdownThenQueue, sidecarShutdownSnapshot } from "./acpx-sidecar-shutdown.js";
 import { AcpxTurnStallWatchdog, AcpxTurnStalledError, ACPX_TURN_STALL_TIMEOUT_MS, ACPX_TURN_START_TIMEOUT_MS, TURN_STALL_TIMEOUT_ENV, TURN_START_TIMEOUT_ENV, environmentTimeoutMs } from "../drivers/acpx/turn-stall-watchdog.js";
 import { RUNNER_TOOL_BRIDGE_DIAGNOSTIC_CODE } from "../drivers/tool-input-coercion.js";
 import { classifyClaudeStatusBanner } from "../drivers/acpx/claude-status-banners.js";
@@ -214,6 +214,7 @@ let sequence = 0;
 let requestSequence = 0;
 let closing = false;
 let shutdownRequested = false;
+const shutdownAcknowledgement = new AbortController();
 let pendingInput = Promise.resolve();
 let bootstrapFailure: Error | null = null;
 let initializedAgent: QualifiedAcpxAgent | null = null;
@@ -257,6 +258,10 @@ function requestShutdown(reason: string): void {
     ))),
     () => {
       if (!inputClosed) lines.pause();
+      // turn.start owns a serialized command until prompt acknowledgement.
+      // Release that wait first so the queued shutdown can actually run;
+      // the turn and host remain owned by the normal cleanup path.
+      shutdownAcknowledgement.abort(new Error("ACPX sidecar shutting down before prompt acknowledgement"));
       pendingInput = enqueueAcpxSidecarInput(
         pendingInput,
         () => shutdown(reason),
@@ -522,11 +527,29 @@ async function dispatch(
       toolUseAdmission?.endTurn(currentTurnId);
       throw error;
     }
-    void pumpTurn(currentTurnId, runtimeTurn, activeHost, usageBefore, extensions.drain, activity, toolEvidence, sessionFailure);
+    let awaitingPromptAcknowledgement = true;
+    const acknowledgement = awaitSidecarPromptAcknowledgement(runtimeTurn.promptStarted, shutdownAcknowledgement.signal);
+    void pumpTurn(currentTurnId, runtimeTurn, activeHost, usageBefore, extensions.drain, activity, toolEvidence, sessionFailure).then(
+      () => {
+        // A watchdog can settle/cancel the stream while its original start
+        // RPC remains unresolved. Never leave shutdown behind that RPC.
+        if (awaitingPromptAcknowledgement && !shutdownRequested) {
+          requestShutdown("ACPX turn ended before prompt acknowledgement");
+        }
+      },
+      error => {
+        diagnostic("acpx_turn_pump_failed", safeMessage(error));
+        requestShutdown("ACPX turn pump failed");
+      },
+    );
     // Warm sessions may defer initialize until their first prompt. Publish only
     // the capabilities of that live initialized connection, never old disk state.
     const promptStart = timed ? performance.now() : 0;
-    await runtimeTurn.promptStarted;
+    try {
+      await acknowledgement;
+    } finally {
+      awaitingPromptAcknowledgement = false;
+    }
     return { ...(timed ? {timing:{statusMs, statusOffsetMs:statusStart-timingStart, promptMs:performance.now()-promptStart, promptOffsetMs:promptStart-timingStart, sidecarMs:performance.now()-timingStart}} : {}), turnId: currentTurnId, turnControls: activeHost.steeringCapability() ?? { steering: false, queuedFollowUp: false } };
   }
   if (request.command === "turn.steer") {
