@@ -240,7 +240,7 @@ export {
   DECISION_HISTORY_OUTCOME_FILTERS,
   DECISION_HISTORY_SCOPES,
 } from "./types/attention.js";
-export { questionSetToAskUserQuestionsPayload } from "./question-set.js";
+export { onboardingWelcomeQuestionPayload, questionSetToAskUserQuestionsPayload } from "./question-set.js";
 export type {
   DecisionQueue,
   DecisionQueueItem,
@@ -475,6 +475,7 @@ export {
   RESPONSIBILITY_STATUS_UPDATE_ORIGIN_KIND,
   RESPONSIBILITY_DASHBOARD_ORIGIN_KIND,
   ONBOARDING_CHAT_ORIGIN_KIND,
+  ONBOARDING_WELCOME_CHOICE_KEY_PREFIX,
   ISSUE_WATCHDOG_DISCOVERY_KINDS,
   ISSUE_SURFACE_VISIBILITIES,
   ISSUE_RECOVERY_ACTION_KINDS,
@@ -577,6 +578,7 @@ export {
   HEARTBEAT_INVOCATION_SOURCES,
   HEARTBEAT_RUN_STATUSES,
   RUN_LIVENESS_STATES,
+  RUN_STARTUP_STAGES,
   WAKEUP_TRIGGER_DETAILS,
   WAKEUP_REQUEST_STATUSES,
   LIVE_EVENT_TYPES,
@@ -780,6 +782,7 @@ export {
   type WakeupTriggerDetail,
   type WakeupRequestStatus,
   type LiveEventType,
+  type RunStartupStage,
   type PrincipalType,
   type MembershipStatus,
   type CompanyMembershipRole,
@@ -1428,6 +1431,7 @@ export type {
   HeartbeatRun,
   HeartbeatRunEvent,
   HeartbeatRunStatusPhase,
+  HeartbeatRunStartupStageEvent,
   ProviderTraceDebugRequest,
   ProviderTraceDirection,
   ProviderTraceDisposition,
@@ -2849,6 +2853,10 @@ export {
   adapterSupportsRemoteManagedEnvironments,
   getEnvironmentCapabilities,
   environmentSupportsLoginPty,
+  environmentLoginRequiresAgent,
+  isPluginEnvironmentLoginAdapter,
+  pluginEnvironmentLoginReadsCredential,
+  PLUGIN_ENVIRONMENT_LOGIN_ADAPTER_TYPES,
   getAdapterEnvironmentSupport,
   isEnvironmentDriverSupportedForAdapter,
   isSandboxProviderSupportedForAdapter,
@@ -3155,6 +3163,7 @@ export { readBoardBootstrap } from "./board-bootstrap.js";
 export * from "./provider-rate-limits.js";
 export * from "./agent-interaction-permissions.js";
 export * from "./run-failure-cause.js";
+export * from "./run-diagnostics.js";
 export {
   TASK_IDENTITY_CHANGED_FIELD,
   issueActivityChangesTaskIdentity,
@@ -3167,3 +3176,4 @@ export type { TailscaleConnection, TailscaleDeviceLogin } from "./types/tailscal
 export * from "./agent-setup-progress.js";
 export { antigravitySwarmAvailable, antigravitySwarmWorkModeAllows, isAntigravityAgent, parseLeadingUserCommand, SWARM_REQUEST_MAX_CHARS, type LeadingUserCommand } from "./leading-user-command.js";
 export * from "./cloud-inference.js";
+export * from "./upstream-failure-codes.js";

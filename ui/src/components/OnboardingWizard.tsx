@@ -5,6 +5,7 @@ import { useQueryView } from "@/components/QueryView";
 import type { AgentRunner, AgentRunnerChoice } from "@paperclipai/shared";
 import { needsClaudeSetupQualification, qualifyClaudeSetup } from "../lib/qualify-claude-setup";
 import { blocksAgentCreate, runOnboardingConnectionTest } from "../lib/onboarding-connection-test";
+import { agentComputerAwaitsHire, agentComputerHostsLogin, useAgentComputerLogin } from "../lib/agent-computer-login";
 import { agentHarnessType, agentRunner } from "@paperclipai/shared";
 import { adaptersApi, type AdapterInfo } from "../api/adapters";
 import { healthApi } from "@/api/health";
@@ -25,7 +26,7 @@ import { SavedProviderKeySelect, useSavedProviderKeys } from "./onboarding/Saved
 import { OnboardingGatewaySetup } from "./onboarding/OnboardingGatewaySetup";
 import { randomAgentAppearance, resolveAgentAppearance, agentAppearanceSchema } from "@paperclipai/shared";
 import { OnboardingCharacter } from "./onboarding/OnboardingCharacter";
-import { useEffect, useState, useMemo, useRef } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import type { ComponentType, CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
@@ -37,7 +38,7 @@ import type {
   Environment,
   InstanceSettings,
 } from "@paperclipai/shared";
-import { AGENT_ROLES, AGENT_ROLE_LABELS, ADAPTER_AUTH_MISSING_CHECK_CODE, resolveCloudTrialModel } from "@paperclipai/shared";
+import { AGENT_ROLES, AGENT_ROLE_LABELS, ADAPTER_AUTH_MISSING_CHECK_CODE, environmentLoginRequiresAgent, environmentSupportsLoginPty, resolveCloudTrialModel } from "@paperclipai/shared";
 import { AdapterLoginPanel, ModelDropdown } from "./AgentConfigForm";
 import {
   CONNECT_SOURCE_NAMES,
@@ -89,6 +90,9 @@ function resolveOnboardingConnectCta(input: {
 }): { label: string; icon: FooterPrimaryIcon; disabled: boolean } {
   if (input.setupError) return { label: "Retry", icon: "arrow", disabled: false };
   if (input.retryLogin) return { label: "Retry sign-in", icon: "arrow", disabled: false };
+  if (input.localLoginAction?.kind === "connecting" || input.connectPhase === "connecting") {
+    return { label: "Connecting…", icon: "spinner", disabled: true };
+  }
   if (input.passiveSubscriptionFooter) return { label: "Next", icon: "arrow", disabled: true };
   if (input.connectProgress) {
     return { label: input.adapterEnvLoading ? "Testing…" : input.connectProgress, icon: "spinner", disabled: true };
@@ -99,7 +103,6 @@ function resolveOnboardingConnectCta(input: {
   if (input.connectPhase === "waiting") {
     return { label: input.adapterType === "codex_local" ? "Waiting for auth…" : "Waiting for code…", icon: "spinner", disabled: true };
   }
-  if (input.connectPhase === "connecting") return { label: "Connecting", icon: "spinner", disabled: true };
   if (input.connectPhase !== "ready") return { label: "Next", icon: "arrow", disabled: true };
   if (input.connectStepNeedsLogin) {
     return { label: `Sign in to ${input.connectSourceLabel}`, icon: "none", disabled: !input.connectAuthUrl };
@@ -182,6 +185,8 @@ import {
 } from "./onboarding/Stepper";
 import { AgentPreview } from "./onboarding/AgentPreview";
 import { ModelSourceTiles, type CredentialMode } from "./onboarding/ModelSourceTiles";
+import { MobileDesktopNudge, useMobileOnboardingViewport } from "./onboarding/MobileDesktopNudge";
+import { cloudDesktopOnboardingUrl } from "../lib/cloud-onboarding-handoff";
 import { CredentialModeLink } from "./onboarding/CredentialModeLink";
 import { FooterNav, type FooterPrimaryIcon } from "./onboarding/FooterNav";
 import { OnboardingHeading } from "./onboarding/OnboardingPrimitives";
@@ -495,6 +500,7 @@ function OnboardingWizardInner({
   // Managed stacks create organizations on Cloud, so the route below never
   // resolves into the create wizard there — see resolveRouteOnboardingOptions.
   const cloudInstance = useCloudInstance();
+  const mobileOnboardingViewport = useMobileOnboardingViewport();
 
   // Support opening the wizard from a route (e.g. /onboarding or an existing
   // company's "add agent" entry point) in addition to the dialog context.
@@ -599,29 +605,13 @@ function OnboardingWizardInner({
   );
   const [runner, setRunner] = useState<AgentRunnerChoice>(() => savedCopilotDraft ? "auto" : saved?.runner === "legacy" || saved?.runner === "paperclip"
     ? saved.runner : saved?.adapterType === "paperclip_runner" && (saved?.runnerProvider === undefined || ["codex", "claude", "acpx", "opencode", "pi"].includes(String(saved?.runnerProvider))) ? "paperclip" : "auto");
-  /**
-   * Whether a model source has been chosen, as opposed to which one
-   * `adapterType` happens to hold.
-   *
-   * The two are not the same, and reading the second as the first is what made
-   * this step arrive with a tile already lit and its input already open: the
-   * hire needs an adapter, so `adapterType` always carries one, restored or
-   * defaulted. A customer who never touched the row could reach the end of the
-   * step having chosen nothing.
-   *
-   * Always false on arrival, including from a draft that names a source.
-   *
-   * It used to restore, on the reasoning that someone returning had already
-   * answered and asking again threw that answer away. Picking a source is what
-   * starts the sign-in now, so a restored selection is not an answer the step
-   * can act on — it is a lit tile with nothing behind it, and the sequence has
-   * no way to begin from there without either starting a server session
-   * unbidden or leaving the button to do a job the row is supposed to do.
-   *
-   * `adapterType` still restores; it is what the hire needs. This is only about
-   * whether the row has been *answered* on this visit.
-   */
-  const [sourcePicked, setSourcePicked] = useState(false);
+  const [openedClaudeSessionId, setOpenedClaudeSessionId] = useState<string | null>(() =>
+    saved?.step === 4 && saved.adapterType === "claude_local" && saved.credentialMode === "subscription"
+      && typeof saved.createdCompanyId === "string" && (!existingCompanyId || existingCompanyId === saved.createdCompanyId)
+      && typeof saved.openedClaudeSessionId === "string" ? saved.openedClaudeSessionId : null);
+  const [sourcePicked, setSourcePicked] = useState(Boolean(openedClaudeSessionId));
+  const [desktopNudgeDismissedFor, setDesktopNudgeDismissedFor] = useState<string | null>(null);
+  const modelSourceContainer = useRef<HTMLDivElement>(null);
   const [setupNameConflict, setSetupNameConflict] = useState<string | null>(null);
   const [gatewayConnection, setGatewayConnection] = useState<{
     companyId: string; adapterType: string; binding: AiConnectionBinding;
@@ -673,7 +663,7 @@ function OnboardingWizardInner({
    * deadline on it, and restoring a wizard an hour later into "waiting for a
    * code" would describe a session that is long gone.
    */
-  const [connectPhase, setConnectPhase] = useState<ConnectPhase>("idle");
+  const [connectPhase, setConnectPhase] = useState<ConnectPhase>(openedClaudeSessionId ? "ready" : "idle");
   /**
    * The address the running login wants the customer to open.
    *
@@ -732,6 +722,7 @@ function OnboardingWizardInner({
   const [setupError, setSetupError] = useState(false);
   const [setupAttempt, setSetupAttempt] = useState(0);
   const preparingSetup = useRef(new Set<string>());
+  const earlySetupTried = useRef(new Set<string>());
   const [restoredSetup, setRestoredSetup] = useState<Agent | null>(null);
   const setupSave = useRef<Promise<unknown>>(Promise.resolve());
   const [createdCompanyGoalId, setCreatedCompanyGoalId] = useState<string | null>(
@@ -840,6 +831,11 @@ function OnboardingWizardInner({
    * hand rather than the one before it.
    */
   function clearCompanyScopedState() {
+    if (openedClaudeSessionId) {
+      setOpenedClaudeSessionId(null);
+      setSourcePicked(false);
+      setConnectPhase("idle");
+    }
     setRestoredSetup(null);
     setGatewayConnection(undefined);
     setAgentAppearance(randomAgentAppearance());
@@ -939,20 +935,11 @@ function OnboardingWizardInner({
     if (company) setCreatedCompanyPrefix(company.issuePrefix);
   }, [effectiveOnboardingOpen, createdCompanyId, createdCompanyPrefix, companies]);
 
-  // Backfill the name too, for the same company and the same reason.
-  //
-  // `companyName` is otherwise only ever typed on step 1, so a company that
-  // enters the wizard further along has none. That is a dead end rather than a
-  // cosmetic gap: the mission step prints the name in its own copy, and both
-  // ways forward from that step - the button and the Enter key - require
-  // `companyName.trim()`. An existing company opened on the mission step could
-  // not leave it. Nothing reached that state until the dashboard started
-  // opening agentless companies there.
   useEffect(() => {
-    if (!effectiveOnboardingOpen || !createdCompanyId || companyName) return;
+    if (!effectiveOnboardingOpen || step === 1 || !createdCompanyId || companyName) return;
     const company = companies.find((c) => c.id === createdCompanyId);
     if (company) setCompanyName(company.name);
-  }, [effectiveOnboardingOpen, createdCompanyId, companyName, companies]);
+  }, [effectiveOnboardingOpen, step, createdCompanyId, companyName, companies]);
 
   // Persist wizard state to localStorage on every change
   useEffect(() => {
@@ -962,6 +949,7 @@ function OnboardingWizardInner({
       agentName, agentAppearance, agentRole, adapterType, runner, cwd, model, command, args, url,
       // The mode, never the key: this blob is localStorage.
       credentialMode, credentialModeChoice,
+      openedClaudeSessionId,
       createdCompanyId, createdCompanyPrefix, createdAgentId, setupAgentId,
       createdCompanyGoalId,
     };
@@ -969,7 +957,7 @@ function OnboardingWizardInner({
   }, [
     effectiveOnboardingOpen, step, companyName,
     agentName, agentAppearance, agentRole, adapterType, runner, cwd, model, command, args, url,
-    credentialMode, credentialModeChoice,
+    credentialMode, credentialModeChoice, openedClaudeSessionId,
     createdCompanyId, createdCompanyPrefix, createdAgentId, setupAgentId,
     createdCompanyGoalId,
   ]);
@@ -1171,9 +1159,6 @@ function OnboardingWizardInner({
   adapterSetupSelectionRef.current = adapterType === "codex_local" && runner === "auto" && resolvedLoginEnvironment?.driver === "sandbox"
     ? JSON.stringify([createdCompanyId, adapterType, runner, model, command, args, url, credentialMode, apiKey,
       selectedSavedKey, selectedApiKey?.binding, savedSubscription?.binding, resolvedLoginEnvironmentId, resolvedLoginEnvironment.config]) : "";
-  // Sandbox provider capabilities for the login pseudo-terminal gate, loaded
-  // only when the adapter declares a login capability — the same query the
-  // agent configuration form runs (AgentConfigForm.tsx:652-658).
   const { data: loginEnvironmentCapabilities } = useQuery({
     queryKey: createdCompanyId
       ? queryKeys.environments.capabilities(createdCompanyId)
@@ -1185,14 +1170,11 @@ function OnboardingWizardInner({
       effectiveOnboardingOpen &&
       step === 4,
   });
-  const loginEnvironmentProvider =
-    typeof resolvedLoginEnvironment?.config?.provider === "string"
-      ? resolvedLoginEnvironment.config.provider
-      : null;
-  const loginProviderSupportsPty =
-    loginEnvironmentProvider != null &&
-    loginEnvironmentCapabilities?.sandboxProviders?.[loginEnvironmentProvider]?.supportsLoginPty ===
-      true;
+  const loginProviderSupportsPty = environmentSupportsLoginPty(
+    resolvedLoginEnvironment,
+    loginEnvironmentCapabilities,
+    adapterType,
+  );
   // The same capability gate the agent configuration form uses to show its
   // login panel (AgentConfigForm.tsx:1064), minus the form's fourth input — a
   // full adapter test result. The cheap auth signal below stands in for that
@@ -1215,6 +1197,7 @@ function OnboardingWizardInner({
     ownership: "personal", agentIds: [], allAgents: true,
   }, sourcePicked && (setupPrepared || Boolean(createdAgentId)) && effectiveOnboardingOpen && step === 4 && canUseLocalLogin && credentialMode !== "api" &&
     Boolean(managedProvider) && !savedSubscription && !savedKeys.storedLogin.data && !managedBindingForStep(),
+    adapterType === "claude_local" ? openedClaudeSessionId : null,
   );
   useEffect(() => {
     autoConnectStartedRef.current = false;
@@ -1228,11 +1211,55 @@ function OnboardingWizardInner({
 
   const canShowAdapterLogin = Boolean(
     adapterCaps.login != null &&
-      resolvedLoginEnvironment?.driver === "sandbox" &&
       resolvedLoginEnvironmentId &&
       createdCompanyId &&
       loginProviderSupportsPty,
   );
+  const loginRequiresAgent = canShowAdapterLogin && environmentLoginRequiresAgent(resolvedLoginEnvironment);
+  const loginAgentId = createdAgentId ?? setupAgentId;
+  const loginAgentQuery = useQuery({
+    queryKey: queryKeys.agents.detail(loginAgentId ?? "none"),
+    queryFn: () => agentsApi.get(loginAgentId!, createdCompanyId!),
+    enabled: loginRequiresAgent && Boolean(loginAgentId) && credentialMode !== "api"
+      && effectiveOnboardingOpen && step === 4,
+    refetchInterval: (query) => {
+      const agent = query.state.data;
+      if (query.state.status === "error") return false;
+      const instanceDefault = instanceSettingsForLogin?.defaultEnvironmentId ?? null;
+      return agent && (agent.lifecycleError || agentComputerHostsLogin(agent, resolvedLoginEnvironmentId, instanceDefault)
+        || agentComputerAwaitsHire(agent, resolvedLoginEnvironmentId, instanceDefault)) ? false : 1000;
+    },
+  });
+  const loginAgent = loginAgentQuery.data?.id === loginAgentId ? loginAgentQuery.data : null;
+  const loginComputer = useAgentComputerLogin({
+    required: loginRequiresAgent,
+    agent: loginAgent,
+    environmentId: resolvedLoginEnvironmentId,
+    instanceDefaultEnvironmentId: instanceSettingsForLogin?.defaultEnvironmentId ?? null,
+  });
+  const loginComputerReady = loginComputer.ready;
+  const loginOnOwnComputer = loginRequiresAgent && loginComputer.ownComputer;
+  const loginComputerReadFailed = loginRequiresAgent && !loginComputerReady && loginAgentQuery.isError;
+  const loginComputerError = !loginRequiresAgent || loginComputerReady ? null
+    : loginComputerReadFailed ? "Could not check your agent's computer." : loginAgent?.lifecycleError ?? null;
+  const [retryingLoginComputer, setRetryingLoginComputer] = useState(false);
+  async function retryLoginComputer() {
+    if (!createdCompanyId || retryingLoginComputer) return;
+    setRetryingLoginComputer(true);
+    try {
+      if (loginComputerReadFailed || !loginAgent) {
+        await loginAgentQuery.refetch();
+        return;
+      }
+      const agent = await agentsApi.retryLifecycle(loginAgent.id, createdCompanyId);
+      queryClient.setQueryData(queryKeys.agents.detail(agent.id), agent);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not retry preparing your agent's computer.");
+    } finally {
+      setRetryingLoginComputer(false);
+    }
+  }
   // The cheap signal, re-read whenever the adapter type or the resolved login
   // environment changes (both are part of the query key). It reports whether
   // the host already holds a usable credential, with no adapter environment
@@ -1389,8 +1416,68 @@ function OnboardingWizardInner({
     && !selectedSavedKey && (restoredSetup.adapterConfig.env as Record<string, unknown> | undefined)?.[apiKeyEnvKeyFor(adapterType)];
   const connectStepReady = Boolean(setupPrepared || createdAgentId) && sourceSelected && !adapterEnvLoading && !savedKeys.loading && runnerDiscoveryReady && !browserSignInUnavailable && connectionModelReady;
 
+  const desktopOnboardingDestination = cloudInstance && mobileOnboardingViewport
+    ? cloudDesktopOnboardingUrl(cloudInstance, window.location.origin)
+    : null;
+  const mobileDesktopHandoffAvailable = Boolean(desktopOnboardingDestination
+    && createdCompanyId && !sourcePicked && !setupAgentId && !createdAgentId
+    && desktopNudgeDismissedFor !== createdCompanyId);
+  const mobileDesktopHandoffAvailableRef = useRef(mobileDesktopHandoffAvailable);
+  mobileDesktopHandoffAvailableRef.current = mobileDesktopHandoffAvailable;
+
+  useEffect(() => {
+    if (step !== 3 || !createdCompanyId || !setupAgentId || createdAgentId || setupPrepared
+      || preparingSetup.current.has(createdCompanyId) || setupError) return;
+    const companyId = createdCompanyId;
+    const id = setupAgentId;
+    preparingSetup.current.add(companyId);
+    void agentsApi.get(id, companyId).then(agent => {
+      if (!stillTheSameCompany(companyId) || agent.id !== id || agent.companyId !== companyId
+        || agent.pauseReason !== "setup" || agent.metadata?.setupAdapterPending !== true) return;
+      if (agent.name !== AGENT_ROLE_LABELS[agent.role]) setAgentName(current => current.trim() ? current : agent.name);
+      setSetupPrepared(true);
+    }).catch(() => {}).finally(() => {
+      preparingSetup.current.delete(companyId);
+      setSetupAttempt(attempt => attempt + 1);
+    });
+  }, [step, createdCompanyId, setupAgentId, createdAgentId, setupPrepared, setupError]);
+
+  useEffect(() => {
+    if (step !== 3 || !createdCompanyId || !adapterRegistryLoaded || setupAgentId || createdAgentId
+      || setupPrepared || preparingSetup.current.has(createdCompanyId) || earlySetupTried.current.has(createdCompanyId)
+      || setupError || mobileDesktopHandoffAvailable) return;
+    const companyId = createdCompanyId;
+    earlySetupTried.current.add(companyId);
+    preparingSetup.current.add(companyId);
+    const id = crypto.randomUUID();
+    void (async () => {
+      if ((await agentsApi.list(companyId)).some(agent => agent.status !== "terminated")) return null;
+      const provisionalAdapter = disabledTypes.has("process") ? recommendedAdapters[0]?.type : "process";
+      if (!provisionalAdapter || !stillTheSameCompany(companyId) || mobileDesktopHandoffAvailableRef.current) return null;
+      setSetupAgentId(id);
+      return agentsApi.create(companyId, {
+        setupId: id, name: AGENT_ROLE_LABELS[agentRole], appearance: agentAppearance,
+        role: agentRole, adapterType: provisionalAdapter, adapterConfig: {},
+        metadata: { setupAdapterPending: true },
+        onboardingFirstAgent: true, runtimeConfig: buildNewAgentRuntimeConfig({ heartbeatEnabled: false }),
+      });
+    })().then(agent => {
+      if (!agent || !stillTheSameCompany(companyId)) return;
+      setSetupAgentId(agent.id);
+      if (agent.pauseReason !== "setup" && agent.status !== "pending_approval") setCreatedAgentId(agent.id);
+      setSetupPrepared(true);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) });
+    }).catch(() => {
+      if (stillTheSameCompany(companyId)) setSetupAgentId(current => current === id ? null : current);
+    }).finally(() => {
+      preparingSetup.current.delete(companyId);
+      setSetupAttempt(attempt => attempt + 1);
+    });
+  }, [step, createdCompanyId, adapterRegistryLoaded, setupAgentId, createdAgentId, setupPrepared, setupError, mobileDesktopHandoffAvailable]);
+
   useEffect(() => {
     if (step !== 4 || !createdCompanyId || !agentName.trim() || !adapterRegistryLoaded
+      || mobileDesktopHandoffAvailable
       || createdAgentId || setupPrepared || preparingSetup.current.has(createdCompanyId) || setupError
       || (!sourceSelected && setupNameConflict === JSON.stringify([createdCompanyId, agentName.trim().toLowerCase()]))) return;
     const companyId = createdCompanyId;
@@ -1415,7 +1502,7 @@ function OnboardingWizardInner({
       const provisionalAdapter = disabledTypes.has("process") ? recommendedAdapters[0]?.type : "process";
       if (!sourceSelected && !provisionalAdapter) throw new Error("No agent adapters are available on this instance.");
       const createAdapter = sourceSelected ? adapterType : provisionalAdapter!;
-      if (!stillTheSameCompany(companyId)) return null;
+      if (!stillTheSameCompany(companyId) || mobileDesktopHandoffAvailableRef.current) return null;
       setSetupAgentId(id);
       return agentsApi.create(companyId, {
       setupId: id, name: agentName.trim() || AGENT_ROLE_LABELS[agentRole], appearance: agentAppearance,
@@ -1435,9 +1522,11 @@ function OnboardingWizardInner({
         if (!restoring && agent.name) setAgentName(current => current.trim() === agentName.trim() ? agent.name : current);
         if (restoring && agent.adapterConfig) {
           setRestoredSetup(agent);
-          setAgentName(agent.name);
-          setAgentRole(agent.role);
-          setAgentAppearance(resolveAgentAppearance(agent.appearance, agent.id));
+          if (!(agent.metadata?.setupAdapterPending === true && agentName.trim())) {
+            setAgentName(agent.name);
+            setAgentRole(agent.role);
+            setAgentAppearance(resolveAgentAppearance(agent.appearance, agent.id));
+          }
           const config = agent.adapterConfig;
           if (agent.metadata?.setupAdapterPending === true) {
             setRunner("auto");
@@ -1471,7 +1560,7 @@ function OnboardingWizardInner({
       preparingSetup.current.delete(companyId);
       setSetupAttempt(attempt => attempt + 1);
     });
-  }, [step, createdCompanyId, agentName, adapterRegistryLoaded, sourceSelected, setupNameConflict, runnerDiscoveryReady, createdAgentId, setupPrepared, setupAttempt]);
+  }, [step, createdCompanyId, agentName, adapterRegistryLoaded, sourceSelected, setupNameConflict, runnerDiscoveryReady, createdAgentId, setupPrepared, setupAttempt, mobileDesktopHandoffAvailable]);
 
   /**
    * Whether this step has a sign-in to do before it can hire.
@@ -1517,7 +1606,8 @@ function OnboardingWizardInner({
   */
   const connectCollapsed =
     connectPhase !== "idle" && connectPhase !== "unwindRow" && sourceSelected;
-  const connectProgress = sourceSelected && !setupPrepared && !createdAgentId && !setupError ? "Creating your agent…" : adapterEnvLoading ? "Testing connection…" : loading ? "Connecting…" : null;
+  const loginComputerPreparing = connectStepNeedsLogin && !loginComputerReady && !loginComputerError;
+  const connectProgress = sourceSelected && !setupPrepared && !createdAgentId && !setupError ? "Creating your agent…" : loginComputerPreparing ? "Preparing your agent's computer…" : adapterEnvLoading ? "Testing connection…" : loading ? "Connecting…" : null;
   const connectHasCard = credentialMode === "api" || connectStepNeedsLogin || connectStepHasNoSandbox || Boolean(connectProgress);
   const connectCardLive =
     connectHasCard &&
@@ -1665,6 +1755,11 @@ function OnboardingWizardInner({
   const connectSourceLabel = CONNECT_SOURCE_NAMES[adapterType] ?? adapterType;
   const subscriptionSignIn = credentialMode === "subscription" &&
     (adapterType === "claude_local" || adapterType === "codex_local");
+  function prepareLocalLoginRetry() {
+    setOpenedClaudeSessionId(null);
+    autoConnectStartedRef.current = false;
+    setError(null);
+  }
   const localLoginPrimary = useLocalLoginPrimaryAction({
     enabled:
       sourcePicked &&
@@ -1678,10 +1773,7 @@ function OnboardingWizardInner({
       !connectStepNeedsLogin,
     adapterType,
     login: localLogin,
-    onBeforeRetry: () => {
-      autoConnectStartedRef.current = false;
-      setError(null);
-    },
+    onBeforeRetry: prepareLocalLoginRetry,
   });
   const localLoginAction = localLoginPrimary.action;
   const connectCta = resolveOnboardingConnectCta({
@@ -1705,6 +1797,7 @@ function OnboardingWizardInner({
 
 
   function unwindConnectStep() {
+    setOpenedClaudeSessionId(null);
     localLogin.cancel();
     localLoginPrimary.resetSubmitting();
     dismissedLoginResumes.current.add(loginResumeKey);
@@ -1894,6 +1987,7 @@ function OnboardingWizardInner({
    */
   useEffect(() => {
     if (step === 4) return;
+    setOpenedClaudeSessionId(null);
     setConnectPhase("idle");
     setConnectAuthUrl(null);
     setSourcePicked(false);
@@ -2030,6 +2124,29 @@ function OnboardingWizardInner({
     return false;
   }
 
+  const chatPreparation = useRef<{ key: string; issue: ReturnType<typeof agentChatsApi.startOnboarding>; warming: boolean } | undefined>(undefined);
+  const prepareChat = useCallback((companyId: string, agentId: string) => {
+    const key = `${companyId}:${agentId}`;
+    const current = chatPreparation.current;
+    if (current?.key === key) return current;
+    const preparation = { key, issue: agentChatsApi.startOnboarding(companyId, agentId), warming: false };
+    chatPreparation.current = preparation;
+    void preparation.issue.catch(() => {
+      if (chatPreparation.current === preparation) chatPreparation.current = undefined;
+    });
+    return preparation;
+  }, []);
+
+  useEffect(() => {
+    if (!effectiveOnboardingOpen || step !== 5 || !createdCompanyId || !createdAgentId) return;
+    const preparation = prepareChat(createdCompanyId, createdAgentId);
+    if (preparation.warming) return;
+    preparation.warming = true;
+    void preparation.issue.then(() => agentChatsApi.greet(createdCompanyId, createdAgentId))
+      .catch(() => {
+      });
+  }, [effectiveOnboardingOpen, step, createdCompanyId, createdAgentId, prepareChat]);
+
   async function handleLaunchToChat() {
     if (!createdCompanyId || !createdAgentId) {
       setError(INCOMPLETE_ONBOARDING_STATE_MESSAGE);
@@ -2039,7 +2156,7 @@ function OnboardingWizardInner({
     setError(null);
     captureOnboardingStepCompleted("review");
     try {
-      await agentChatsApi.startOnboarding(createdCompanyId, createdAgentId);
+      await prepareChat(createdCompanyId, createdAgentId).issue;
       captureOnboardingStepCompleted("launch", "succeeded");
       if (!stillTheSameCompany(createdCompanyId)) return;
       onboardingAnalytics.finished();
@@ -2049,7 +2166,7 @@ function OnboardingWizardInner({
       setSelectedCompanyId(createdCompanyId, { source: "route_sync" });
       reset();
       closeOnboarding();
-      navigate(`${prefix ? `/${prefix}` : ""}/chats/${agentId}`);
+      navigate(`${prefix ? `/${prefix}` : ""}/chats/${agentId}`, { state: { onboardingWelcome: true } });
     } catch (err) {
       captureOnboardingStepCompleted("launch", "failed");
       captureOnboardingStepFailed({ step: "launch", reason: "launch_failed" });
@@ -2262,7 +2379,7 @@ function OnboardingWizardInner({
     return { ...runtimeConfig, ...(!existingAgent ? buildNewAgentRuntimeConfig({ heartbeatEnabled }) : {}), ...(binding ? { aiConnection: binding } : {}) };
   }
 
-  const setupSnapshot = step === 4 && setupPrepared && setupAgentId && !createdAgentId && !loading
+  const setupSnapshot = (step === 3 || step === 4) && setupPrepared && setupAgentId && !createdAgentId && !loading
     ? JSON.stringify({ name: agentName.trim() || AGENT_ROLE_LABELS[agentRole], appearance: agentAppearance,
       ...(sourceSelected && runnerDiscoveryReady ? {
         adapterType, runner,
@@ -2276,14 +2393,19 @@ function OnboardingWizardInner({
     if (!setupSnapshot || !setupAgentId || !createdCompanyId) return;
     const companyId = createdCompanyId;
     const id = setupAgentId;
-    setupSave.current = setupSave.current.catch(() => {}).then(async () => {
-      if (!stillTheSameCompany(companyId) || hiringAgentRef.current !== null) return;
-      await agentsApi.update(id, JSON.parse(setupSnapshot), companyId);
-    });
-    void setupSave.current.catch(cause => {
-      if (stillTheSameCompany(companyId)) setError(cause instanceof Error ? cause.message : "Could not save agent setup.");
-    });
-  }, [setupSnapshot, setupAgentId, createdCompanyId]);
+    const save = () => {
+      setupSave.current = setupSave.current.catch(() => {}).then(async () => {
+        if (!stillTheSameCompany(companyId) || hiringAgentRef.current !== null) return;
+        await agentsApi.update(id, JSON.parse(setupSnapshot), companyId);
+      });
+      void setupSave.current.catch(cause => {
+        if (stillTheSameCompany(companyId)) setError(cause instanceof Error ? cause.message : "Could not save agent setup.");
+      });
+    };
+    if (step !== 3) { save(); return; }
+    const timer = setTimeout(save, 400);
+    return () => clearTimeout(timer);
+  }, [setupSnapshot, setupAgentId, createdCompanyId, step]);
 
   async function runAdapterEnvironmentTest(
     adapterConfigOverride?: Record<string, unknown>,
@@ -3155,8 +3277,9 @@ function OnboardingWizardInner({
                     <Label htmlFor="onboarding-company-name">Name</Label>
                     <Input
                       id="onboarding-company-name"
+                      aria-describedby="onboarding-company-name-hint"
                       className="h-(--sz-44px) rounded-lg border-transparent bg-muted shadow-none dark:bg-muted"
-                      placeholder="e.g. Northwind Labs"
+                      placeholder="e.g. Acme Co., Marketing department, Bob's team"
                       value={companyName}
                       onChange={(e) => setCompanyName(e.target.value)}
                       onKeyDown={(e) => {
@@ -3167,6 +3290,9 @@ function OnboardingWizardInner({
                       }}
                       autoFocus
                     />
+                    <p id="onboarding-company-name-hint" className="text-sm text-muted-foreground">
+                      You can always change this later
+                    </p>
                   </div>
                 </motion.div>
               )}
@@ -3249,7 +3375,13 @@ function OnboardingWizardInner({
                       </div>
                     </div>
                   )}
-                  <div>
+                  {mobileDesktopHandoffAvailable && createdCompanyId && desktopOnboardingDestination && (
+                    <MobileDesktopNudge key={createdCompanyId} destination={desktopOnboardingDestination} onDismiss={() => {
+                      setDesktopNudgeDismissedFor(createdCompanyId);
+                      modelSourceContainer.current?.querySelector<HTMLElement>('[role="radio"]')?.focus();
+                    }} />
+                  )}
+                  <div ref={modelSourceContainer}>
                     <ModelSourceTiles
                       label="Model source"
                       sources={recommendedAdapters.map((opt) => ({
@@ -3267,7 +3399,7 @@ function OnboardingWizardInner({
                       collapsed={connectCollapsed}
                       settling={connectPhase === "unwindRow"}
                       onSelect={(id) => {
-                        if (connectPhase !== "idle") return;
+                        if (connectPhase !== "idle" && connectPhase !== "unwindRow") return;
                         autoConnectStartedRef.current = false;
                         setSourcePicked(true);
                         setAdapterType(id);
@@ -3413,7 +3545,15 @@ function OnboardingWizardInner({
                           setModel("");
                         }}>Use a different API key</Button>}
                       </OnboardingLoginCard>
+                    ) : connectStepNeedsLogin && loginComputerError ? (
+                      <div className="space-y-2">
+                        <p role="alert" className="text-sm text-destructive">{loginComputerError}</p>
+                        <Button type="button" variant="outline" disabled={retryingLoginComputer} onClick={() => void retryLoginComputer()}>
+                          {loginComputerReadFailed ? "Retry" : "Retry preparation"}
+                        </Button>
+                      </div>
                     ) : connectStepNeedsLogin &&
+                      loginComputerReady &&
                       createdCompanyId &&
                       resolvedLoginEnvironmentId ? (
                       /* The same panel the agent configuration form shows after
@@ -3424,10 +3564,12 @@ function OnboardingWizardInner({
                          No "Use saved login" control: the hire step already
                          applies a stored login on its own. */
                       <AdapterLoginPanel
-                        key={`${adapterType}:${resolvedLoginEnvironmentId}`}
+                        key={`${adapterType}:${resolvedLoginEnvironmentId}:${loginOnOwnComputer ? loginAgentId : ""}`}
                         companyId={createdCompanyId}
                         adapterType={adapterType}
                         environmentId={resolvedLoginEnvironmentId}
+                        requiresAgent={loginRequiresAgent}
+                        agentId={loginOnOwnComputer ? loginAgentId ?? undefined : undefined}
                         chrome="onboarding"
                         aiConnection={managedSubscriptionIntent}
                         autoStart
@@ -3523,7 +3665,12 @@ function OnboardingWizardInner({
                           adapterType={adapterType}
                           hostedRedirect={googleHostedRedirect}
                           {...localLoginPrimary.instructionsProps}
-                          login={{ ...localLogin, retry: () => { autoConnectStartedRef.current = false; setError(null); localLogin.retry(); } }}
+                          authorizationOpened={Boolean(openedClaudeSessionId && openedClaudeSessionId === localLogin.sessionId)}
+                          onOpenAuthorization={adapterType === "claude_local" ? (address) => {
+                            setOpenedClaudeSessionId(localLogin.sessionId ?? null);
+                            window.open(address, "_blank", "noopener,noreferrer");
+                          } : undefined}
+                          login={{ ...localLogin, retry: () => { prepareLocalLoginRetry(); localLogin.retry(); } }}
                         />
                       ) : browserSignInUnavailable ? <p role="status" className="text-xs text-muted-foreground">This environment does not support browser sign-in. Go back to use an API key or choose another model.</p> : null
                     ) : null}
