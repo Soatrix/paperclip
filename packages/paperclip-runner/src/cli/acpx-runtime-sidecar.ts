@@ -858,7 +858,12 @@ async function pumpTurn(
         await runtimeTurn.cancel({ reason: error.message });
       } catch (cleanupError) {
         holdTurn = true;
+        // A failed cancellation is not terminal evidence. Close callback
+        // admission and let the owned shutdown path attempt retirement rather
+        // than leaving an indefinitely attached but unpumped turn.
+        rejectTurnWaiters(currentTurnId, "ACPX stalled provider cleanup requires reconciliation");
         diagnostic("acpx_turn_stall_cleanup_unproven", safeMessage(cleanupError));
+        requestShutdown("ACPX stalled provider cleanup requires reconciliation");
         throw cleanupError;
       }
       // Drain the original pending read and result rather than starting

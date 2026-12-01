@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ACPX_SIDECAR_PROTOCOL_VERSION } from "../drivers/acpx/sidecar-protocol.js";
 import { initializeRequest, SidecarProcess } from "../test-support/acpx-sidecar-process.js";
 
@@ -10,7 +10,7 @@ it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettle
   const loader = join(root, "loader.mjs"), fixture = join(root, "host.mjs");
   const base = new URL("../test-support/acpx-blocked-output-host.mjs", import.meta.url).href;
   writeFileSync(fixture, `import { AcpxRuntimeHost as Base } from ${JSON.stringify(base)};
-    import { existsSync } from "node:fs";
+    import { existsSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
     export class AcpxRuntimeHost extends Base {
       static async open(options) {
@@ -21,7 +21,8 @@ it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettle
       isClosed() { return this.closed; }
       async close(options) {
         if (this.closed) return;
-        if (process.env.TEST_STALL_MODE === "stream-lost") {
+        if (["stream-lost", "unproven"].includes(process.env.TEST_STALL_MODE)) {
+          writeFileSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"close-started"), "");
           while (!existsSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"allow-settlement"))) {
             await new Promise(resolve => setTimeout(resolve, 10));
           }
@@ -76,6 +77,20 @@ it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettle
     expect(await sidecar.next(diagnostic(mode === "stream-lost" ? "acpx_turn_stream_lost" : "acpx_turn_stall_detected"))).toMatchObject({turnId:"stalled-turn"});
     if (mode === "unproven") {
       expect(await sidecar.next(diagnostic("acpx_turn_stall_cleanup_unproven"))).toMatchObject({turnId:"stalled-turn"});
+      await sidecar.next(diagnostic("sidecar_shutdown_requested"));
+      // Shutdown must begin on its own, without a controller close or Stop.
+      // Do not send further RPCs: shutdown pauses sidecar input admission.
+      await vi.waitFor(() => expect(existsSync(join(root,"close-started"))).toBe(true));
+      expect(existsSync(join(root,"provider-cleanup.json"))).toBe(false);
+      expect(sidecar.pending(terminal)).toBe(0);
+      writeFileSync(join(root,"allow-settlement"), "");
+      expect(await sidecar.exited()).toMatchObject({code:0,signal:null});
+      expect(JSON.parse(readFileSync(join(root,"provider-cleanup.json"),"utf8"))).toMatchObject({
+        closeCount:1, code:0, signal:null,
+      });
+      // Physical retirement is not an observed provider result.
+      expect(sidecar.pending(terminal)).toBe(0);
+      return;
     }
     expect(await send(5,"turn.start",{turnId:"replacement-turn",message:"Do not replay."})).toMatchObject({ok:false});
     expect(sidecar.pending(terminal)).toBe(0);
