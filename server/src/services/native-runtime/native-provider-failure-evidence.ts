@@ -78,7 +78,7 @@ const TURN_LIFECYCLE_EVENT_TYPES = [
  */
 export async function readPersistedNativeTerminalUsageLimit(
   db: Db,
-  run: typeof heartbeatRuns.$inferSelect,
+  run: Pick<typeof heartbeatRuns.$inferSelect, "runtimeMode" | "id" | "companyId" | "nativeSessionId" | "runnerInstanceId">,
 ): Promise<boolean> {
   if (run.runtimeMode !== "native" || !run.nativeSessionId || !run.runnerInstanceId) return false;
   const [row] = await db.select().from(heartbeatRunEvents).where(and(

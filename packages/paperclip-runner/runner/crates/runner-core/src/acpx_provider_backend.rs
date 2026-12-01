@@ -3129,6 +3129,7 @@ impl AcpxCommandExecutor {
                     crate::acpx_provider_state::AcpxProviderStateEvent::TurnTerminal {
                         error: Some(error), ..
                     } if error.get("code").and_then(Value::as_str) == Some("ACPX_PROVIDER_PROCESS_LOST")
+                        || error.get("providerTerminalObserved").and_then(Value::as_bool) == Some(false)
                 );
                 let normalized = project_acpx_state_event(&self.context, &event)
                     .map_err(|error| DurableRunnerError::invalid(error.to_string()))?;

@@ -688,3 +688,25 @@ fn cursor_plan_request_item_matches_tool_projection_and_survives_terminal_recons
         }
     }
 }
+
+#[test]
+fn local_acpx_stream_failure_preserves_unknown_provider_terminal_provenance() {
+    for error in [
+        json!({"message":"provider stream lost","providerTerminalObserved":false}),
+        json!({"code":"ACPX_PROVIDER_PROCESS_LOST","message":"provider process lost"}),
+    ] {
+        let events = project(AcpxProviderStateEvent::TurnTerminal {
+            turn_id: "turn-1".to_owned(),
+            status: AcpxTurnStatus::Failed,
+            error: Some(error),
+        });
+        assert_eq!(events[0].event_type, "turn.failed");
+        assert_eq!(events[0].payload["providerTerminalObserved"], json!(false));
+    }
+    let reported = project(AcpxProviderStateEvent::TurnTerminal {
+        turn_id: "turn-1".to_owned(),
+        status: AcpxTurnStatus::Failed,
+        error: Some(json!({"message":"provider rejected request"})),
+    });
+    assert!(reported[0].payload.get("providerTerminalObserved").is_none());
+}

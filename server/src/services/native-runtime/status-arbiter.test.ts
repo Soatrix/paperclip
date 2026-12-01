@@ -44,6 +44,33 @@ function arbitrate(
 }
 
 describe("native status authority", () => {
+  it.each([
+    {},
+    { providerOverloaded: true },
+    { providerOverloaded: true, failureRetryCount: 2 },
+    { providerModelRejected: true },
+    { failedTurnContinuationUsed: true },
+    { nativeReviewOutcome: "pending" as const, providerOverloaded: true },
+  ])("does not continue a failed terminal racing a persisted Stop (%j)", overrides => {
+    const decision = arbitrate({ terminalState: "failed", stopRequested: true, ...overrides });
+    expect(decision).toMatchObject({
+      statusAction: "preserve", toStatus: "in_progress", reasonCode: "cancellation_run_only",
+      effects: [{ kind: "release_checkout" }], unblockDescriptor: null,
+    });
+  });
+  it("preserves the existing automatic retry when there is no Stop", () => {
+    expect(arbitrate({ terminalState: "failed", providerOverloaded: true, stopRequested: false }))
+      .toMatchObject({ reasonCode: "native_provider_overloaded",
+        effects: [expect.objectContaining({ kind: "schedule_retry", cause: "native_provider_overloaded" })] });
+    expect(arbitrate({ terminalState: "failed", stopRequested: false }))
+      .toMatchObject({ reasonCode: "run_failed_partial_evidence_preserved",
+        effects: [expect.objectContaining({ kind: "schedule_retry", cause: "native_run_failed" })] });
+  });
+  it("does not discard completed work or skip workspace repair when Stop was recorded", () => {
+    expect(arbitrate({ stopRequested: true })).toMatchObject({ toStatus: "done" });
+    expect(arbitrate({ terminalState: "failed", stopRequested: true, workspaceFinalizeStatus: "failed" }))
+      .toMatchObject({ reasonCode: "finalization_failed_claim_preserved" });
+  });
   it("completes a reviewer's done report from its own recorded final-stage approval", () => {
     // Retained live failure: the reviewer approved its stage, then cited free-text
     // evidence; the report was graded as incomplete and the task reopened.

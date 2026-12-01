@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NATIVE_RESUME_REFUSED_CONTINUATION_CODE, NATIVE_RESUME_REFUSED_MAX_CONTINUATIONS } from "./native-runtime/native-resume-refused-continuation.js";
 import { accountingForScheduledRetry, AGENT_DIRECTORY_WAIT_RETRY_REASON, executionFailureRetryCount, executionRetryAttemptCount, INTERRUPTED_PREPARATION_RETRY_MAX_ATTEMPTS, INTERRUPTED_PREPARATION_RETRY_REASON } from "./execution-recovery-attempt.js";
 import { AGENT_DIRECTORY_BUSY_MAX_DEFERRALS } from "./heartbeat/agent-directory-busy.js";
 import { RUNNER_REVISION_WAIT_RETRY_REASON } from "./runner-revision-mismatch.js";
@@ -141,5 +142,35 @@ describe("agent directory waits", () => {
     }
     expect(directoryWaits).toBe(AGENT_DIRECTORY_BUSY_MAX_DEFERRALS);
     expect(executionFailureRetryCount(run)).toBe(1);
+  });
+});
+
+describe("refused resume continuation budget", () => {
+  const reason = NATIVE_RESUME_REFUSED_CONTINUATION_CODE;
+  it.each(["workspace_busy", "ai_connection_busy", "runner_revision_wait", "server_restart", "transient_failure"])(
+    "keeps the spent fresh-session allowance across %s", nextReason => {
+      const source = { scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 2 };
+      const ledger = accountingForScheduledRetry(source, reason, 1);
+      expect(ledger).toMatchObject({ failureRetries: 2, resumeRefusedContinuations: 1 });
+      const fresh = { scheduledRetryReason: reason, scheduledRetryAttempt: 1,
+        contextSnapshot: { executionRetryAccounting: ledger } };
+      const after = { scheduledRetryReason: nextReason, scheduledRetryAttempt: nextReason === "transient_failure" ? 3 : 1,
+        contextSnapshot: { executionRetryAccounting: accountingForScheduledRetry(fresh, nextReason, nextReason === "transient_failure" ? 3 : 1) } };
+      expect(executionRetryAttemptCount(after, reason)).toBe(NATIVE_RESUME_REFUSED_MAX_CONTINUATIONS);
+      expect(executionFailureRetryCount(after)).toBe(nextReason === "transient_failure" ? 3 : 2);
+    });
+  it("recovers a spent allowance from the original retry row, even with an older ledger", () => {
+    for (const contextSnapshot of [undefined, { executionRetryAccounting: { version: 1, failureRetries: 0, maxTurnContinuations: 0 } }]) {
+      const run = { scheduledRetryReason: reason, scheduledRetryAttempt: 1, contextSnapshot };
+      expect(executionRetryAttemptCount(run, reason)).toBe(1);
+      expect(executionFailureRetryCount(run)).toBe(0);
+      expect(accountingForScheduledRetry(run, "workspace_busy", 1)).toMatchObject({ resumeRefusedContinuations: 1, failureRetries: 0 });
+    }
+  });
+  it("does not lower an already recorded count", () => {
+    const run = { scheduledRetryReason: reason, scheduledRetryAttempt: 0,
+      contextSnapshot: { executionRetryAccounting: { version: 1, failureRetries: 0, maxTurnContinuations: 0, resumeRefusedContinuations: 1 } } };
+    expect(executionRetryAttemptCount(run, reason)).toBe(1);
+    expect(accountingForScheduledRetry(run, reason, 0).resumeRefusedContinuations).toBe(1);
   });
 });

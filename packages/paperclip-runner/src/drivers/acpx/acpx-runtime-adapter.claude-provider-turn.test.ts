@@ -22,12 +22,14 @@ type Message = { role: string; content: string | Block[] };
 const textOf = (content: string | Block[] | undefined): string => typeof content === "string" ? content
   : (content ?? []).map(block => block.text ?? "").join("\n");
 
-it("adopts Claude's own task-notification cycle as a provider-started turn through the real ACP stream", async () => {
+it.each([false, true])("adopts Claude's task-notification cycle through the real ACP stream (transient HTTP 429: %s)", async (throttle) => {
   const root = await mkdtemp(join(tmpdir(), "claude-provider-turn-"));
   const home = join(root, "home"), cwd = join(root, "workspace"), config = join(home, ".claude");
   await Promise.all([mkdir(config, { recursive: true }), mkdir(cwd)]);
   let sequence = 0;
   let cycleToolUseId = "";
+  let initialPromptAttempts = 0;
+  let throttledResponses = 0;
   const api = createServer(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
@@ -52,6 +54,17 @@ it("adopts Claude's own task-notification cycle as a provider-started turn throu
     const conversation = (body.messages ?? []).filter(message => message.role === "user" || message.role === "assistant");
     const last = conversation.at(-1)?.content;
     const results = Array.isArray(last) ? last.filter(block => block.type === "tool_result") : [];
+    // Model the FCC/NIM gateway returning a transient limit before the
+    // provider starts streaming. No tool or provider turn is admitted yet.
+    if (results.length === 0 && /BACKGROUND-TURN/.test(textOf(last))) {
+      initialPromptAttempts++;
+      if (throttle && initialPromptAttempts === 1) {
+        throttledResponses++;
+        response.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+        response.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Local fixture capacity exhausted" } }));
+        return;
+      }
+    }
     const frames: Array<Record<string, unknown>> = [{ type: "message_start", message: { id: `msg_${++sequence}`, type: "message",
       role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 7, output_tokens: 0 } } }];
     const text = (value: string) => frames.push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -156,6 +169,8 @@ it("adopts Claude's own task-notification cycle as a provider-started turn throu
       onPermissionRequest: async () => ({ outcome: "allow_once" }) });
     for await (const event of turn.events) admission.observe("turn-1", event);
     expect(await turn.result).toMatchObject({ status: "completed" });
+    expect(throttledResponses).toBe(throttle ? 1 : 0);
+    expect(initialPromptAttempts).toBe(throttle ? 2 : 1);
     admission.endTurn("turn-1");
     expect(port.backgroundTaskState?.()).toEqual({ live: 1 });
 

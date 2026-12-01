@@ -35,7 +35,7 @@ export function nativeProviderUsageLimitFromEvent(
   event: Pick<PrpEvent, "sourceKind" | "eventType" | "payload">,
 ): boolean {
   const payload = record(event.payload);
-  if (event.sourceKind !== "runner" || event.eventType !== "turn.failed" || payload.status !== "failed") return false;
+  if (event.sourceKind !== "runner" || event.eventType !== "turn.failed" || payload.status !== "failed" || payload.providerTerminalObserved === false) return false;
   const error = record(payload.error);
   if (error.codexErrorInfo === "usageLimitExceeded") return true;
   // ACP harnesses type the same exhausted allowance as a provider failure.
@@ -273,6 +273,8 @@ export function createNativeProviderFailureObservation(
   };
   return {
     observe(event: PrpEvent) {
+      // Local stream/transport loss is not authority for provider-specific retries.
+      if (event.payload.providerTerminalObserved === false) return;
       if (event.sourceKind === "runner" && event.eventType === "turn.failed" && event.turnId
         && event.payload.status === "failed") {
         const failure = readProviderFailure(record(event.payload.error).providerFailure);
