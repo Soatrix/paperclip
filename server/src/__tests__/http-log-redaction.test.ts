@@ -22,6 +22,49 @@ it("redacts a routine caller run token on ordinary HTTP routes", async () => {
 });
 
 describe("HTTP logger redaction", () => {
+  it.each(["direct", "structured", "unrecognized"] as const)(
+    "correlates authenticated agent 403s without recording private denial payloads (%s)", async mode => {
+      const chunks: string[] = [];
+      const stream = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
+      const app = express();
+      app.use(createHttpLogger(pino({ redact: [...HTTP_LOG_REDACT_PATHS] }, stream)));
+      app.use(express.json());
+      const actor = { type: "agent" as const, companyId: "11111111-1111-4111-8111-111111111111",
+        agentId: "22222222-2222-4222-8222-222222222222", runId: "33333333-3333-4333-8333-333333333333" };
+      const path = "/api/heartbeat-runs/:runId/recovery";
+      app.post(path, (req, res) => {
+        req.actor = actor;
+        if (mode === "direct") { res.status(403).json({ error: "private-denial-prose" }); return; }
+        throw new HttpError(403, "private-denial-prose", {
+          reason: mode === "structured" ? "deny_scope" : "private-denial-reason",
+          code: mode === "structured" ? "board_access_required" : "private-denial-code",
+          internal: "private-denial-details",
+        });
+      });
+      app.use(errorHandler);
+      const response = await request(app).post("/api/heartbeat-runs/other-run/recovery?token=private-denial-query")
+        .set("Authorization", "Bearer private-denial-token")
+        .send({ runId: "44444444-4444-4444-8444-444444444444", text: "private-denial-body" });
+      expect(response.status).toBe(403);
+      expect(response.body.error).toBe("private-denial-prose");
+      const output = chunks.join("");
+      expect(output).not.toMatch(/private-denial-|44444444-4444-4444-8444-444444444444/);
+      const log = JSON.parse(output.trim());
+      expect(log.agentDenial).toEqual({ origin: "paperclip_http_response", companyId: actor.companyId,
+        agentId: actor.agentId, runId: actor.runId, routePath: path,
+        ...(mode === "structured" ? { reason: "deny_scope", code: "board_access_required" } : {}) });
+      expect(log.reqBody).toBe("[REDACTED]");
+    });
+  it("does not attribute an anonymous 403 to request-supplied agent identity", async () => {
+    const chunks: string[] = [];
+    const stream = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
+    const app = express();
+    app.use(createHttpLogger(pino({ redact: [...HTTP_LOG_REDACT_PATHS] }, stream)));
+    app.get("/api/heartbeat-runs/:runId", (_req, res) => res.status(403).json({ error: "Forbidden" }));
+    await request(app).get("/api/heartbeat-runs/run").set("X-Paperclip-Run-Id", "33333333-3333-4333-8333-333333333333");
+    expect(JSON.parse(chunks.join("").trim())).not.toHaveProperty("agentDenial");
+  });
+
   it.each([200, 400, 500])("keeps connector and observability credentials out of %i logs", async status => {
     const canaries = ["configuration-canary", "signing-canary", "client-canary", "bot-canary", "oauth-code-canary", "provider-echo-canary"];
     const chunks: string[] = [];

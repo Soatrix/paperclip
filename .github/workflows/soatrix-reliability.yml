@@ -76,6 +76,7 @@ jobs:
             src/services/native-runtime/native-replacement-evidence.test.ts
             src/services/native-runtime/stopped-codex-turn.test.ts
             src/services/native-runtime/native-safe-replacement.test.ts
+            src/__tests__/http-log-redaction.test.ts
           )
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/server-results.json" "${suites[@]}"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/server-results.json" - 1 "${suites[@]}"

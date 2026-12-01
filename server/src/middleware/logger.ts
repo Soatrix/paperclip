@@ -1,6 +1,8 @@
 import pino from "pino";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Logger } from "pino";
+import type { Request } from "express";
+import { agentHttpDenial } from "./agent-http-denial.js";
 import { pinoHttp } from "pino-http";
 import { HTTP_LOG_REDACT_PATHS } from "./http-log-redaction.js";
 import {
@@ -12,6 +14,7 @@ import {
   isPrivateDotPrincipalHttpRequest,
   isPrivateToolCallHttpRequest,
   shouldSilenceHttpSuccessLog,
+  secretSensitiveRouteFamily,
 } from "./http-log-policy.js";
 import {
   redactSensitive,
@@ -234,6 +237,13 @@ export function createHttpLogger(baseLogger: Logger) {
         : value;
     },
     customProps(req, res) {
+      if (res.statusCode === 403) {
+        const request = req as unknown as Request;
+        const denial = agentHttpDenial(request.actor, request.route?.path,
+          secretSensitiveRouteFamily(req.method, requestClassificationUrl(req)),
+          (res as ServerResponse & { __agentHttpDenialReason?: Record<string, unknown> }).__agentHttpDenialReason ?? null);
+        if (denial) return { reqBody: "[REDACTED]", agentDenial: denial };
+      }
       if (res.statusCode >= 400) {
         const ctx = (res as any).__errorContext;
         if (/^\/mcp\/(?:oauth|paperclip)(?:\/|$)/.test(requestClassificationUrl(req) ?? "")) {

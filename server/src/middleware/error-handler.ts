@@ -8,6 +8,7 @@ import { getTelemetryClient } from "../telemetry.js";
 import { captureException } from "../sentry.js";
 import { COMPANY_IMPORT_API_PATH } from "../routes/company-import-paths.js";
 import { logger } from "./logger.js";
+import { closedAgentDenialReason } from "./agent-http-denial.js";
 import {
   isSecretSensitiveHttpRequest,
   secretSensitiveRouteFamily,
@@ -174,6 +175,12 @@ export function errorHandler(
       !Array.isArray(err.details)
         ? (err.details as Record<string, unknown>)
         : null;
+    if (err.status === 403 && req.actor?.type === "agent") {
+      // The HTTP completion logger receives only closed reason metadata.
+      // Do not attach the raw error or request payload for a client denial.
+      (res as Response & { __agentHttpDenialReason?: Record<string, unknown> }).__agentHttpDenialReason =
+        closedAgentDenialReason(details);
+    }
     const redactedSkillPolicyDenial = isRedactedSkillPolicyDenial(details);
     const workspaceRepairPreconditionFailure =
       details?.code === "workspace_repair_precondition_failed";
