@@ -14,6 +14,7 @@ import { notifyScheduledRetryCancellation } from "../../../services/scheduled-re
 import { readClaimedNativeStopRecovery } from "../../../services/native-runtime/native-cancellation-request.js";
 import { hasConversationContinuationPolicy } from "../../../services/conversation-continuation.js";
 import { recordedUserStop, userStopBoundaryAt } from "../../../services/run-cancellation.js";
+import { automaticTaskRetryRefusal, readTaskRetryIntent } from "../../../services/task-retry.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
 import { continueFreshInTransaction, recordFreshContinuationCheck } from "../../../services/fresh-continuation-fallback.js";
 import { validateReconstructedWorkspaceDispatch } from "../../../services/native-runtime/native-workspace-reconstruction.js";
@@ -1460,6 +1461,30 @@ export function createPostgresRunDispatchAdapter(
     );
   }
 
+  /** Resolve automatic provenance from the exact admitted durable receipt,
+   * never from the apparent user identity or a caller's wake hints. The issue
+   * and successor run are locked by the final handoff transaction. */
+  async function queuedAutomaticRetryRefusal(tx: Db, run: HeartbeatRun, issueId: string) {
+    const requestId = parseObject(run.contextSnapshot).taskRetryRequestId;
+    if (typeof requestId !== "string" || !isUuidLike(requestId)) return null;
+    const [wake] = await tx.select().from(agentWakeupRequests).where(and(
+      eq(agentWakeupRequests.id, requestId), eq(agentWakeupRequests.companyId, run.companyId),
+      eq(agentWakeupRequests.agentId, run.agentId), eq(agentWakeupRequests.runId, run.id),
+      eq(agentWakeupRequests.reason, "task_retry"), eq(agentWakeupRequests.status, "coalesced"),
+      eq(agentWakeupRequests.requestedByActorType, "user"),
+      sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+    ));
+    const intent = readTaskRetryIntent(wake?.payload);
+    if (!wake || !intent?.initiatedBy || intent.generationId !== wake.id || intent.canonicalIntentId ||
+        intent.actorId !== wake.requestedByActorId) return null;
+    const refusal = intent.sourceRunId === run.id
+      ? { code: "automatic_retry_source_changed", message: "Automatic Retry has invalid source lineage." }
+      : await automaticTaskRetryRefusal(tx, { companyId: run.companyId, sourceRunId: intent.sourceRunId });
+    return refusal ? { stale: true as const, errorCode: "automatic_retry_dispatch_refused" as const,
+      reason: refusal.message, details: { issueId, requestId: wake.id, sourceRunId: intent.sourceRunId,
+        automaticRetryRefusal: refusal.code } } : null;
+  }
+
   async function dispatchResolvedInteractionIfCurrent<T>(
     input: DispatchResolvedInteractionInput<T>,
   ): Promise<DispatchResolvedInteractionOutcome<T>> {
@@ -1606,6 +1631,16 @@ export function createPostgresRunDispatchAdapter(
           eq(nativeRunFinalizations.companyId, run.companyId), eq(nativeRunFinalizations.runId, run.id),
           eq(nativeRunFinalizations.leaseOwner, input.recoveryLeaseOwner), sql`${nativeRunFinalizations.leaseExpiresAt} > clock_timestamp()`)) : [];
         if (!owner) return { dispatched: false as const, admissionBlockReason: "Native recovery no longer owns provider dispatch" };
+      }
+      // A late terminal receipt or Stop can arrive after wake admission,
+      // preparation, or even the accounting claim. Check inside the last
+      // issue/run lock, immediately before recording the provider handoff.
+      // Native recovery/reattachment is not fresh queued execution.
+      if (!stopRecovery && !input.recoveryLeaseOwner && input.enforceContinuationOwnership !== false) {
+        const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+        const refusal = issueId ? await queuedAutomaticRetryRefusal(tx, run, issueId) : null;
+        if (issueId && refusal) return { dispatched: false as const,
+          cancellation: await cancelStaleRunInTx(tx, run, issueId, refusal, input.expectedStatus, input.now, true) };
       }
       await tx.update(heartbeatRuns).set({ usageJson: sql`coalesce(${heartbeatRuns.usageJson}, '{}'::jsonb)
         || ${JSON.stringify({ budgetDispatch: { ...claim, handedOffAt: new Date().toISOString() } })}::jsonb` })

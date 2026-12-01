@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
+  agentWakeupRequests,
   agents,
   approvals,
   budgetIncidents,
@@ -41,6 +42,8 @@ import { projectTaskInterruption } from "../../../services/task-interruption-pre
 import { reserveRunBudget } from "../../../services/budget-reservations.js";
 import { budgetService, flushBudgetEvaluationWork, recheckAdmittedRunBudgetReadOnly } from "../../../services/budgets.js";
 import { costService } from "../../../services/costs.js";
+import { nativeSha256 } from "../../../services/native-runtime/canonical.js";
+import type { PrpEvent } from "../../../vendor/paperclip-runner/index.js";
 
 // Proves the DB-to-facts mapping this adapter owns for each state the two
 // run-dispatch gates decide on. `application/use-cases.test.ts` and
@@ -688,6 +691,71 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     } finally { finishProvider(); race.mockRestore(); }
   });
 
+  it.each((["restart_recovery", "provider_limit_reset", "manual"] as const).flatMap(initiatedBy =>
+    (["operator_stop", "unknown_outcome"] as const).map(evidence => ({ initiatedBy, evidence }))))(
+    "revalidates admitted automatic Retry at provider handoff: $initiatedBy $evidence", async ({ initiatedBy, evidence }) => {
+      const { companyId, agentId } = await seedCompanyAndAgent();
+      const issueId = randomUUID(), requestId = randomUUID(), sourceRunId = randomUUID();
+      await seedIssue({ companyId, issueId, status: "in_progress", assigneeAgentId: agentId });
+      const [source] = await db.insert(heartbeatRuns).values({ id: sourceRunId, companyId, agentId, issueId,
+        status: "failed", finishedAt: new Date(), runtimeMode: "native", nativeSessionId: randomUUID(),
+        runnerInstanceId: randomUUID(), contextSnapshot: { issueId } }).returning();
+      const runId = await seedRun({ companyId, agentId, status: "running",
+        contextSnapshot: { issueId, previousRunId: sourceRunId, taskRetryRequestId: requestId } });
+      await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
+      await db.insert(agentWakeupRequests).values({ id: requestId, companyId, agentId, runId,
+        source: "on_demand", triggerDetail: "manual", reason: "task_retry", status: "coalesced",
+        requestedByActorType: "user", requestedByActorId: "operator", idempotencyKey: `task-retry:${requestId}`,
+        payload: { issueId, taskRetry: { schema: "paperclip.task-retry.v1", generationId: requestId,
+          sourceRunId, actorId: "operator", strategy: "evaluate",
+          ...(initiatedBy === "manual" ? {} : { initiatedBy }) } } });
+      const reservation = await reserveRunBudget(db, companyId, runId, null);
+      const dispatch = vi.fn(async () => "fixture handoff");
+      const transaction = db.transaction.bind(db);
+      let phase = 0;
+      // Evidence arrives only after the accounting claim has committed.
+      const race = vi.spyOn(db, "transaction").mockImplementation(async (callback, config) => {
+        const current = ++phase;
+        const value = await transaction(callback, config);
+        if (current === 1) {
+          if (evidence === "operator_stop") await db.update(heartbeatRuns).set({ resultJson: { cancellation: {
+            source: "operator", expected: true, initiator: { type: "user", id: "operator" },
+            reason: "Operator Stop", recordedAt: new Date().toISOString(),
+          } } }).where(eq(heartbeatRuns.id, sourceRunId));
+          else {
+            const event: PrpEvent = { schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+              runId: source.id, normalizedSessionId: source.nativeSessionId!, sourceInstanceId: source.runnerInstanceId!,
+              turnId: "late-provider-terminal", sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed",
+              priority: 0, emittedAt: new Date().toISOString(),
+              payload: { status: "failed", providerTerminalObserved: false, error: { code: "fixture_stream_lost" } } };
+            await db.insert(heartbeatRunEvents).values({ companyId, agentId, runId: source.id, seq: 1,
+              eventType: event.eventType, sourceInstanceId: event.sourceInstanceId, sourceEventId: event.sourceEventId,
+              sourceSeq: 1, protocolSchemaVersion: 1, sourcePayloadSha256: nativeSha256(event), payload: { prpEvent: event } });
+          }
+        }
+        return value;
+      });
+      try {
+        const gate = await createPostgresRunDispatchAdapter(db).dispatchResolvedInteractionIfCurrent({
+          companyId, runId, reservationId: reservation.id, expectedStatus: "running",
+          enforceContinuationOwnership: true, now: new Date(), dispatch,
+        });
+        const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+        if (initiatedBy === "manual") {
+          expect(gate.dispatched).toBe(true);
+          if (gate.dispatched) await gate.resultPromise;
+          expect(dispatch).toHaveBeenCalledOnce();
+        } else {
+          expect(gate).toMatchObject({ dispatched: false, cancellation: { outcome: "cancelled",
+            errorCode: "automatic_retry_dispatch_refused" } });
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(current).toMatchObject({ status: "cancelled", errorCode: "automatic_retry_dispatch_refused" });
+          expect(current.usageJson?.budgetDispatch).not.toHaveProperty("handedOffAt");
+          expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].executionRunId).toBeNull();
+        }
+      } finally { race.mockRestore(); }
+    });
+  
   it.each(["0", "25"])("fences duplicate handoff of a %s-cent reservation generation", async reservationCents => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const runId = await seedRun({ companyId, agentId, status: "running" });

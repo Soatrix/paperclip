@@ -107,6 +107,14 @@ jobs:
           filter='rechecks connected automatic Retry before wake admission'
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/connected-automatic-retry.json" src/__tests__/chat-channels/github-retry-and-recovery.integration.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/connected-automatic-retry.json" "$filter" 8 src/__tests__/chat-channels/github-retry-and-recovery.integration.test.ts
+      - name: Automatic Retry final provider handoff
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter='revalidates admitted automatic Retry at provider handoff'
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-handoff.json" src/modules/run-dispatch/adapters/postgres.test.ts -t "$filter"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-handoff.json" "$filter" 6 src/modules/run-dispatch/adapters/postgres.test.ts
       - name: Compile real Runner and synthetic provider binaries
         id: runner_build
         working-directory: packages/paperclip-runner
