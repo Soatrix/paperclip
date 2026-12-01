@@ -9,6 +9,7 @@ export const mcpConsentSchema = z.object({
   companyId: z.string().uuid().optional(),
   allowWrites: z.boolean().default(false),
   allowConfiguration: z.boolean().default(false),
+  allowOfflineAccess: z.boolean().optional(),
 }).strict();
 
 export interface McpConnectionRequest {
@@ -20,6 +21,8 @@ export interface McpConnectionRequest {
   requestedWrite: boolean;
   requestedConfigure?: boolean;
   offlineAccess: boolean;
+  /** Personal authorization-code clients that support refresh but omitted offline_access. */
+  canRequestOfflineAccess?: boolean;
   requiresSignIn: boolean;
   /** Fixed by the authorization request; null permits direct-instance selection. */
   requestedCompanyId: string | null;
