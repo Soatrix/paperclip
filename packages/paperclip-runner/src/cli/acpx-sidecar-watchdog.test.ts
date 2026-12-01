@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { ACPX_SIDECAR_PROTOCOL_VERSION } from "../drivers/acpx/sidecar-protocol.js";
 import { initializeRequest, SidecarProcess } from "../test-support/acpx-sidecar-process.js";
 
-it.each(["settled", "unproven"])("native sidecar retains stalled turn until cancellation is %s", async mode => {
+it.each(["settled", "unproven", "stream-lost"])("native sidecar retains unsettled turn until owned cleanup (%s)", async mode => {
   const root = mkdtempSync(join(tmpdir(), "acpx-watchdog-"));
   const loader = join(root, "loader.mjs"), fixture = join(root, "host.mjs");
   const base = new URL("../test-support/acpx-blocked-output-host.mjs", import.meta.url).href;
@@ -19,11 +19,26 @@ it.each(["settled", "unproven"])("native sidecar retains stalled turn until canc
         return host;
       }
       isClosed() { return this.closed; }
+      async close(options) {
+        if (this.closed) return;
+        if (process.env.TEST_STALL_MODE === "stream-lost") {
+          while (!existsSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"allow-settlement"))) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+        }
+        await super.close(options);
+      }
       startTurn({requestId}) {
         const host = this;
         return {
           requestId, promptStarted: Promise.resolve(), result: host.result,
-          events: (async function* () { await host.result; })(),
+          events: (async function* () {
+            if (process.env.TEST_STALL_MODE === "stream-lost") {
+              yield {type:"text_delta",text:"partial provider output"};
+              throw new Error("fixture provider stream disconnected");
+            }
+            await host.result;
+          })(),
           cancel: async () => {
             if (process.env.TEST_STALL_MODE === "unproven") throw new Error("cleanup unproven");
             while (!existsSync(join(process.env.PAPERCLIP_TEST_OUTPUT_ROOT,"allow-settlement"))) {
@@ -58,7 +73,7 @@ it.each(["settled", "unproven"])("native sidecar retains stalled turn until canc
       normalizedSessionId:"watchdog-session",permissionMode:"deny-all",systemInstructions:"Synthetic stall.",tools:[]})).toMatchObject({ok:true});
     expect(await send(3,"run.attach",{runId:"watchdog-run",catalogRevision:1,tools:[]})).toMatchObject({ok:true});
     expect(await send(4,"turn.start",{turnId:"stalled-turn",message:"Wait."})).toMatchObject({ok:true});
-    expect(await sidecar.next(diagnostic("acpx_turn_stall_detected"))).toMatchObject({turnId:"stalled-turn"});
+    expect(await sidecar.next(diagnostic(mode === "stream-lost" ? "acpx_turn_stream_lost" : "acpx_turn_stall_detected"))).toMatchObject({turnId:"stalled-turn"});
     if (mode === "unproven") {
       expect(await sidecar.next(diagnostic("acpx_turn_stall_cleanup_unproven"))).toMatchObject({turnId:"stalled-turn"});
     }
@@ -68,7 +83,12 @@ it.each(["settled", "unproven"])("native sidecar retains stalled turn until canc
     expect(await send(6,"turn.cancel",{turnId:"wrong-turn",reason:"stale controller"})).toMatchObject({ok:false});
     expect(await send(7,"turn.start",{turnId:"replacement-after-stale-cancel",message:"Do not replay."})).toMatchObject({ok:false});
     expect(sidecar.pending(terminal)).toBe(0);
-    if (mode === "settled") {
+    if (mode === "stream-lost") {
+      writeFileSync(join(root,"allow-settlement"), "");
+      expect(await sidecar.next(terminal)).toMatchObject({turnId:"stalled-turn",payload:{status:"failed",error:{providerTerminalObserved:false}}});
+      expect(await send(8,"turn.start",{turnId:"replacement-after-stream-loss",message:"Do not reuse a retired provider."})).toMatchObject({ok:false});
+      expect(sidecar.pending(terminal)).toBe(0);
+    } else if (mode === "settled") {
       writeFileSync(join(root,"allow-settlement"), "");
       expect(await sidecar.next(terminal)).toMatchObject({turnId:"stalled-turn",payload:{status:"cancelled"}});
       expect(await send(8,"turn.cancel",{turnId:"stalled-turn",reason:"late duplicate stop"})).toMatchObject({ok:false});

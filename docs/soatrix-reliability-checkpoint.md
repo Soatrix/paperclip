@@ -41,6 +41,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Fixed stale provider-limit attribution in the live native executor: removed the sticky run-wide flag and use the same latest committed, run/session/runner-bound lifecycle receipt as restart recovery. A historical 429 followed by a new turn or unrelated failure can no longer mask the real interruption; event replay conflict retains precedence. Added seven database-backed lifecycle regressions (including genuine later limit and invalid receipt digest checks) to mandatory qualification. No new migration or live provider call. Exact-SHA CI still pending; actual sustained FCC throttling and stream-disconnect qualification remain open.
 
+- Contained ACPX sidecar stream/result rejection: revoke pending callback admission, require owned host retirement before clearing the turn, retain the turn and initiate shutdown on unproven cleanup. Local failure explicitly carries unknown provider terminal provenance through Rust projection; Rust suppresses goal probing and warm reuse on that outcome, and server refuses provider-specific recovery authority for unobserved terminals. Added real-sidecar delayed retirement test, Rust projection regression and four server classification cases; require projection suite in CI. This is containment, not proof that arbitrary external operations can be replayed safely. Actual FCC interrupted-stream and sustained-throttling qualification still pending.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

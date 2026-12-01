@@ -462,6 +462,7 @@ async function dispatch(
     const activeHost = requireHost();
     if (!runId) throw new Error("attach a run before starting an ACPX turn");
     if (turnId) throw new Error("ACPX sidecar already has an active turn");
+    if (activeHost.isClosed()) throw new Error("ACPX sidecar provider was retired");
     if (initializedCandidateAdmission) parseAcpxCandidateStartupAdmission(initializedCandidateAdmission, { agent: initializedAgent!, model: initializedModel!, runId, normalizedSessionId: openParams!.normalizedSessionId });
     const currentTurnId = boundedIdentity(request.params.turnId, "turnId");
     const activeAgent = openParams!.agent;
@@ -833,6 +834,7 @@ async function pumpTurn(
   let terminal: Record<string, unknown>;
   let cancellationStarted = false;
   let holdTurn = false;
+  let providerResultObserved = false;
   const stall = new AcpxTurnStallWatchdog(
     environmentTimeoutMs(process.env, TURN_STALL_TIMEOUT_ENV) ?? ACPX_TURN_STALL_TIMEOUT_MS,
     environmentTimeoutMs(process.env, TURN_START_TIMEOUT_ENV) ?? ACPX_TURN_START_TIMEOUT_MS,
@@ -873,6 +875,7 @@ async function pumpTurn(
       step.accept(next.value);
     }
     const result = await awaitProvider(runtimeTurn.result);
+    providerResultObserved = true;
     stall.dispose();
     if (result.status === "completed") step.settle();
     await drainExtensions();
@@ -907,9 +910,26 @@ async function pumpTurn(
     terminal = openParams ? acpxTerminalResult(result, openParams.agent, process.env, sessionFailure.value) : boundedSidecarValue(result);
   } catch (error) {
     if (holdTurn) return; // Keep the binding for explicit reconciliation.
+    // A rejected iterator or result is not a provider terminal receipt. End
+    // callback admission immediately, then prove retirement before publishing
+    // a local failure. A retired process still cannot prove the effects of
+    // its interrupted turn, so carry the uncertainty across the Rust bridge.
+    if (!providerResultObserved) {
+      rejectTurnWaiters(currentTurnId, "ACPX provider stream lost");
+      diagnostic("acpx_turn_stream_lost", safeMessage(error));
+      try {
+        await activeHost.close({ reason: "ACPX provider stream lost" });
+      } catch (cleanupError) {
+        holdTurn = true;
+        diagnostic("acpx_turn_stream_cleanup_unproven", safeMessage(cleanupError));
+        requestShutdown("ACPX provider stream cleanup requires reconciliation");
+        return;
+      }
+    }
     terminal = {
       status: "failed",
       error: {
+        ...(!providerResultObserved ? { providerTerminalObserved: false } : {}),
         ...(error instanceof AcpxApprovalRequiredError || error instanceof AcpxProviderProcessLostError ? { code: error.code } : {}),
         message: safeMessage(error),
         retryable: false,

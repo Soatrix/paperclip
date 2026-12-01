@@ -381,3 +381,18 @@ describe("an accepted finish followed by a provider refusal", () => {
     expect(outlives({ category: "overloaded", retryability: "transient" }, { ...done, runTerminalState: "cancelled", turnTerminalState: "cancelled" })).toBe(false);
   });
 });
+
+describe("unobserved provider terminal", () => {
+  it.each(["rate_limit", "quota_exhausted", "overloaded", "model_unavailable"])(
+    "does not infer provider recovery authority from an uncertain %s terminal", category => {
+      const observed = createNativeProviderFailureObservation({ kind: "acpx", agent: "antigravity", model: "m" });
+      const input: PrpEvent = { ...event, payload: { status: "failed", providerTerminalObserved: false, error: { providerFailure: {
+        schema: "paperclip.provider-failure.v1", provider: "antigravity", phase: "turn", category,
+        message: "Fixture uncertain provider outcome", retryability: "transient",
+      } } } };
+      observed.observe(input);
+      expect(nativeProviderUsageLimitFromEvent(input)).toBe(false);
+      expect(observed.forTerminal("turn", terminal)).toBeNull();
+      expect(observed.providerFailureForTerminal("turn", terminal)).toBeNull();
+    });
+});

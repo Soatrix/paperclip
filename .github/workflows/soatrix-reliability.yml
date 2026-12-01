@@ -200,7 +200,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for suite in codex_provider acpx_warm_attachment acpx_provider_turns; do
+          for suite in codex_provider acpx_warm_attachment acpx_provider_turns acpx_event_projection; do
             log="$RUNNER_TEMP/rust-${suite}.log"
             cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test "$suite" --color never 2>&1 | tee "$log"
             python3 - "$suite" "$log" <<'PY'
