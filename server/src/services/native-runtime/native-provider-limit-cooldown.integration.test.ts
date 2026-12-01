@@ -98,22 +98,28 @@ describe("native provider limit cooldown", () => {
       });
       await persist(failure);
       expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(true);
+      expect(await readNativeUsageLimitReset(db, run)).not.toBeNull();
       await persist({ ...failure, sourceEventId: randomUUID(), sourceSeq: 2, turnId: "next-turn", eventType,
         payload: eventType === "turn.failed" ? { status: "failed", error: { code: "duplex_channel_lost" } } : {} });
       expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(false);
+      expect(await readNativeUsageLimitReset(db, run)).toBeNull();
       // A genuinely new, committed limit is still authoritative.
       const nextLimit = { ...failure, sourceEventId: randomUUID(), sourceSeq: 3, turnId: "third-turn" };
       await persist(nextLimit);
       expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(true);
+      expect(await readNativeUsageLimitReset(db, run)).not.toBeNull();
       // A mismatched receipt must not be classified as a quota/rate-limit failure.
       await persist({ ...nextLimit, sourceEventId: randomUUID(), sourceSeq: 4 }, "invalid-digest");
       expect(await readPersistedNativeTerminalUsageLimit(db, run)).toBe(false);
+      expect(await readNativeUsageLimitReset(db, run)).toBeNull();
     });
 
   it.each([0, -1000, 30_000])("keeps a settled gateway 429 recoverable when the reset offset is %s ms", async offset => {
     const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));
     const observedAt = new Date(Date.now() - 1000);
-    const [run] = await db.update(heartbeatRuns).set({ finishedAt: observedAt }).where(eq(heartbeatRuns.agentId, agentId)).returning();
+    const [run] = await db.update(heartbeatRuns).set({ finishedAt: observedAt,
+      nativeSessionId: randomUUID(), runnerInstanceId: randomUUID(),
+    }).where(eq(heartbeatRuns.agentId, agentId)).returning();
     const failure = {
       schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "turn", category: "rate_limit",
       message: "Fixture gateway rate limit.", httpStatus: 429, retryability: "transient",
@@ -121,7 +127,7 @@ describe("native provider limit cooldown", () => {
     };
     const event: PrpEvent = {
       schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
-      runId: run.id, normalizedSessionId: randomUUID(), sourceInstanceId: randomUUID(),
+      runId: run.id, normalizedSessionId: run.nativeSessionId!, sourceInstanceId: run.runnerInstanceId!,
       turnId: "gateway-turn", sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed",
       priority: 0, emittedAt: observedAt.toISOString(),
       payload: { status: "failed", error: { providerFailure: failure } },
@@ -147,6 +153,42 @@ describe("native provider limit cooldown", () => {
     });
     expect(await readNativeUsageLimitReset(db, run)).toBeNull();
   });
+
+  it.each(["wrong-session", "wrong-runner", "wrong-phase", "outer-only", "outer-override"] as const)(
+    "only uses canonical turn-phase retry evidence (%s)", async scenario => {
+      const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));
+      const [run] = await db.update(heartbeatRuns).set({
+        nativeSessionId: randomUUID(), runnerInstanceId: randomUUID(),
+      }).where(eq(heartbeatRuns.agentId, agentId)).returning();
+      const observedAt = new Date();
+      const failure = {
+        schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "turn",
+        category: "rate_limit", message: "Fixture gateway rate limit.", httpStatus: 429,
+        retryability: "transient", retryAt: new Date(observedAt.getTime() + HOUR_MS).toISOString(),
+      };
+      const event: PrpEvent = {
+        schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceKind: "runner",
+        runId: run.id, normalizedSessionId: scenario === "wrong-session" ? randomUUID() : run.nativeSessionId!,
+        sourceInstanceId: scenario === "wrong-runner" ? randomUUID() : run.runnerInstanceId!,
+        turnId: "gateway-turn", sourceEventId: randomUUID(), sourceSeq: 1, eventType: "turn.failed",
+        priority: 0, emittedAt: observedAt.toISOString(),
+        payload: { status: "failed", error: { providerFailure: {
+          ...failure, phase: scenario === "wrong-phase" ? "startup" : "turn",
+        } } },
+      };
+      const outer = { error: { providerFailure: { ...failure, retryAt: new Date(observedAt.getTime() + 2 * HOUR_MS).toISOString() } } };
+      await db.insert(heartbeatRunEvents).values({
+        companyId, agentId, runId: run.id, seq: 1, eventType: event.eventType,
+        sourceInstanceId: event.sourceInstanceId, sourceEventId: event.sourceEventId, sourceSeq: event.sourceSeq,
+        sourcePayloadSha256: nativeSha256(event), protocolSchemaVersion: 1, createdAt: observedAt,
+        payload: scenario === "outer-only" ? outer : scenario === "outer-override" ? { ...outer, prpEvent: event } : { prpEvent: event },
+      });
+      const reset = await readNativeUsageLimitReset(db, run);
+      if (scenario === "outer-override") {
+        expect(reset?.resetAt).toEqual(new Date(failure.retryAt));
+      } else expect(reset).toBeNull();
+    },
+  );
 
   it("keeps an elapsed quota reset out of automatic recovery, but retains a short startup 429", async () => {
     const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));

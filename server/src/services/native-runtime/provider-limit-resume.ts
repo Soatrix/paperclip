@@ -19,6 +19,7 @@ import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS } from "../system-recovery-state.js";
 import { requestTaskRetry } from "../task-retry.js";
 import { resolveRateLimitDeadline } from "./provider-rate-limit-deadline.js";
+import { boundNativeUsageLimitEvent } from "./native-provider-failure-evidence.js";
 
 /** The chat service's Retry callback, which a connected conversation's Retry needs. */
 export type PrepareChatRetry = NonNullable<Parameters<typeof requestTaskRetry>[0]["prepareChatRetry"]>;
@@ -42,13 +43,6 @@ const LIMIT_CATEGORIES = ["rate_limit", "quota_exhausted"];
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-
-/** The provider-reported failure on a settled turn event, raw or PRP-wrapped. */
-function providerFailureOf(payload: unknown) {
-  const direct = asRecord(asRecord(payload).error).providerFailure;
-  const wrapped = asRecord(asRecord(asRecord(asRecord(payload).prpEvent).payload).error).providerFailure;
-  return readProviderFailure(direct) ?? readProviderFailure(wrapped);
-}
 
 export type ProviderLimitReset = {
   resetAt: Date; observedAt: Date;
@@ -83,12 +77,12 @@ function holdStartupLimit(evidence: Record<string, unknown> | null | undefined):
  */
 export async function readNativeUsageLimitReset(
   db: Pick<Db, "select">,
-  run: { id: string; companyId: string; resultJson?: unknown; finishedAt?: Date | null; updatedAt?: Date },
+  run: { id: string; companyId: string; resultJson?: unknown; finishedAt?: Date | null; updatedAt?: Date } &
+    Partial<Pick<typeof heartbeatRuns.$inferSelect, "runtimeMode" | "nativeSessionId" | "runnerInstanceId">>,
   /** The current failure, before the run's own result records it. */
   startup?: StartupProviderLimit,
 ): Promise<ProviderLimitReset | null> {
-  const [lastTurn] = await db.select({ eventType: heartbeatRunEvents.eventType, payload: heartbeatRunEvents.payload,
-    createdAt: heartbeatRunEvents.createdAt })
+  const [lastTurn] = await db.select()
     .from(heartbeatRunEvents).where(and(
       eq(heartbeatRunEvents.companyId, run.companyId), eq(heartbeatRunEvents.runId, run.id),
       inArray(heartbeatRunEvents.eventType, [...TURN_STARTED_EVENTS, ...TURN_SETTLED_EVENTS]),
@@ -98,7 +92,10 @@ export async function readNativeUsageLimitReset(
   if (lastTurn) {
     // An unsettled or unobserved turn may still be working: its outcome is unknown.
     if (lastTurn.eventType !== "turn.failed" || !isProvenTurnSettlement(lastTurn)) return null;
-    failure = providerFailureOf(lastTurn.payload);
+    const event = boundNativeUsageLimitEvent(run, lastTurn);
+    if (!event) return null;
+    failure = readProviderFailure(asRecord(event.payload.error).providerFailure);
+    if (failure?.phase !== "turn") return null;
     observedAt = lastTurn.createdAt;
   } else {
     // No turn started, so no provider work began; only the session start's own refusal counts.

@@ -70,6 +70,24 @@ const TURN_LIFECYCLE_EVENT_TYPES = [
   "turn.submitted", "turn.started", "turn.accepted", "turn.completed", "turn.failed", "turn.interrupted", "turn.cancelled",
 ] as const;
 
+type NativeUsageLimitBinding = Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId"> &
+  Partial<Pick<typeof heartbeatRuns.$inferSelect, "runtimeMode" | "nativeSessionId" | "runnerInstanceId">>;
+type NativeUsageLimitReceipt = Pick<typeof heartbeatRunEvents.$inferSelect,
+  "companyId" | "runId" | "eventType" | "payload" | "sourceInstanceId" | "sourceEventId" | "sourceSeq" | "sourcePayloadSha256">;
+
+/** Both immediate classification and delayed recovery use this same canonical receipt proof. */
+export function boundNativeUsageLimitEvent(run: NativeUsageLimitBinding, row: NativeUsageLimitReceipt) {
+  if (run.runtimeMode !== "native" || !run.nativeSessionId || !run.runnerInstanceId ||
+      row.companyId !== run.companyId || row.runId !== run.id ||
+      row.eventType !== "turn.failed" || row.sourceInstanceId !== run.runnerInstanceId) return null;
+  const parsed = validatePrpEvent(record(row.payload).prpEvent);
+  if (!parsed.ok || parsed.event.runId !== run.id || parsed.event.normalizedSessionId !== run.nativeSessionId ||
+      parsed.event.sourceKind !== "runner" || parsed.event.sourceInstanceId !== run.runnerInstanceId ||
+      parsed.event.sourceEventId !== row.sourceEventId || parsed.event.sourceSeq !== row.sourceSeq ||
+      parsed.event.eventType !== row.eventType || row.sourcePayloadSha256 !== nativeSha256(parsed.event)) return null;
+  return nativeProviderUsageLimitFromEvent(parsed.event) ? parsed.event : null;
+}
+
 /**
  * True only when the run's last committed runner turn terminal is an exhausted
  * provider allowance. A restart can end such a run before its executor saves
@@ -87,13 +105,7 @@ export async function readPersistedNativeTerminalUsageLimit(
     inArray(heartbeatRunEvents.eventType, [...TURN_LIFECYCLE_EVENT_TYPES]),
   )).orderBy(desc(heartbeatRunEvents.seq)).limit(1);
   // A later turn, or one from another runner, means this failure did not end the run.
-  if (!row || row.eventType !== "turn.failed" || row.sourceInstanceId !== run.runnerInstanceId) return false;
-  const parsed = validatePrpEvent(record(row.payload).prpEvent);
-  if (!parsed.ok || parsed.event.runId !== run.id || parsed.event.normalizedSessionId !== run.nativeSessionId ||
-      parsed.event.sourceKind !== "runner" || parsed.event.sourceInstanceId !== run.runnerInstanceId ||
-      parsed.event.sourceEventId !== row.sourceEventId || parsed.event.sourceSeq !== row.sourceSeq ||
-      parsed.event.eventType !== row.eventType || row.sourcePayloadSha256 !== nativeSha256(parsed.event)) return false;
-  return nativeProviderUsageLimitFromEvent(parsed.event);
+  return row ? boundNativeUsageLimitEvent(run, row) !== null : false;
 }
 
 export async function readPersistedNativeModelRejection(
