@@ -4,7 +4,8 @@ import { notifyExternalConversationSettlement } from "./external-conversation-se
 import { writeExecutionControl } from "./execution-control-notifications.js";
 import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { z } from "zod";
-import { userStopBoundaryAt } from "./run-cancellation.js";
+import { recordedUserStop, userStopBoundaryAt } from "./run-cancellation.js";
+import { hasRecordedUserStopRequest } from "./acknowledged-native-stop.js";
 import { readWorkspaceRecovery } from "./workspace-recovery-receipt.js";
 import { randomUUID } from "node:crypto";
 import { taskRetryRunAncestry } from "./recovery-run-ancestry.js";
@@ -319,6 +320,19 @@ function admitTaskRetry(input: TaskRetryRequest) {
     if (["done", "cancelled"].includes(issue.status) || !issue.assigneeAgentId || !latest ||
         latest.agentId !== issue.assigneeAgentId || input.observedRunId !== latest.id) {
       return { requestId: null, accepted: false, stale: true, observedRunId: latest?.id ?? null, chatActionId: undefined };
+    }
+    // Automatic recovery is not a new user instruction. Re-read the source
+    // under the run lock (after the issue lock) before creating a Retry receipt.
+    // A provider failure can settle as failed after an operator requested Stop.
+    if (input.initiatedBy) {
+      const [source] = await tx.select({ status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson })
+        .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, issue.companyId),
+          eq(heartbeatRuns.id, latest.id))).for("update");
+      if (!source || source.status !== latest.status)
+        throw conflict("The source run changed before automatic Retry.", { code: "automatic_retry_source_changed" });
+      if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
+        throw conflict("Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue.",
+          { code: "automatic_retry_user_stop" });
     }
     if (input.retryAction === "move_forward" && !["queued", "running"].includes(latest.status) &&
         !(await undeliveredContinuation(tx, { companyId: issue.companyId, issueId: issue.id })))

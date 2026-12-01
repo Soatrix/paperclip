@@ -66,6 +66,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Closed the startup-versus-turn provenance gap in native failure classification: typed startup failures embedded in failed-turn receipts cannot authorize usage-limit recovery, model rejection or Antigravity capacity retry, nor shadow a later valid turn receipt. Native Codex-specific terminal classification and actual startup admission remain unchanged. Four focused unit cases and the existing five canonical receipt integration cases cover immediate and delayed classification. Exact-SHA CI pending; no schema changes.
 
+- Closed a shared automatic Retry admission gap: restart and provider-limit hooks now re-read the source run under the issue-first/run lock order and reject recorded operator Stop even when provider failure settles the run as failed. Explicit Retry and existing idempotent receipts are unchanged; this does not prove physical shutdown or change dispatch authorization. Eight database-backed cases cover requested, acknowledged, startup and settled operator Stop for both automatic origins; a dedicated CI gate requires them. Exact-SHA qualification pending, no schema changes.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

@@ -49,6 +49,30 @@ describe("durable task Retry admission", () => {
       contextSnapshot: { issueId }, finishedAt: new Date() });
     return { db, companyId, issueId, actorId: "board", observedRunId: runId, idempotencyKey: randomUUID() };
   }
+  it.each((["restart_recovery", "provider_limit_reset"] as const).flatMap(initiatedBy =>
+    (["requested", "acknowledged", "startup", "settled"] as const).map(stop => ({ initiatedBy, stop }))))(
+    "refuses automatic Retry after operator Stop: $initiatedBy $stop", async ({ initiatedBy, stop }) => {
+      const input = await seed();
+      const recordedAt = new Date().toISOString();
+      const resultJson = stop === "settled"
+        ? { cancellation: { source: "operator", expected: true, initiator: { type: "user", id: input.actorId },
+            reason: "Operator Stop", recordedAt } }
+        : { cancelledByActorType: "user", cancelledByUserId: input.actorId,
+            ...(stop === "startup" ? { startupCancellation: { recordedAt } }
+              : { executionCancellation: { state: stop, recordedAt } }) };
+      await db.update(heartbeatRuns).set({ runtimeMode: "native", resultJson })
+        .where(eq(heartbeatRuns.id, input.observedRunId));
+      await expect(requestTaskRetry({ ...input, initiatedBy })).rejects.toMatchObject({
+        status: 409, details: { code: "automatic_retry_user_stop" },
+      });
+      expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, input.companyId))).toHaveLength(0);
+      expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, input.issueId))).toHaveLength(0);
+      // Explicit Retry remains available; the admission does not clear Stop or prove physical shutdown.
+      const manual = await requestTaskRetry(input);
+      expect(manual).toMatchObject({ accepted: true, observedRunId: input.observedRunId });
+      const [source] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, input.observedRunId));
+      expect(source.resultJson).toEqual(resultJson);
+    });
   it.each(["valid", "wrong_run", "wrong_actor", "wrong_source", "wrong_generation", "unadmitted", "missing_authorization"])(
     "dispatches a preparation Retry with no recovery-action row only from its exact admitted receipt: %s", async state => {
       const input = await seed();
