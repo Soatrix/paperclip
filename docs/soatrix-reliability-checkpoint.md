@@ -46,6 +46,9 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - Reconciled `fix/soatrix-refresh-scope-order`: retained the OAuth same-consented-scope-set refresh correction and regression (including malformed scope separators), plus the isolated EasyPanel/Swarm restore and rollback runbook. Kept the newer paired-image workflow intact: Docker-context identity, exact successful job/step checks, unique tags and registry digest receipt. Keep `soatrix/image-qualification` as the explicit publication trigger until replaced by an equally strict validated path. Exact integration SHA regression and live ChatGPT renewal remain pending.
 
+
+- Hardened qualification evidence: the primary server suite gate previously accepted any returned suite list, including omitted files; cancellation and reconciliation relied on aggregate exit status. Require every named suite exactly once, all unfiltered assertions passed, and at least the 13 previously verified Stop cases matched and passed with only explicit filter exclusions. Added standalone report-validator tests. This is a release-evidence fix, not a runtime behavior change; full exact-SHA CI remains pending.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

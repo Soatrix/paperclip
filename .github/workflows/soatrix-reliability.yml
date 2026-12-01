@@ -45,40 +45,42 @@ jobs:
         uses: ./.github/actions/setup-ci-dependencies
         with:
           save-cache: 'false'
+      - name: Verify qualification report gate
+        run: node --test .github/scripts/soatrix-vitest-qualification.test.mjs
       - name: Server regression tests (disposable PostgreSQL 18)
         working-directory: server
+        shell: bash
         run: |
-          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/server-results.json" \
-            src/__tests__/heartbeat-issue-liveness-escalation.test.ts \
-            src/__tests__/disposition-repair-admission.test.ts \
-            src/__tests__/legacy-continuation-authority.test.ts \
-            src/__tests__/heartbeat-retry-scheduling.test.ts \
-            src/__tests__/issue-agent-mutation-ownership-routes.test.ts \
-            src/services/chat-channels/run-origin-cross-task.test.ts \
-            src/services/public-mcp/discovery.test.ts \
-            src/services/run-accounting-contention.test.ts \
-            src/services/saved-work-retry-eligibility.test.ts \
-            src/services/native-runtime/native-restart-recovery-isolation.test.ts \
-            src/services/native-runtime/status-arbiter.test.ts \
-            src/services/native-runtime/native-provider-failure.test.ts \
-            src/services/native-runtime/paperclip-runner-tool-authority.test.ts \
-            src/__tests__/public-mcp.test.ts \
-            src/services/native-runtime/native-replacement-evidence.test.ts \
-            src/services/native-runtime/stopped-codex-turn.test.ts \
+          set -euo pipefail
+          suites=(
+            src/__tests__/heartbeat-issue-liveness-escalation.test.ts
+            src/__tests__/disposition-repair-admission.test.ts
+            src/__tests__/legacy-continuation-authority.test.ts
+            src/__tests__/heartbeat-retry-scheduling.test.ts
+            src/__tests__/issue-agent-mutation-ownership-routes.test.ts
+            src/services/chat-channels/run-origin-cross-task.test.ts
+            src/services/public-mcp/discovery.test.ts
+            src/services/run-accounting-contention.test.ts
+            src/services/saved-work-retry-eligibility.test.ts
+            src/services/native-runtime/native-restart-recovery-isolation.test.ts
+            src/services/native-runtime/status-arbiter.test.ts
+            src/services/native-runtime/native-provider-failure.test.ts
+            src/services/native-runtime/paperclip-runner-tool-authority.test.ts
+            src/__tests__/public-mcp.test.ts
+            src/services/native-runtime/native-replacement-evidence.test.ts
+            src/services/native-runtime/stopped-codex-turn.test.ts
             src/services/native-runtime/native-safe-replacement.test.ts
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs';
-          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/server-results.json', 'utf8'));
-          for (const suite of testResults) {
-            const tests = suite.assertionResults;
-            if (!tests.length || tests.some(test => test.status !== 'passed')) {
-              throw new Error('Incomplete regression coverage in ' + suite.name);
-            }
-          }
-          JS
+          )
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/server-results.json" "${suites[@]}"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/server-results.json" - 1 "${suites[@]}"
       - name: Native executor cancellation regression
         working-directory: server
-        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/services/native-runtime/native-session-executor.test.ts -t 'acknowledged.*Stop|in-flight reassignment Stop'
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter='acknowledged.*Stop|in-flight reassignment Stop'
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/native-stop-results.json" src/services/native-runtime/native-session-executor.test.ts -t "$filter"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/native-stop-results.json" "$filter" 13 src/services/native-runtime/native-session-executor.test.ts
       - name: Compile real Runner and synthetic provider binaries
         working-directory: packages/paperclip-runner
         run: pnpm run build:rust
@@ -148,7 +150,12 @@ jobs:
           JS
       - name: Native runtime reconciliation regression
         working-directory: packages/paperclip-runner
-        run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts)
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/reconciliation-results.json" "${suites[@]}"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/reconciliation-results.json" - 1 "${suites[@]}"
       - name: ACPX watchdog regression
         working-directory: packages/paperclip-runner
         run: |
