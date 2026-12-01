@@ -51,12 +51,18 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Install dependencies and prepare shared packages
+        id: qualification_setup
         uses: ./.github/actions/setup-ci-dependencies
         with:
           save-cache: 'false'
       - name: Verify qualification report gate
+        id: qualification_gate
         run: node --test .github/scripts/soatrix-vitest-qualification.test.mjs
+      # The independent release-critical checks use the same prepared checkout.
+      # A failed test must fail the job, but must not hide other failures.
+      # Only failed setup/report-gate prerequisites or cancellation stop them.
       - name: Server regression tests (disposable PostgreSQL 18)
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
         working-directory: server
         shell: bash
         run: |
@@ -84,6 +90,7 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/server-results.json" "${suites[@]}"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/server-results.json" - 1 "${suites[@]}"
       - name: Native executor cancellation regression
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
         working-directory: server
         shell: bash
         run: |
@@ -92,6 +99,7 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/native-stop-results.json" src/services/native-runtime/native-session-executor.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/native-stop-results.json" "$filter" 13 src/services/native-runtime/native-session-executor.test.ts
       - name: Automatic Retry operator Stop and unknown-outcome admission
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
         working-directory: server
         shell: bash
         run: |
@@ -100,6 +108,7 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-stop.json" src/services/task-retry.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-stop.json" "$filter" 22 src/services/task-retry.test.ts
       - name: Connected automatic Retry admission
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
         working-directory: server
         shell: bash
         run: |
@@ -108,6 +117,7 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/connected-automatic-retry.json" src/__tests__/chat-channels/github-retry-and-recovery.integration.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/connected-automatic-retry.json" "$filter" 10 src/__tests__/chat-channels/github-retry-and-recovery.integration.test.ts
       - name: Automatic Retry final provider handoff
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
         working-directory: server
         shell: bash
         run: |
@@ -116,14 +126,17 @@ jobs:
           pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-handoff.json" src/modules/run-dispatch/adapters/postgres.test.ts -t "$filter"
           node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-handoff.json" "$filter" 6 src/modules/run-dispatch/adapters/postgres.test.ts
       - name: Compile real Runner and synthetic provider binaries
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
         id: runner_build
         working-directory: packages/paperclip-runner
         run: pnpm run build:rust
       - name: Typecheck Runner
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' }}
         id: runner_typecheck
         working-directory: packages/paperclip-runner
         run: pnpm run typecheck:typescript
       - name: Database-backed ownership, document and deliverable qualification
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
         working-directory: server
         shell: bash
         run: |
