@@ -422,7 +422,7 @@ test("PR credential guard permits filenames but rejects secret expressions", () 
 });
 
 test("workflow exporter runs trusted code and keeps keys out of the PR jobs", () => {
-  const workflow = readFileSync(new URL("../../workflows/ci-profile.yml", import.meta.url), "utf8");
+  const workflow = readFileSync(new URL("../../retired-workflows/ci-profile.yml", import.meta.url), "utf8");
   assert.match(workflow, /ref: \$\{\{ github.sha \}\}/);
   assert.match(workflow, /startsWith\(github.event.workflow_run.display_title/);
   // The job condition keeps outside contributors' runs from starting a runner

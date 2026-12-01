@@ -18,7 +18,7 @@ const expectedJobs = {
   "release.yml": ["plan_preview", "package_preview"],
 };
 for (const [file, expectedNames] of Object.entries(expectedJobs)) {
-  const workflow = readFileSync(new URL(`../../workflows/${file}`, import.meta.url), "utf8");
+  const workflow = readFileSync(new URL(`../../${["canary-finalize.yml","ci-profile.yml","ci-runner-loss-rerun.yml","ci-test-durations.yml","cloud-migrator-artifacts.yml","cloud-readiness.yml","commitperclip-review.yml","docker-merge-group.yml","docker.yml","merge-queue-checks.yml","pr-merge-review.yml","pr-review-api-access.yml","release.yml"].includes(file) ? "retired-workflows" : "workflows"}/${file}`, import.meta.url), "utf8");
   const jobs = [...workflow.matchAll(/^  ([a-z_]+):\n([\s\S]*?)(?=^  [a-z_]+:\n|(?![\s\S]))/gm)];
   const routed = jobs.filter(([, , body]) => body.includes(fleet));
   test(`${file}: all intended jobs carry the post-merge guard`, () => {
@@ -90,7 +90,7 @@ for (const [file, expectedNames] of Object.entries(expectedJobs)) {
 
 
 test("Cloud source proof keeps source-only gating on protected verification capacity", () => {
-  const workflow = readFileSync(new URL("../../workflows/cloud-readiness.yml", import.meta.url), "utf8");
+  const workflow = readFileSync(new URL("../../retired-workflows/cloud-readiness.yml", import.meta.url), "utf8");
   const bodies = new Map();
   for (const [name, needs] of [
     ["source_verified", "[verify]"],

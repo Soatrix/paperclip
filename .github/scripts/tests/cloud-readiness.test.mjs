@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { imageMetadata } from "../../../scripts/docker-image-metadata.mjs";
 
-const workflow = readFileSync(new URL("../../workflows/cloud-readiness.yml", import.meta.url), "utf8");
+const workflow = readFileSync(new URL("../../retired-workflows/cloud-readiness.yml", import.meta.url), "utf8");
 
 test("retirement preserves exact-source verification without issuing legacy deployment readiness", () => {
   assert.match(workflow, /push:\s*\n\s*branches: \[master\]/);
@@ -44,13 +44,13 @@ test("Runner chaos evals still run but stay out of the publication gate", async 
   assert.match(releaseVerify, /runner_chaos_evals:\n\s+description: [^\n]+\n\s+required: false\n\s+default: true\n\s+type: boolean/);
   assert.match(releaseVerify, /^  runner_chaos_evals:\n(?:    #[^\n]*\n)*    if: \$\{\{ !inputs.runner_binaries_only && inputs.runner_chaos_evals \}\}$/m);
   for (const file of ["release.yml", "release-smoke.yml"]) {
-    const caller = readFileSync(new URL(`../../workflows/${file}`, import.meta.url), "utf8");
+    const caller = readFileSync(new URL(`../../${file === "release.yml" ? "retired-workflows" : "workflows"}/${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(caller, /runner_chaos_evals:\s*false/, file);
   }
 });
 
 test("standard image provenance and independent exact-source migrators remain available", () => {
-  const docker = readFileSync(new URL("../../workflows/docker.yml", import.meta.url), "utf8");
+  const docker = readFileSync(new URL("../../retired-workflows/docker.yml", import.meta.url), "utf8");
   assert.match(docker, /target: production/);
   assert.equal(docker.match(/run: node scripts\/docker-image-metadata.mjs/g)?.length, 2);
   const sha = "a".repeat(40);
@@ -59,7 +59,7 @@ test("standard image provenance and independent exact-source migrators remain av
   assert.ok(metadata.tags.includes(`ghcr.io/paperclipai/paperclip:sha-${sha}`));
   assert.match(docker, /run: node scripts\/standard-image-contract.mjs --resolve "\$GITHUB_SHA"/);
   assert.match(docker, /subject-digest: \$\{\{ steps.standard.outputs.digest \}\}/);
-  const migrator = readFileSync(new URL("../../workflows/cloud-migrator-artifacts.yml", import.meta.url), "utf8");
+  const migrator = readFileSync(new URL("../../retired-workflows/cloud-migrator-artifacts.yml", import.meta.url), "utf8");
   assert.match(migrator, /push:\s*\n\s*branches: \[master\]/);
   assert.match(migrator, /uses: actions\/attest@/);
   assert.doesNotMatch(docker, /build-and-push-cloud|docker-cloud.yml|canary-cloud/);

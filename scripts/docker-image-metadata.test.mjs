@@ -57,7 +57,7 @@ test("the CLI writes usable outputs without any GitHub credential", () => {
 });
 
 test("both workflow metadata steps use local inputs and the manifest consumes their explicit JSON output", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/docker.yml", import.meta.url), "utf8");
+  const workflow = readFileSync(new URL("../.github/retired-workflows/docker.yml", import.meta.url), "utf8");
   assert.doesNotMatch(workflow, /docker\/metadata-action/);
   assert.equal(workflow.match(/run: node scripts\/docker-image-metadata.mjs/g)?.length, 2);
   assert.equal(workflow.match(/LAST_MIGRATION: \$\{\{ steps.schema.outputs.last \}\}/g)?.length, 2);

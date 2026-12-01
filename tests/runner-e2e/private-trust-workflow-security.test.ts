@@ -6,11 +6,12 @@ import { describe, expect, it } from "vitest";
 // Split from workflow-security.test.ts, which owns the rest of the policy.
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const workflows = path.join(repositoryRoot, ".github/workflows");
+const archivedWorkflows = path.join(repositoryRoot, ".github/retired-workflows");
 const environments = ["runner-e2e-private-paid", "runner-e2e-private-history"];
 
 describe("private archive and TestOps workflow trust", () => {
   it("isolates private archive trust from workflows that execute target-branch code", async () => {
-    const source = await readFile(path.join(workflows, "runner-full-stack-e2e.yml"), "utf8");
+    const source = await readFile(path.join(archivedWorkflows, "runner-full-stack-e2e.yml"), "utf8");
     const trust = await readFile(path.join(repositoryRoot, ".github/infra/runner-e2e-private-history.yml"), "utf8");
     const subjects = [...trust.matchAll(/!Sub 'repo:\$\{GitHubRepository\}:environment:([^']+)'/gu)].map(match => match[1]);
     expect(subjects).toEqual(environments);
@@ -29,7 +30,7 @@ describe("private archive and TestOps workflow trust", () => {
 
       for (const environment of environments) expect(other, filename).not.toContain(environment);
     }
-    const protocol = await readFile(path.join(workflows, "runner-protocol-live-evals.yml"), "utf8");
+    const protocol = await readFile(path.join(archivedWorkflows, "runner-protocol-live-evals.yml"), "utf8");
     expect(protocol).toContain("'runner-e2e-private-paid' || 'runner-e2e-paid'");
     const admission = protocol.split("      - name: Validate accounting mode and retry envelope")[1]!.split("      - name:")[0]!;
     expect(admission).toContain('test "$TARGET_SHA" = "$GITHUB_SHA"');
@@ -39,7 +40,7 @@ describe("private archive and TestOps workflow trust", () => {
   });
 
   it("admits the chat catalog cell to private trust and provider keys only through the guarded dispatcher", async () => {
-    const other = await readFile(path.join(workflows, "chat-catalog-testops-case.yml"), "utf8");
+    const other = await readFile(path.join(archivedWorkflows, "chat-catalog-testops-case.yml"), "utf8");
     // The reviewed #18516 pilot rules, carried to the full catalog's
     // reusable cell. Trusted master code admits the dispatch and selection
     // before any key; the pinned candidate never sees the TestOps token.
@@ -66,8 +67,8 @@ describe("private archive and TestOps workflow trust", () => {
     expect(upload).not.toMatch(/secrets\.(?!ALLURE_TOKEN\b)/u);
     // Only the master-only catalog dispatcher calls this cell, with its own
     // guard's pinned source and admitted jobs.
-    const callers = (await Promise.all((await readdir(workflows)).filter(name => /\.ya?ml$/u.test(name))
-      .map(async name => [name, await readFile(path.join(workflows, name), "utf8")] as const)))
+    const callers = (await Promise.all((await readdir(archivedWorkflows)).filter(name => /\.ya?ml$/u.test(name))
+      .map(async name => [name, await readFile(path.join(archivedWorkflows, name), "utf8")] as const)))
       .filter(([, contents]) => contents.includes("uses: ./.github/workflows/chat-catalog-testops-case.yml"));
     expect(callers.map(([name]) => name)).toEqual(["chat-catalog-testops.yml"]);
     const dispatcher = callers[0]![1];
@@ -85,7 +86,7 @@ describe("private archive and TestOps workflow trust", () => {
   });
 
   it("keeps the full-stack TestOps selection and publication jobs on reviewed code", async () => {
-    const fullStack = await readFile(path.join(workflows, "runner-full-stack-e2e.yml"), "utf8");
+    const fullStack = await readFile(path.join(archivedWorkflows, "runner-full-stack-e2e.yml"), "utf8");
     for (const [job, next] of [["testops_selection", "catalog"], ["publish_testops", "publish_history"]]) {
       const trusted = fullStack.split(`\n  ${job}:\n`)[1]!.split(`\n  ${next}:\n`)[0]!;
       expect(trusted, job).toContain("ref: ${{ github.sha }}");

@@ -8,7 +8,7 @@ const queuedSha = "a".repeat(40);
 const advancedSha = "b".repeat(40);
 
 async function resolveTarget(event: string, cadence: string, branch = "master") {
-  const workflow = await readFile(new URL("../../.github/workflows/runner-full-stack-e2e.yml", import.meta.url), "utf8");
+  const workflow = await readFile(new URL("../../.github/retired-workflows/runner-full-stack-e2e.yml", import.meta.url), "utf8");
   const step = workflow.split("      - name: Resolve requested repository branch to an immutable commit\n")[1]!.split("\n      - name:")[0]!;
   const script = step.split("        run: |\n")[1]!.replace(/^ {10}/gm, "");
   const directory = await mkdtemp(path.join(os.tmpdir(), "eval-workflow-target-"));

@@ -229,7 +229,7 @@ test("every pre-app context COPY in Dockerfile is covered by isCacheableInputPat
 });
 
 test("docker.yml wires cache export policy and cache key label into Build and push by digest", () => {
-  const workflow = readFileSync(path.join(repoRoot, ".github/workflows/docker.yml"), "utf8");
+  const workflow = readFileSync(path.join(repoRoot, ".github/retired-workflows/docker.yml"), "utf8");
   const buildJob = workflow.split("  build-and-push:\n")[1].split("\n  merge-and-push:")[0];
   const steps = buildJob.split(/\n(?=      - )/);
 

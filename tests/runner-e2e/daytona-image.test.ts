@@ -166,7 +166,7 @@ describe("runner E2E Daytona image contract", () => {
       readFile(
         path.join(
           repositoryRoot,
-          ".github/workflows/runner-full-stack-e2e.yml",
+          ".github/retired-workflows/runner-full-stack-e2e.yml",
         ),
         "utf8",
       ),

@@ -23,9 +23,9 @@ import { runnerImageExpectationProblem } from "../../../scripts/check-runner-ima
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const dockerfile = readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
-const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "docker.yml"), "utf8");
-const previewWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
-const mergeGroupWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "docker-merge-group.yml"), "utf8");
+const workflow = readFileSync(path.join(repoRoot, ".github", "retired-workflows", "docker.yml"), "utf8");
+const previewWorkflow = readFileSync(path.join(repoRoot, ".github", "retired-workflows", "release.yml"), "utf8");
+const mergeGroupWorkflow = readFileSync(path.join(repoRoot, ".github", "retired-workflows", "docker-merge-group.yml"), "utf8");
 const appCheckWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "docker-app-check.yml"), "utf8");
 
 /**

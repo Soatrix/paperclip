@@ -20,7 +20,7 @@ describe("public repository paid workflow security", () => {
       ["runner-full-stack-e2e.yml", "test", "report", "Run paid cell"],
       ["runner-protocol-live-evals.yml", "eval_shard_0", "eval_shard_1", "Run one immutable direct protocol cell"],
     ] as const) {
-      const workflow = await readFile(path.join(repositoryRoot, ".github/workflows", filename), "utf8");
+      const workflow = await readFile(path.join(repositoryRoot, ["chat-catalog-testops.yml","chat-catalog-testops-case.yml","chat-feature-testops-retained-verification.yml","runner-full-stack-e2e.yml","runner-protocol-live-evals.yml","runner-live-evals.yml","runner-e2e-testops-registration.yml"].includes(filename) ? ".github/retired-workflows" : ".github/workflows", filename), "utf8");
       const credentialSteps = workflow.split(/\n(?= {6}- )/u).filter(step => step.includes("secrets.COPILOT_GITHUB_TOKEN"));
       expect(credentialSteps, filename).toHaveLength(1);
       const credentialStep = credentialSteps[0]!;
@@ -92,7 +92,7 @@ describe("public repository paid workflow security", () => {
   it("keeps pnpm bootstrap registry telemetry out of trusted workflow setup", async () => {
     for (const workflowName of Object.keys(trustedPnpmBootstraps) as Array<keyof typeof trustedPnpmBootstraps>) {
       const workflow = await readFile(
-        path.join(repositoryRoot, ".github/workflows", workflowName),
+        path.join(repositoryRoot, ["chat-catalog-testops.yml","chat-catalog-testops-case.yml","chat-feature-testops-retained-verification.yml","runner-full-stack-e2e.yml","runner-protocol-live-evals.yml","runner-live-evals.yml","runner-e2e-testops-registration.yml"].includes(workflowName) ? ".github/retired-workflows" : ".github/workflows", workflowName),
         "utf8",
       );
       const pnpmSetupSteps = workflow
@@ -135,7 +135,7 @@ describe("public repository paid workflow security", () => {
 
     for (const { name, expectedCachedSetupNodeSteps } of workflows) {
       const workflow = await readFile(
-        path.join(repositoryRoot, ".github/workflows", name),
+        path.join(repositoryRoot, ["chat-catalog-testops.yml","chat-catalog-testops-case.yml","chat-feature-testops-retained-verification.yml","runner-full-stack-e2e.yml","runner-protocol-live-evals.yml","runner-live-evals.yml","runner-e2e-testops-registration.yml"].includes(name) ? ".github/retired-workflows" : ".github/workflows", name),
         "utf8",
       );
       const steps = workflow.split(/\n(?= {6}- )/u);
@@ -183,7 +183,7 @@ describe("public repository paid workflow security", () => {
       ].map(async (name) => ({
         name,
         contents: await readFile(
-          path.join(repositoryRoot, ".github/workflows", name),
+          path.join(repositoryRoot, ["chat-catalog-testops.yml","chat-catalog-testops-case.yml","chat-feature-testops-retained-verification.yml","runner-full-stack-e2e.yml","runner-protocol-live-evals.yml","runner-live-evals.yml","runner-e2e-testops-registration.yml"].includes(name) ? ".github/retired-workflows" : ".github/workflows", name),
           "utf8",
         ),
       })),
@@ -651,7 +651,7 @@ describe("public repository paid workflow security", () => {
         "runner-live-evals.yml",
         "runner-protocol-live-evals.yml",
       ].map((name) =>
-        readFile(path.join(repositoryRoot, ".github/workflows", name), "utf8"),
+        readFile(path.join(repositoryRoot, ["chat-catalog-testops.yml","chat-catalog-testops-case.yml","chat-feature-testops-retained-verification.yml","runner-full-stack-e2e.yml","runner-protocol-live-evals.yml","runner-live-evals.yml","runner-e2e-testops-registration.yml"].includes(name) ? ".github/retired-workflows" : ".github/workflows", name), "utf8"),
       ),
     );
     for (const [index, workflow] of workflows.entries()) {
@@ -674,7 +674,7 @@ describe("public repository paid workflow security", () => {
 
   it("builds runner outputs once without provider credentials and verifies them in every paid cell", async () => {
     const workflow = await readFile(
-      path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"),
+      path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"),
       "utf8",
     );
     const buildJobStart = workflow.indexOf("  build_runner_artifacts:");
@@ -791,7 +791,7 @@ describe("public repository paid workflow security", () => {
 
   it("keeps reporting jobs on the committed lockfile without registry re-resolution", async () => {
     const workflow = await readFile(
-      path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"), "utf8",
+      path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"), "utf8",
     );
     for (const jobName of ["report", "publish_history"]) {
       const job = workflow.split(`\n  ${jobName}:`)[1]!.split(/\n  [a-z_]+:/u)[0]!;
@@ -808,7 +808,7 @@ describe("public repository paid workflow security", () => {
 
   it("binds rerun evidence and Pages artifacts to the exact workflow attempt", async () => {
     const workflow = await readFile(
-      path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"),
+      path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"),
       "utf8",
     );
     const reportStart = workflow.indexOf("  report:");
@@ -860,7 +860,7 @@ describe("public repository paid workflow security", () => {
   });
 
   it("keeps recurring reports private while preserving a content-free liveness receipt", async () => {
-    const workflow = await readFile(path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"), "utf8");
+    const workflow = await readFile(path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"), "utf8");
     const paid = workflow.split("\n  test:")[1]!.split("\n  report:")[0]!;
     const manual = paid.split("\n  test_recurring:")[0]!;
     const recurring = paid.split("\n  test_recurring:")[1]!;
@@ -895,7 +895,7 @@ describe("public repository paid workflow security", () => {
 
   it("uses environment-scoped OIDC for a no-delete history publisher", async () => {
     const workflow = await readFile(
-      path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"),
+      path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"),
       "utf8",
     );
     const publisher = workflow.slice(workflow.indexOf("  publish_history:"));
@@ -933,7 +933,7 @@ describe("public repository paid workflow security", () => {
   });
 
   it("does not restore dependency caches or run install scripts in OIDC-authorized jobs", async () => {
-    const workflow = await readFile(path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"), "utf8");
+    const workflow = await readFile(path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"), "utf8");
     const jobs = workflow.split(/\n(?=  [a-z_]+:)/u);
     const paidSteps = workflow.split("steps: &paid_test_steps")[1]!.split("\n  test_recurring:")[0]!;
     const oidcJobs = jobs.filter(job => job.includes("id-token: write"));
@@ -956,7 +956,7 @@ describe("public repository paid workflow security", () => {
 });
 
 it("keeps dependency resolution and shared caches out of Runner protocol archive jobs", async () => {
-  const workflow = await readFile(path.join(repositoryRoot, ".github/workflows/runner-protocol-live-evals.yml"), "utf8");
+  const workflow = await readFile(path.join(repositoryRoot, ".github/retired-workflows/runner-protocol-live-evals.yml"), "utf8");
   const jobs = workflow.split(/\n(?=  [A-Za-z0-9_]+:)/u);
   const privileged = jobs.filter(job => job.includes("id-token: write"));
   expect(privileged.length).toBeGreaterThanOrEqual(4);

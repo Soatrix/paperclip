@@ -21,9 +21,8 @@ name: Runner image
 # image needs its own signer identity so its attestation cannot stand in for
 # the application image's.
 on:
-  push:
-    branches:
-      - master
+  # Soatrix master publishes the matched pair through soatrix-paired-images.
+  # Keep this upstream build as a read-only PR/manual multi-architecture check.
   pull_request:
     # Every input of scripts/runner-image-identity.mjs, .dockerignore (it
     # decides which of those files the build receives), and the pipeline's
@@ -51,8 +50,6 @@ on:
       - scripts/standard-image-contract.mjs
       - docker/runner-image/**
   workflow_dispatch:
-  schedule:
-    - cron: "23 6 * * 3"
 
 # Least privilege: nothing at the workflow level. Only the publish job, which
 # runs no build, can write images to the registry or sign.

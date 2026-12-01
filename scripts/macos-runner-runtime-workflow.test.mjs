@@ -26,7 +26,7 @@ test("downloaded runtime inputs keep the image checkout clean", () => {
   assert.deepEqual(ignored.trim().split("\n"), paths);
 });
 
-for (const [path, job] of [[".github/workflows/docker.yml", "build-and-push"], [".github/workflows/docker-merge-group.yml", "build"]]) {
+for (const [path, job] of [[".github/retired-workflows/docker.yml", "build-and-push"], [".github/retired-workflows/docker-merge-group.yml", "build"]]) {
   test(`${path} includes the native runtime in the source image and merge-queue image`, () => {
     const workflow = YAML.parse(read(path));
     assert.equal(workflow.jobs.macos_runner_runtime.uses, "./.github/workflows/macos-runner-runtime.yml");

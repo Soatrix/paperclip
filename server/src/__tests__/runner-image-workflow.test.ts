@@ -15,7 +15,7 @@ import { RUNNER_IMAGE_CONTEXT_INPUTS } from "../../../scripts/runner-image-ident
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "runner-image.yml"), "utf8");
-const mergeReview = readFileSync(path.join(repoRoot, ".github", "workflows", "pr-merge-review.yml"), "utf8");
+const mergeReview = readFileSync(path.join(repoRoot, ".github", "retired-workflows", "pr-merge-review.yml"), "utf8");
 const smoke = readFileSync(path.join(repoRoot, "docker", "runner-image", "Dockerfile.smoke"), "utf8");
 
 /** Each job's text, by name. */
@@ -66,8 +66,10 @@ describe("Runner image workflow", () => {
     expect(jobs.cache).not.toMatch(/pnpm|setup-node|node scripts/);
   });
 
-  it("neither publishes nor writes the cache from a scheduled run, and runs nothing on a fork's schedule", () => {
-    expect(workflow).toMatch(/^ {2}schedule:\n {4}- cron: /m);
+  it("does not schedule or automatically publish Runner images on Soatrix master", () => {
+    expect(workflow).not.toMatch(/^ {2}(?:schedule|push):/m);
+    expect(workflow).toMatch(/^ {2}pull_request:/m);
+    expect(workflow).toMatch(/^ {2}workflow_dispatch:/m);
     expect(canonical).toContain("github.event_name == 'push'");
     expect(jobs.build).toContain(`KEEP_IMAGE: \${{ ${canonical} }}`);
     expect(jobCondition(jobs.identity)).toBe(`(github.event_name != 'push' && github.event_name != 'schedule') || (${repository})`);

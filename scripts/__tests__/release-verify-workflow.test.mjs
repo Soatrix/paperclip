@@ -19,7 +19,8 @@ const repoRoot = path.resolve(
 );
 
 function readWorkflow(name) {
-  return readFileSync(path.join(repoRoot, ".github/workflows", name), "utf8");
+  const active = path.join(repoRoot, ".github/workflows", name);
+  return readFileSync(existsSync(active) ? active : path.join(repoRoot, ".github/retired-workflows", name), "utf8");
 }
 
 test("Docker Hub mirrors apply to both image builders without widening publication access", () => {
