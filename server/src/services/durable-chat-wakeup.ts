@@ -275,7 +275,7 @@ export async function recordDeferredChatWakeDecline(db: Db,
       .from(agentWakeupRequests).where(and(
       eq(agentWakeupRequests.companyId, scope.companyId), eq(agentWakeupRequests.id, scope.requestId),
       eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId))).for("update");
-    if (!receipt) return null;
+    if (!receipt || receipt.payload?.automaticRetryInputHold) return null;
     const previous = receipt.payload?.[DEFERRED_CHAT_WAKE_RETRY_KEY];
     const attempts = (previous && typeof previous === "object" && !Array.isArray(previous)
       ? Number((previous as Record<string, unknown>).attempts) || 0 : 0) + 1;

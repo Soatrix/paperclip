@@ -1291,6 +1291,10 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
         receipt,
       );
       if (pendingSources) {
+        // Held sources are still pending input (so generic Retry cannot
+        // bypass them), but no existing automatic or chat admission releases
+        // the hold. A separately authorized reconciliation must do that.
+        if (receipt.payload?.automaticRetryInputHold) throw failedChatRetryDenied();
         const direct = (receipt.status === "deferred_issue_execution" || skippedInput) && !receipt.runId
           && receipt.payload?.coalescedIntoWakeupRequestId === undefined;
         const owned = input.retryActionId && receipt.status === "coalesced"

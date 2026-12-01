@@ -1713,6 +1713,7 @@ export function createFreshIssueRunStore(
         eq(agentWakeupRequests.companyId, companyId),
         eq(agentWakeupRequests.agentId, input.agentId),
         eq(agentWakeupRequests.status, "deferred_issue_execution"),
+        sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
         isNull(agentWakeupRequests.runId),
       )).returning();
       return receipt;

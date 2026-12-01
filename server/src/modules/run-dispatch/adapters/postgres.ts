@@ -16,6 +16,7 @@ import { hasConversationContinuationPolicy } from "../../../services/conversatio
 import { recordedUserStop, userStopBoundaryAt } from "../../../services/run-cancellation.js";
 import { automaticTaskRetryRefusal, readTaskRetryIntent } from "../../../services/task-retry.js";
 import { deliveredQueuedCommentIds } from "../../../services/queued-comment-delivery.js";
+import { preserveRefusedRetryChatInput } from "../../../services/chat-channels/task-retry-input.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
 import { continueFreshInTransaction, recordFreshContinuationCheck } from "../../../services/fresh-continuation-fallback.js";
 import { validateReconstructedWorkspaceDispatch } from "../../../services/native-runtime/native-workspace-reconstruction.js";
@@ -1288,8 +1289,10 @@ export function createPostgresRunDispatchAdapter(
       // this write must not overwrite whatever status won it.
       if (!row) return { outcome: "lost_race" };
 
-      if (providerDispatchNotStarted && decision.errorCode === "automatic_retry_dispatch_refused")
+      if (providerDispatchNotStarted && decision.errorCode === "automatic_retry_dispatch_refused") {
         await preserveRefusedRetryBoardInput(tx, row, issueId, decision.details, now);
+        await preserveRefusedRetryChatInput(tx, row, issueId, decision.details, now);
+      }
       const deferredWakeRequestId = expectedStatus === "queued" && decision.errorCode === "execution_reconciliation_required"
         ? await deferUnstartedUserComment(tx, row, issueId, now) : null;
       // A retry's system receipt still settles when its user's message was
