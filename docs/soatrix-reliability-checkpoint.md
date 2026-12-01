@@ -31,6 +31,8 @@ Development integration is on `soatrix/develop`. Upstream base `bc98abda0c936a55
 
 - [Paired image run 46525889678](https://github.com/Soatrix/paperclip/actions/runs/46525889678) passed on 5865687b, including identity guard, matching provider pack, authenticated PostgreSQL 18 startup and graceful shutdown. The qualification workflow now gates on successful exact-SHA integration and backup push runs and publishes only the smoke-tested local pair under unique commit-specific RC tags with a registry-verified digest receipt. It is restricted to the explicit image-qualification branch; no stable promotion. Publication itself remains unverified.
 
+- Extended the mandatory release regression with managed warm checkpoint ownership (including coordinator detachment and renewal loss), real database document revision and cross-company authorization, deliverable integrity, provider retry metadata, local mocked Claude background turns, durable dispatch journaling and real runnerd restart while waiting. Every newly required file must execute with zero skipped tests on Linux. This is added qualification coverage, not a new runtime fix; results pending.
+
 ### Next execution
 
 1. Read the latest branch HEAD, new commits and completed job logs. Check the new provider-started Claude tests cover delayed close, silence, retained ownership and terminal ordering. Verify all three Rust suites and actual executed counts.

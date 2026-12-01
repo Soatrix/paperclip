@@ -83,6 +83,64 @@ jobs:
       - name: Typecheck Runner
         working-directory: packages/paperclip-runner
         run: pnpm run typecheck:typescript
+      - name: Database-backed ownership, document and deliverable qualification
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(
+            src/services/native-runtime/native-runner-ownership.test.ts
+            src/services/native-runtime/native-warm-checkpoint-ownership.integration.test.ts
+            src/__tests__/documents.test.ts
+            src/__tests__/documents-service.test.ts
+            src/services/native-runtime/task-document-key-contract.test.ts
+            src/services/native-runtime/task-document-scope.integration.test.ts
+            src/services/native-runtime/issue-document-batch.integration.test.ts
+            src/services/native-runtime/native-deliverable-feedback.test.ts
+            src/services/native-runtime/native-deliverable-text.test.ts
+            src/services/native-runtime/remote-deliverable-file.test.ts
+            src/services/provider-retry-after.test.ts
+          )
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/ownership-documents.json" "${suites[@]}"
+          node --input-type=module - "${suites[@]}" <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/ownership-documents.json', 'utf8'));
+          for (const file of process.argv.slice(2)) {
+            const suites = testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/' + file));
+            const tests = suites.flatMap(suite => suite.assertionResults);
+            const passed = tests.filter(test => test.status === 'passed').length;
+            if (suites.length !== 1 || tests.length === 0 || passed !== tests.length) {
+              throw new Error('Missing or incomplete qualification suite: ' + file);
+            }
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, file + ': ' + passed + ' passed; 0 incomplete\n');
+          }
+          JS
+      - name: Provider rate-limit and durable ACPX dispatch qualification
+        working-directory: packages/paperclip-runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(
+            src/drivers/provider-rate-limits.test.ts
+            src/drivers/acpx/claude-provider-turns.test.ts
+            src/drivers/acpx/acpx-runtime-adapter.claude-provider-turn.test.ts
+            src/drivers/acpx/turn-dispatch-journal.test.ts
+            src/live/runnerd-acpx-provider-turn-wait.test.ts
+          )
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-dispatch.json" "${suites[@]}"
+          node --input-type=module - "${suites[@]}" <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/acpx-dispatch.json', 'utf8'));
+          for (const file of process.argv.slice(2)) {
+            const suites = testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/' + file));
+            const tests = suites.flatMap(suite => suite.assertionResults);
+            const passed = tests.filter(test => test.status === 'passed').length;
+            if (suites.length !== 1 || tests.length === 0 || passed !== tests.length) {
+              throw new Error('Missing or incomplete qualification suite: ' + file);
+            }
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, file + ': ' + passed + ' passed; 0 incomplete\n');
+          }
+          JS
       - name: Native runtime reconciliation regression
         working-directory: packages/paperclip-runner
         run: pnpm exec vitest run --maxWorkers=1 --retry=0 src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts
