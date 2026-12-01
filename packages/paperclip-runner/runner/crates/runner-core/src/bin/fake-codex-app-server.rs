@@ -2543,6 +2543,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         } else {
                             finish_turn(&state_path, &mut state, "interrupted")?;
+                            log_call(call_log.as_deref(), "interrupt-receipts-written")?;
                         }
                     }
                 }

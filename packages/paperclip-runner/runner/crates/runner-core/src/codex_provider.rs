@@ -3852,6 +3852,74 @@ impl CodexProvider {
         self.provider_termination_receipt.as_ref()
     }
 
+    /// Retain only validated accounting and terminal notifications after the
+    /// owned local process has stopped. Never dispatch a trailing tool request.
+    pub(crate) fn drain_shutdown_receipts(
+        &mut self,
+        stopped_turn_id: &str,
+    ) -> Result<Vec<(String, Value)>, LocalRunnerError> {
+        if !self.expected_shutdown
+            || self.process.try_wait()?.is_none()
+            || self.quarantined
+            || self.ambiguous_turn_start_pending
+        {
+            return Err(LocalRunnerError::invalid(
+                "Codex shutdown receipts require a stopped, bound provider",
+            ));
+        }
+        let deadline = std::time::Instant::now() + self.process.shutdown_grace();
+        let mut receipts = Vec::new();
+        let mut receipt_bytes = 0usize;
+        let mut frames = 0usize;
+        loop {
+            if std::time::Instant::now() >= deadline || frames >= MAX_BUFFERED_MESSAGES {
+                return Err(LocalRunnerError::invalid(
+                    "Codex shutdown receipt drain exceeded its bound",
+                ));
+            }
+            match self.poll()? {
+                Some(CodexProviderEvent::Notification { method, params }) => {
+                    frames += 1;
+                    if method == "thread/tokenUsage/updated"
+                        || method == "paperclip/resumeUsageSnapshot"
+                        || normalized_codex_terminal_event_type(&method, &params).is_some()
+                    {
+                        receipt_bytes = receipt_bytes
+                            .saturating_add(json_size(&params, "Codex shutdown receipt")?);
+                        if receipt_bytes > MAX_BUFFERED_MESSAGE_BYTES {
+                            return Err(LocalRunnerError::invalid(
+                                "Codex shutdown receipt drain exceeded its byte limit",
+                            ));
+                        }
+                        receipts.push((method, params));
+                    } else if method == "turn/started"
+                        && notification_turn_id(&params) != Some(stopped_turn_id)
+                    {
+                        // The start response and its notification can arrive separately.
+                        // Only the start already bound to the durable stop is harmless.
+                        return Err(LocalRunnerError::invalid(
+                            "Codex shutdown observed a new provider turn",
+                        ));
+                    }
+                }
+                Some(CodexProviderEvent::Exited { .. }) => {
+                    if !self.process.stdout_drained() || self.process.stdout_failed() {
+                        return Err(LocalRunnerError::invalid(
+                            "Codex shutdown receipt stream did not reach a valid EOF",
+                        ));
+                    }
+                    return Ok(receipts);
+                }
+                Some(_) => {
+                    return Err(LocalRunnerError::invalid(
+                        "Codex shutdown observed unresolved provider authority",
+                    ));
+                }
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
     fn cancel_pending_requests(&mut self) -> Result<(), LocalRunnerError> {
         let pending_runtime = std::mem::take(&mut self.pending_runtime_requests);
         let pending = std::mem::take(&mut self.pending_tool_requests);

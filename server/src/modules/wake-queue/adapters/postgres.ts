@@ -289,6 +289,7 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
             and(
               eq(agentWakeupRequests.companyId, companyId),
               eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+              sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
               excludedWakeIds?.length ? notInArray(agentWakeupRequests.id, excludedWakeIds) : undefined,
               sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
               interruptQueueId ? eq(agentWakeupRequests.id, interruptQueueId) : undefined,
@@ -610,6 +611,7 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
             eq(agentWakeupRequests.id, wakeId),
             eq(agentWakeupRequests.companyId, companyId),
             eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+            sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
           ),
         )
         .returning({ id: agentWakeupRequests.id });
@@ -1055,6 +1057,7 @@ export function createWakeAdmissionReader(rawTx: IssueAdmissionDbTransaction, ad
             eq(agentWakeupRequests.companyId, companyId),
             eq(agentWakeupRequests.agentId, agentId),
             eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
+            sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
             sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
             // A saved card response (interaction receipt) never absorbs user
             // input. Skip it so a later message joins the existing message
@@ -1710,6 +1713,7 @@ export function createFreshIssueRunStore(
         eq(agentWakeupRequests.companyId, companyId),
         eq(agentWakeupRequests.agentId, input.agentId),
         eq(agentWakeupRequests.status, "deferred_issue_execution"),
+        sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
         isNull(agentWakeupRequests.runId),
       )).returning();
       return receipt;
@@ -1732,6 +1736,7 @@ export function createFreshIssueRunStore(
             eq(agentWakeupRequests.companyId, companyId),
             inArray(agentWakeupRequests.agentId, handoff ? [agentId, handoff.agentId] : [agentId]),
             eq(agentWakeupRequests.status, "deferred_issue_execution"),
+            sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
             sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
             receiptScope.kind === "exact" ? eq(agentWakeupRequests.id, receiptScope.wakeId) : undefined,
           )).orderBy(asc(agentWakeupRequests.requestedAt))

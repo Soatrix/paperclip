@@ -5,7 +5,7 @@ import { readNativeWorkspaceSyncReference } from "../../../services/native-runti
 import { isPreDispatchExecutionWaitVerified } from "../../../services/pre-dispatch-execution-wait.js";
 import { isAgentDirectoryPreparationWait } from "../../../services/pre-dispatch-execution-evidence.js";
 import { isUserCommentContinuationReason } from "../../../services/explicit-native-continuation.js";
-import { queuedCommentIdsFromRunContext, withQueuedCommentIdsInRunContext, withQueuedCommentIdsInWakePayload } from "../../../lib/queued-comment-context.js";
+import { queuedCommentIdsFromWakePayload, queuedCommentIdsFromRunContext, withQueuedCommentIdsInRunContext, withQueuedCommentIdsInWakePayload } from "../../../lib/queued-comment-context.js";
 import { notifyExternalAgentSettlement } from "../../external-agents/index.js";
 import { notifyUnsafeWorkspaceExportRecovery } from "../../../services/unsafe-workspace-export-notifications.js";
 import { notifyCancelledWorkspacePreservation } from "../../../services/cancelled-workspace-preservation-notifications.js";
@@ -14,6 +14,9 @@ import { notifyScheduledRetryCancellation } from "../../../services/scheduled-re
 import { readClaimedNativeStopRecovery } from "../../../services/native-runtime/native-cancellation-request.js";
 import { hasConversationContinuationPolicy } from "../../../services/conversation-continuation.js";
 import { recordedUserStop, userStopBoundaryAt } from "../../../services/run-cancellation.js";
+import { automaticTaskRetryRefusal, readTaskRetryIntent } from "../../../services/task-retry.js";
+import { deliveredQueuedCommentIds } from "../../../services/queued-comment-delivery.js";
+import { preserveRefusedRetryChatInput } from "../../../services/chat-channels/task-retry-input.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
 import { continueFreshInTransaction, recordFreshContinuationCheck } from "../../../services/fresh-continuation-fallback.js";
 import { validateReconstructedWorkspaceDispatch } from "../../../services/native-runtime/native-workspace-reconstruction.js";
@@ -182,7 +185,7 @@ function classifyRetryReasonKind(retryReason: string | null): RetryReasonKind {
   if (retryReason === ISSUE_DISPOSITION_REPAIR_RETRY_REASON) return "disposition_repair";
   if ((retryReason === "ai_connection_busy" || retryReason === "ai_connection_pool_wait")) return "ai_connection_wait";
   if (["native_safe_replacement", "native_provider_overloaded", "native_environment_blocker", "native_agent_blocker_continuation",
-    "interrupted_preparation"].includes(retryReason ?? "")) return "native_safe_replacement";
+    "native_resume_refused_continuation", "interrupted_preparation"].includes(retryReason ?? "")) return "native_safe_replacement";
   return "other";
 }
 
@@ -1173,6 +1176,64 @@ export function createPostgresRunDispatchAdapter(
     return deferred?.id ?? null;
   }
 
+  /** Restore only separately authored, exactly bound Board receipts, not
+   * the automatic Retry or historical source messages. The hold is explicit:
+   * saving undelivered input is not authority to replay it automatically. */
+  async function preserveRefusedRetryBoardInput(tx: Db, run: HeartbeatRun, issueId: string,
+    details: Record<string, unknown>, now: Date) {
+    const sourceRunId = details.sourceRunId;
+    const context = parseObject(run.contextSnapshot);
+    const ids = context.queuedCommentSourceWakeIds;
+    if (typeof sourceRunId !== "string" || !isUuidLike(sourceRunId) ||
+        !Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !isUuidLike(id))) return;
+    const [source] = await tx.select().from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.id, sourceRunId), eq(heartbeatRuns.companyId, run.companyId),
+      eq(heartbeatRuns.agentId, run.agentId),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`,
+    ));
+    if (!source) return;
+    const oldIds = new Set([...queuedCommentIdsFromRunContext(source.contextSnapshot),
+      deriveCommentId(parseObject(source.contextSnapshot))]);
+    const runIds = new Set(queuedCommentIdsFromRunContext(context));
+    const receipts = await tx.select().from(agentWakeupRequests).where(and(
+      eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
+      eq(agentWakeupRequests.runId, run.id), eq(agentWakeupRequests.status, "coalesced"),
+      eq(agentWakeupRequests.requestedByActorType, "user"),
+      inArray(agentWakeupRequests.id, [...new Set(ids as string[])]),
+      inArray(agentWakeupRequests.reason, ["issue_commented", "issue_reopened_via_comment"]),
+      sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+    )).for("update");
+    for (const wake of receipts) {
+      const payload = parseObject(wake.payload), seed = parseObject(payload._paperclipWakeContext);
+      const comments = queuedCommentIdsFromWakePayload(payload);
+      if (wake.id === details.requestId || wake.idempotencyKey?.startsWith("chat-inbound:") ||
+          !wake.requestedByActorId || payload.taskRetry || payload.queuedCommentInterrupt ||
+          payload.coalescedIntoWakeupRequestId || payload.externalChatProvider || payload.interactionId ||
+          seed.chatConversationId || seed.interactionId || seed.antigravitySwarmCommentId ||
+          !comments.length || comments.some(id => !isUuidLike(id) || oldIds.has(id) || !runIds.has(id))) continue;
+      const live = await tx.select({ id: issueComments.id }).from(issueComments).where(and(
+        eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
+        inArray(issueComments.id, comments), eq(issueComments.authorType, "user"),
+        eq(issueComments.authorUserId, wake.requestedByActorId), isNull(issueComments.deletedAt),
+        isNull(issueComments.createdByRunId),
+      ));
+      if (live.length !== comments.length) continue;
+      const delivered = await deliveredQueuedCommentIds(tx, { companyId: run.companyId, issueId,
+        agentId: run.agentId, commentIds: comments });
+      const remaining = comments.filter(id => !delivered.has(id));
+      if (!remaining.length) continue;
+      await tx.update(agentWakeupRequests).set({
+        status: "deferred_issue_execution", runId: null, claimedAt: null, finishedAt: null, error: null,
+        payload: withQueuedCommentIdsInWakePayload({ ...payload,
+          automaticRetryInputHold: { refusedRunId: run.id, sourceRunId },
+          executionWait: { reason: "automatic_retry_input_held",
+            message: "Your message is saved. Reconcile the earlier execution and Retry explicitly to continue." },
+        }, remaining), updatedAt: now,
+      }).where(and(eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.id, wake.id),
+        eq(agentWakeupRequests.runId, run.id), eq(agentWakeupRequests.status, "coalesced")));
+    }
+  }
+
   async function cancelStaleRunInTx(
     tx: Db,
     run: HeartbeatRun,
@@ -1205,6 +1266,9 @@ export function createPostgresRunDispatchAdapter(
             ...(decision.errorCode === "execution_reconciliation_required"
               ? { executionWait: decision.details }
               : {}),
+            ...(providerDispatchNotStarted && decision.errorCode === "automatic_retry_dispatch_refused"
+              ? { automaticRetryDispatchRefusal: decision.details }
+              : {}),
             effectiveTimeoutSec: 0,
             timeoutConfigured: false,
             timeoutSource: "stale_queued_run_gate",
@@ -1225,6 +1289,10 @@ export function createPostgresRunDispatchAdapter(
       // this write must not overwrite whatever status won it.
       if (!row) return { outcome: "lost_race" };
 
+      if (providerDispatchNotStarted && decision.errorCode === "automatic_retry_dispatch_refused") {
+        await preserveRefusedRetryBoardInput(tx, row, issueId, decision.details, now);
+        await preserveRefusedRetryChatInput(tx, row, issueId, decision.details, now);
+      }
       const deferredWakeRequestId = expectedStatus === "queued" && decision.errorCode === "execution_reconciliation_required"
         ? await deferUnstartedUserComment(tx, row, issueId, now) : null;
       // A retry's system receipt still settles when its user's message was
@@ -1460,6 +1528,30 @@ export function createPostgresRunDispatchAdapter(
     );
   }
 
+  /** Resolve automatic provenance from the exact admitted durable receipt,
+   * never from the apparent user identity or a caller's wake hints. The issue
+   * and successor run are locked by the final handoff transaction. */
+  async function queuedAutomaticRetryRefusal(tx: Db, run: HeartbeatRun, issueId: string) {
+    const requestId = parseObject(run.contextSnapshot).taskRetryRequestId;
+    if (typeof requestId !== "string" || !isUuidLike(requestId)) return null;
+    const [wake] = await tx.select().from(agentWakeupRequests).where(and(
+      eq(agentWakeupRequests.id, requestId), eq(agentWakeupRequests.companyId, run.companyId),
+      eq(agentWakeupRequests.agentId, run.agentId), eq(agentWakeupRequests.runId, run.id),
+      eq(agentWakeupRequests.reason, "task_retry"), eq(agentWakeupRequests.status, "coalesced"),
+      eq(agentWakeupRequests.requestedByActorType, "user"),
+      sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+    ));
+    const intent = readTaskRetryIntent(wake?.payload);
+    if (!wake || !intent?.initiatedBy || intent.generationId !== wake.id || intent.canonicalIntentId ||
+        intent.actorId !== wake.requestedByActorId) return null;
+    const refusal = intent.sourceRunId === run.id
+      ? { code: "automatic_retry_source_changed", message: "Automatic Retry has invalid source lineage." }
+      : await automaticTaskRetryRefusal(tx, { companyId: run.companyId, sourceRunId: intent.sourceRunId });
+    return refusal ? { stale: true as const, errorCode: "automatic_retry_dispatch_refused" as const,
+      reason: refusal.message, details: { issueId, requestId: wake.id, sourceRunId: intent.sourceRunId,
+        automaticRetryRefusal: refusal.code } } : null;
+  }
+
   async function dispatchResolvedInteractionIfCurrent<T>(
     input: DispatchResolvedInteractionInput<T>,
   ): Promise<DispatchResolvedInteractionOutcome<T>> {
@@ -1606,6 +1698,16 @@ export function createPostgresRunDispatchAdapter(
           eq(nativeRunFinalizations.companyId, run.companyId), eq(nativeRunFinalizations.runId, run.id),
           eq(nativeRunFinalizations.leaseOwner, input.recoveryLeaseOwner), sql`${nativeRunFinalizations.leaseExpiresAt} > clock_timestamp()`)) : [];
         if (!owner) return { dispatched: false as const, admissionBlockReason: "Native recovery no longer owns provider dispatch" };
+      }
+      // A late terminal receipt or Stop can arrive after wake admission,
+      // preparation, or even the accounting claim. Check inside the last
+      // issue/run lock, immediately before recording the provider handoff.
+      // Native recovery/reattachment is not fresh queued execution.
+      if (!stopRecovery && !input.recoveryLeaseOwner && input.enforceContinuationOwnership !== false) {
+        const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+        const refusal = issueId ? await queuedAutomaticRetryRefusal(tx, run, issueId) : null;
+        if (issueId && refusal) return { dispatched: false as const,
+          cancellation: await cancelStaleRunInTx(tx, run, issueId, refusal, input.expectedStatus, input.now, true) };
       }
       await tx.update(heartbeatRuns).set({ usageJson: sql`coalesce(${heartbeatRuns.usageJson}, '{}'::jsonb)
         || ${JSON.stringify({ budgetDispatch: { ...claim, handedOffAt: new Date().toISOString() } })}::jsonb` })

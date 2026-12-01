@@ -1068,7 +1068,11 @@ fn an_interrupted_or_retired_turn_restarts_at_the_next_turn_start() {
     session
         .interrupt_turn("turn-1", "Paperclip interruption")
         .unwrap();
-    session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
+    let terminal = session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
+    assert!(
+        matches!(terminal.last(), Some(AcpxProviderStateEvent::TurnTerminal { turn_id, .. }) if turn_id == "turn-1")
+    );
+    assert!(session.state().active_turn_id().is_none());
     let interrupted_pid = session.process_id();
     assert!(!session.can_restart_after_turn());
     assert!(session.restart_after_turn(None).is_err());
@@ -1077,6 +1081,38 @@ fn an_interrupted_or_retired_turn_restarts_at_the_next_turn_start() {
         .start_turn("turn-2", "Start again", &std::env::temp_dir())
         .unwrap();
     assert_ne!(session.process_id(), interrupted_pid);
+    let successor_pid = session.process_id();
+    let activity = session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
+    assert!(matches!(
+        activity.first(),
+        Some(AcpxProviderStateEvent::Activity(event))
+            if event.event_type == "item.delta" && event.payload["text"] == "hello"
+    ));
+    assert!(session
+        .interrupt_turn("turn-1", "late duplicate interruption")
+        .is_err());
+    assert_eq!(session.process_id(), successor_pid);
+    assert_eq!(session.state().active_turn_id(), Some("turn-2"));
+    assert!(session
+        .start_turn("turn-3", "Do not overlap", &std::env::temp_dir())
+        .is_err());
+    assert_eq!(session.process_id(), successor_pid);
+    assert_eq!(session.state().active_turn_id(), Some("turn-2"));
+    session
+        .interrupt_turn("turn-2", "stop the actual successor")
+        .unwrap();
+    let terminal = session.poll_event(Duration::from_secs(1)).unwrap().unwrap();
+    assert!(matches!(
+        terminal.last(),
+        Some(AcpxProviderStateEvent::TurnTerminal { turn_id, .. }) if turn_id == "turn-2"
+    ));
+    assert!(session.state().active_turn_id().is_none());
+    let settled_pid = session.process_id();
+    assert!(session
+        .interrupt_turn("turn-2", "duplicate stop after terminal")
+        .is_err());
+    assert_eq!(session.process_id(), settled_pid);
+    assert!(session.state().active_turn_id().is_none());
     session.shutdown("test complete").unwrap();
 
     let mut retired = AcpxProviderSession::start(&config("turns-retired")).unwrap();

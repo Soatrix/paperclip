@@ -93,6 +93,15 @@ export class HarnessReconciliationError extends Error {
   }
 }
 
+/** The exact checkpointed turn is absent and has no authoritative result.
+ * Its effects are unknown; this refusal must not admit replacement. */
+export class HarnessMissingActiveTurnError extends HarnessReconciliationError {
+  constructor(turnId: string) {
+    super(`persisted active turn ${turnId} is missing from thread/read`);
+    this.name = "HarnessMissingActiveTurnError";
+  }
+}
+
 export class HarnessOperationAlreadyTerminalError extends Error {
   readonly code = "already_terminal" as const;
 
@@ -582,7 +591,7 @@ export function runnerRecoveryFailureClass(
   depth = 0,
 ): RunnerRecoveryFailureClass | undefined {
   if (!error || typeof error !== "object" || depth > 5) return undefined;
-  if (error instanceof NativeRunnerSourceReconciliationRequiredError) return PROVIDER_SIDE_EFFECT_PENDING;
+  if (error instanceof NativeRunnerSourceReconciliationRequiredError || error instanceof HarnessMissingActiveTurnError) return PROVIDER_SIDE_EFFECT_PENDING;
   const value = error as Record<string, unknown>;
   const result = value.runnerCommandResult as Record<string, unknown> | undefined;
   const detail = result?.result as Record<string, unknown> | undefined;

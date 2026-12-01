@@ -108,7 +108,7 @@ export function deferredWakeJoinsFirstTurn(
     Boolean(run.responsibleUserId) && requester &&
     reason !== null && COMMENT_WAKE_REASONS.has(reason) &&
     !payload.interactionId && !context.interactionId && !context.interactionStatus &&
-    !payload.queuedCommentInterrupt && context.resumeIntent !== true &&
+    !payload.queuedCommentInterrupt && !payload.automaticRetryInputHold && context.resumeIntent !== true &&
     // A /swarm request selects its own run (a different provider route).
     // (Lean projections carry an absent marker as JSON null.)
     context.antigravitySwarmCommentId == null &&
@@ -316,6 +316,7 @@ export const firstTurnWakeColumns = {
 export function firstTurnWakePayloadFields(payload: typeof agentWakeupRequests.payload) {
   return sql`'interactionId', ${payload}->'interactionId',
     'queuedCommentInterrupt', ${payload}->'queuedCommentInterrupt'->'requestedAt',
+    'automaticRetryInputHold', ${payload}->'automaticRetryInputHold',
     'externalChatProvider', ${payload}->'externalChatProvider'`;
 }
 

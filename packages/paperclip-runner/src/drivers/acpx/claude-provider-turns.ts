@@ -124,6 +124,13 @@ export class ClaudeProviderCycles {
     return this.#tasks.state();
   }
 
+  /** A failed foreground prompt cannot prove that its background work is idle.
+   * Retain the same conservative unknown state as an unsuccessful own turn.
+   * This is a reporting boundary, not proof that any child has exited. */
+  foregroundPromptFailed(): void {
+    this.#tasks.providerTurnEnded(false);
+  }
+
   observe(direction: "inbound" | "outbound", message: unknown): boolean {
     if (direction === "inbound" && this.#repeatsEndMarker(message)) return false;
     const inCycle = this.#classify(direction, message);

@@ -96,7 +96,7 @@ import { materializeNativeAgentBlockerContinuation, materializeNativeEnvironment
 import { NATIVE_ENVIRONMENT_BLOCKER_CODE, NATIVE_ENVIRONMENT_BLOCKER_EXHAUSTED_CODE } from "./native-environment-blocker.js";
 import { NATIVE_AGENT_BLOCKER_CONTINUATION_CODE, NATIVE_AGENT_BLOCKER_HANDOFF_CODE } from "./native-agent-blocker.js";
 import { NATIVE_PROVIDER_OVERLOADED_CODE } from "./native-provider-failure.js";
-import { NATIVE_TOOL_RECEIPT_LIMIT_CODE } from "./native-tool-receipt-limit.js";
+import { NATIVE_TOOL_RECEIPT_LIMIT_CODE, nativeRunHasStopRequest } from "./native-tool-receipt-limit.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 
 export class NativeStatusRaceError extends Error {
@@ -1710,6 +1710,8 @@ export async function commitNativeStatusDecision(input: {
     phase: string; resultId: string; assessmentId: string; decisionId: string | null; agentId: string;
     retiredAutomaticReview: { contractId: string; governanceGate: NativeGovernanceGate | null; hasUnresolvedIssueBlockers: boolean } | null;
   };
+  /** Recheck the durable Stop marker under the same transaction as retry creation. */
+  expectedFailedRunStopRequested?: boolean;
   requireModelRejectionOwner?: { agentId: string; reviewContext: NativeReviewAssignmentContext | null };
   requireProviderFailureOwner?: { agentId: string; reviewContext: NativeReviewAssignmentContext | null };
   requireBoardResponseWaitSource?: NativeBoardResponseWaitSource;
@@ -1727,7 +1729,8 @@ export async function commitNativeStatusDecision(input: {
   if (reasonCode === "native_provider_model_rejected" && !input.requireModelRejectionOwner) {
     throw new Error("native_model_rejection_owner_required");
   }
-  if ((reasonCode.startsWith("native_provider_overloaded") || reasonCode === "native_run_failed_continuation_exhausted"
+  if ((reasonCode.startsWith("native_provider_overloaded") || reasonCode === "native_provider_terminal_unobserved"
+      || reasonCode === "native_provider_terminal_unobserved_held" || reasonCode === "native_run_failed_continuation_exhausted"
       || reasonCode === NATIVE_TOOL_RECEIPT_LIMIT_CODE || reasonCode === NATIVE_ENVIRONMENT_BLOCKER_CODE
       || reasonCode === NATIVE_ENVIRONMENT_BLOCKER_EXHAUSTED_CODE || reasonCode === NATIVE_AGENT_BLOCKER_CONTINUATION_CODE
       || reasonCode === NATIVE_AGENT_BLOCKER_HANDOFF_CODE) && !input.requireProviderFailureOwner) {
@@ -2056,6 +2059,13 @@ export async function commitNativeStatusDecision(input: {
     if (input.requireNoPendingChildCompletion && await hasPendingNativeChildCompletion(
       tx as unknown as Db, input.requireNoPendingChildCompletion,
     )) throw new NativeStatusRaceError();
+    if (input.expectedFailedRunStopRequested !== undefined) {
+      const [source] = await tx.select({ resultJson: heartbeatRuns.resultJson }).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId),
+          eq(heartbeatRuns.nativeIssueId, input.issueId))).for("update").limit(1);
+      if (!source || nativeRunHasStopRequest(source.resultJson) !== input.expectedFailedRunStopRequested)
+        throw new NativeStatusRaceError();
+    }
     if (input.requireModelRejectionOwner || input.requireProviderFailureOwner) {
       const owner = (input.requireProviderFailureOwner ?? input.requireModelRejectionOwner)!;
       // A successor can claim execution without changing statusVersion. Keep

@@ -7,6 +7,7 @@ import { resolveGrokEffort, createGrokEffortAdmission } from "./grok-effort.js";
 import { createGrokSessionOpenGuard } from "./grok-session-rules.js";
 import { resolveClaudeEffort, createClaudeEffortAdmission } from "./claude-effort.js";
 import { CLAUDE_ASYNC_TASKS_CAPABILITY } from "./claude-background-tasks.js";
+import { claudeGatewayRetryEnvironment } from "./claude-gateway-retry.js";
 import { ClaudeProviderCycles } from "./claude-provider-turns.js";
 import { ANTIGRAVITY_MODEL_UNAVAILABLE, acpxProviderFailure, acpxTypedSessionFailureClientCapabilities, acpxTypedTerminalSessionFailure, type AcpxTerminalSessionFailure } from "./provider-failure.js";
 import type { ProviderFailure } from "../../contracts/provider-failure.generated.js";
@@ -465,6 +466,7 @@ export async function openQualifiedAcpxRuntime(
             (server): server is Extract<typeof server, { url: string }> => "url" in server && server.runnerOwned && server.name === "paperclip",
           )?.url ?? "",
           ...mcpBearerEnvironment,
+          ...claudeGatewayRetryEnvironment(options.launchEnvironment),
         }
       : {}),
   });
@@ -1780,6 +1782,7 @@ function runtimePort(
           },
         });
       } catch (error) {
+        providerCycles?.cycles.foregroundPromptFailed();
         releaseExtensionTurn();
         if (permissionBoundary.active === approval) { permissionBoundary.active = null; permissionBoundary.handler = undefined; }
         void finishOwnershipAdmission().catch(() => undefined);
@@ -1793,6 +1796,10 @@ function runtimePort(
         (settled) => {
           copilotPolicy?.assertActive();
           const value = typedTerminalTurnResult(settled, input.onTerminalSessionFailure);
+          // AIR can turn an apparently completed ACP response into a failed
+          // foreground prompt. Invalidate the background snapshot before
+          // releasing turn ownership, even when no shell was reported.
+          if (value.status !== "completed") providerCycles?.cycles.foregroundPromptFailed();
           if (monitorProviderDeath && value.status === "failed"
             && (value.error?.code === "AGENT_DISCONNECTED" || value.error?.detailCode === "AGENT_DISCONNECTED")) {
             // ACP can terminalize before the independent exit observer runs.
@@ -1809,7 +1816,10 @@ function runtimePort(
           return value;
         },
         (error: unknown) => { copilotPolicy?.assertActive(); approval.signal.throwIfAborted(); throw error; },
-      ).finally(() => {
+      ).catch((error: unknown) => {
+        providerCycles?.cycles.foregroundPromptFailed();
+        throw error;
+      }).finally(() => {
         releaseExtensionTurn();
         if (permissionBoundary.active === approval) { permissionBoundary.active = null; permissionBoundary.handler = undefined; approval.abort(); }
       });

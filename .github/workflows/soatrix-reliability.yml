@@ -1,0 +1,276 @@
+name: Soatrix reliability regression
+on:
+  push:
+    branches: [soatrix/develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # Keep one expensive qualification running to completion. GitHub may replace
+  # a pending run with a newer revision; publication still requires exact-SHA
+  # evidence from both integration workflows.
+  group: soatrix-regression-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  regression:
+    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: paperclip_test
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U paperclip_test -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PAPERCLIP_TEST_POSTGRES_ADMIN_URL: postgresql://paperclip_test:disposable_ci_only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify exact checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Qualification checkout: %s\n' "$GITHUB_SHA"
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          version: 9.15.4
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install dependencies and prepare shared packages
+        id: qualification_setup
+        uses: ./.github/actions/setup-ci-dependencies
+        with:
+          save-cache: 'false'
+      - name: Verify qualification report gate
+        id: qualification_gate
+        run: node --test .github/scripts/soatrix-vitest-qualification.test.mjs
+      # The independent release-critical checks use the same prepared checkout.
+      # A failed test must fail the job, but must not hide other failures.
+      # Only failed setup/report-gate prerequisites or cancellation stop them.
+      - name: Server regression tests (disposable PostgreSQL 18)
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(
+            src/__tests__/heartbeat-issue-liveness-escalation.test.ts
+            src/__tests__/disposition-repair-admission.test.ts
+            src/__tests__/legacy-continuation-authority.test.ts
+            src/__tests__/heartbeat-retry-scheduling.test.ts
+            src/__tests__/issue-agent-mutation-ownership-routes.test.ts
+            src/services/chat-channels/run-origin-cross-task.test.ts
+            src/services/public-mcp/discovery.test.ts
+            src/services/run-accounting-contention.test.ts
+            src/services/saved-work-retry-eligibility.test.ts
+            src/services/native-runtime/native-restart-recovery-isolation.test.ts
+            src/services/native-runtime/status-arbiter.test.ts
+            src/services/native-runtime/native-provider-failure.test.ts
+            src/services/native-runtime/paperclip-runner-tool-authority.test.ts
+            src/__tests__/public-mcp.test.ts
+            src/services/native-runtime/native-replacement-evidence.test.ts
+            src/services/native-runtime/stopped-codex-turn.test.ts
+            src/services/native-runtime/native-safe-replacement.test.ts
+            src/__tests__/http-log-redaction.test.ts
+          )
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/server-results.json" "${suites[@]}"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/server-results.json" - 1 "${suites[@]}"
+      - name: Native executor cancellation regression
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter='acknowledged.*Stop|in-flight reassignment Stop'
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/native-stop-results.json" src/services/native-runtime/native-session-executor.test.ts -t "$filter"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/native-stop-results.json" "$filter" 13 src/services/native-runtime/native-session-executor.test.ts
+      - name: Automatic Retry operator Stop and unknown-outcome admission
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter='refuses automatic Retry after operator Stop|checks automatic Retry unknown provider outcome|rechecks deferred automatic Retry before dispatch'
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-stop.json" src/services/task-retry.test.ts -t "$filter"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-stop.json" "$filter" 22 src/services/task-retry.test.ts
+      - name: Connected automatic Retry admission
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter='rechecks connected automatic Retry before wake admission|preserves connected automatic Retry input refused at provider handoff'
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/connected-automatic-retry.json" src/__tests__/chat-channels/github-retry-and-recovery.integration.test.ts -t "$filter"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/connected-automatic-retry.json" "$filter" 10 src/__tests__/chat-channels/github-retry-and-recovery.integration.test.ts
+      - name: Automatic Retry final provider handoff
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter='revalidates admitted automatic Retry at provider handoff'
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/automatic-retry-handoff.json" src/modules/run-dispatch/adapters/postgres.test.ts -t "$filter"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/automatic-retry-handoff.json" "$filter" 6 src/modules/run-dispatch/adapters/postgres.test.ts
+      - name: Compile real Runner and synthetic provider binaries
+        if: ${{ !cancelled() && steps.qualification_setup.outcome == 'success' && steps.qualification_gate.outcome == 'success' }}
+        id: runner_build
+        working-directory: packages/paperclip-runner
+        run: pnpm run build:rust
+      - name: Typecheck Runner
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' }}
+        id: runner_typecheck
+        working-directory: packages/paperclip-runner
+        run: pnpm run typecheck:typescript
+      - name: Database-backed ownership, document and deliverable qualification
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(
+            src/services/native-runtime/native-runner-ownership.test.ts
+            src/services/execution-recovery-attempt.test.ts
+            src/services/native-runtime/native-resume-refused-continuation.integration.test.ts
+            src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts
+            src/services/native-runtime/native-warm-checkpoint-ownership.integration.test.ts
+            src/__tests__/documents.test.ts
+            src/__tests__/documents-service.test.ts
+            src/services/native-runtime/task-document-key-contract.test.ts
+            src/services/native-runtime/task-document-scope.integration.test.ts
+            src/services/native-runtime/issue-document-batch.integration.test.ts
+            src/services/native-runtime/native-deliverable-feedback.test.ts
+            src/services/native-runtime/native-deliverable-text.test.ts
+            src/services/native-runtime/remote-deliverable-file.test.ts
+            src/services/provider-retry-after.test.ts
+          )
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/ownership-documents.json" "${suites[@]}"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/ownership-documents.json" - 1 "${suites[@]}"
+      # Once Runner compilation and typechecking have passed, these independent
+      # suites must report their own results even if a preceding suite failed.
+      # Do not use continue-on-error: any failure still fails the job and blocks
+      # exact-SHA paired-image publication. Cancellation still stops the work.
+      - name: Provider rate-limit and durable ACPX dispatch qualification
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
+        working-directory: packages/paperclip-runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(
+            src/drivers/provider-rate-limits.test.ts
+            src/drivers/provider-failure.test.ts
+            src/drivers/acpx/claude-gateway-retry.test.ts
+            src/drivers/acpx/claude-provider-turns.test.ts
+            src/drivers/acpx/acpx-runtime-adapter.claude-provider-turn.test.ts
+            src/drivers/acpx/turn-dispatch-journal.test.ts
+            src/live/runnerd-acpx-provider-turn-wait.test.ts
+          )
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-dispatch.json" "${suites[@]}"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/acpx-dispatch.json" - 1 "${suites[@]}"
+          # Check the four named gateway cases, not merely the suite's presence.
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/acpx-dispatch.json', 'utf8'));
+          const file = 'src/drivers/acpx/acpx-runtime-adapter.claude-provider-turn.test.ts';
+          const suite = testResults.find(item => item.name.replaceAll('\\', '/').endsWith('/' + file));
+          for (const scenario of ['normal', 'transient-429', 'sustained-429', 'stream-loss']) {
+            const title = 'qualifies the real Claude ACP gateway path (' + scenario + ')';
+            const cases = (suite?.assertionResults ?? []).filter(test => test.title === title);
+            if (cases.length !== 1 || cases[0].status !== 'passed') {
+              throw new Error('Missing, duplicate or incomplete gateway regression: ' + scenario);
+            }
+          }
+          JS
+      - name: Native runtime reconciliation regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
+        working-directory: packages/paperclip-runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(src/native-session-runtime.test.ts src/drivers/codex/codex-app-server-driver.recovery.test.ts)
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/reconciliation-results.json" "${suites[@]}"
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/reconciliation-results.json" - 1 "${suites[@]}"
+      - name: ACPX watchdog regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
+        working-directory: packages/paperclip-runner
+        run: |
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/watchdog-results.json" src/drivers/acpx/codex-acpx-driver.test.ts -t 'fails a stalled provider turn|keeps the checkpoint when a stalled provider|defers the stall watchdog|treats steady provider streaming'
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/watchdog-results.json', 'utf8'));
+          const tests = testResults.flatMap(suite => suite.assertionResults);
+          const required = [
+            'fails a stalled provider turn only after its cancellation settles',
+            "keeps the checkpoint when a stalled provider's termination cannot be proven",
+            'defers the stall watchdog while a runtime input is pending',
+            'treats steady provider streaming as activity rather than a stall',
+          ];
+          for (const title of required) {
+            const matching = tests.filter(test => test.title === title);
+            if (matching.length !== 1 || matching[0].status !== 'passed') {
+              throw new Error('Missing or incomplete watchdog regression: ' + title);
+            }
+          }
+          JS
+      - name: ACPX cancellation and sidecar shutdown regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
+        working-directory: packages/paperclip-runner
+        run: |
+          pnpm exec vitest run --maxWorkers=1 --retry=0 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/acpx-native-results.json" src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
+          node "$GITHUB_WORKSPACE/.github/scripts/soatrix-vitest-report.mjs" "$RUNNER_TEMP/acpx-native-results.json" - 1 src/drivers/acpx/turn-cancellation.test.ts src/cli/acpx-sidecar-shutdown.test.ts src/drivers/acpx/turn-stall-watchdog.test.ts src/cli/acpx-sidecar-watchdog.test.ts src/cli/acpx-runtime-sidecar.provider-turn.test.ts
+      - name: Native Rust Codex and ACPX restart regression
+        if: ${{ !cancelled() && steps.runner_build.outcome == 'success' && steps.runner_typecheck.outcome == 'success' }}
+        working-directory: packages/paperclip-runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in codex_provider acpx_warm_attachment acpx_provider_turns acpx_event_projection; do
+            log="$RUNNER_TEMP/rust-${suite}.log"
+            cargo test --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --test "$suite" --color never 2>&1 | tee "$log"
+            python3 - "$suite" "$log" <<'PY'
+          import os, re, sys
+          suite, path = sys.argv[1:]
+          with open(path, encoding="utf-8") as stream:
+              output = stream.read()
+          results = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", output, re.M)
+          # libtest subprocess helpers are deliberately ignored in the parent.
+          # Require positive execution evidence for every such helper.
+          helpers = {
+              "failed_provider_startup_new_process_subprocess",
+              "provider_receives_isolated_codex_auth_home_subprocess",
+          } if suite == "codex_provider" else set()
+          skipped = re.findall(r"^test (\S+) \.\.\. ignored(?:,.*)?$", output, re.M)
+          if set(skipped) != helpers or len(skipped) != len(helpers):
+              raise SystemExit(f"{suite}: unexpected ignored tests: {skipped}")
+          if len(results) != 1 + len(helpers):
+              raise SystemExit(f"{suite}: incomplete parent or subprocess results")
+          for helper in helpers:
+              if len(re.findall(rf"^test {re.escape(helper)} \.\.\. ok$", output, re.M)) != 1:
+                  raise SystemExit(f"{suite}: missing unique child pass for {helper}")
+          if any(row[:4] != ("1", "0", "0", "0") for row in results[:-1]):
+              raise SystemExit(f"{suite}: incomplete subprocess execution")
+          passed, failed, ignored, measured, filtered = map(int, results[-1])
+          if passed == 0 or failed or ignored != len(helpers) or measured or filtered:
+              raise SystemExit(f"{suite}: incomplete parent suite")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"Rust `{suite}`: {passed} parent passes, {ignored} isolated child passes, {filtered} filtered in parent\n")
+          PY
+          done
+      - name: Record validation scope
+        run: |
+          echo "### Soatrix targeted regression checks" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Source: `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "This run is not a production qualification or release approval." >> "$GITHUB_STEP_SUMMARY"

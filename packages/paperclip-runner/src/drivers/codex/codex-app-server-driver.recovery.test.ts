@@ -1696,6 +1696,7 @@ describe("Codex app-server Codex driver", () => {
     expect(recovery).toMatchObject({
       recovered: false,
       reason: expect.stringContaining("persisted active turn turn-1 is missing"),
+      failureClass: "provider_side_effect_pending",
     });
   });
 

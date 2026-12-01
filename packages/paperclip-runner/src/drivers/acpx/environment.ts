@@ -1,5 +1,6 @@
 import { isOpenRouterUrl, openRouterClaudeHeaders } from "../openrouter-attribution.js";
 import { sanitizeAntigravityEnvironment } from "./antigravity-environment.js";
+import { claudeGatewayRetryEnvironment } from "./claude-gateway-retry.js";
 import { providerObservabilityEnvironment } from "../agent-observability.js";
 import { CERTIFICATE_ENVIRONMENT_KEYS, CONFIGURED_ENVIRONMENT_KEYS, configuredEnvironment, configuredEnvironmentKeys } from "../../configured-environment.js";
 import { PI_CREDENTIAL_NAMES, PI_GENERAL_IAM_CREDENTIAL_NAMES, piCredentialNames } from "./pi-provider-config.js";
@@ -186,6 +187,17 @@ export function createSanitizedAcpxSpawnInput(
   // so the launcher owns this value; a host setting cannot switch it off.
   if (agent === "claude") result[CLAUDE_TODO_TOOLS_ENV] = "1";
   if (agent === "claude") result[CLAUDE_CRON_DISABLE_ENV] = "1";
+  // An explicitly supplied lower gateway retry limit must survive the
+  // sanitized launch projection. Project only the normalized number, never
+  // the raw caller value, and never inherit an ambient override.
+  if (agent === "claude" && environment !== undefined && Object.hasOwn(environment, "CLAUDE_CODE_MAX_RETRIES")) {
+    const policy = claudeGatewayRetryEnvironment({
+      ...result, CLAUDE_CODE_MAX_RETRIES: environment.CLAUDE_CODE_MAX_RETRIES,
+    });
+    if (policy.CLAUDE_CODE_MAX_RETRIES !== undefined) {
+      result.CLAUDE_CODE_MAX_RETRIES = policy.CLAUDE_CODE_MAX_RETRIES;
+    }
+  }
   if (agent === "claude" && isOpenRouterUrl(result.ANTHROPIC_BASE_URL)) {
     result.ANTHROPIC_CUSTOM_HEADERS = openRouterClaudeHeaders(result.ANTHROPIC_CUSTOM_HEADERS);
   }

@@ -286,6 +286,10 @@ export function arbitrateNativeStatus(input: {
   providerModelRejected?: boolean;
   providerOverloaded?: boolean;
   providerFailureSuperseded?: boolean;
+  /** The canonical runner receipt explicitly says the provider terminal was not observed. */
+  providerTerminalUnobserved?: boolean;
+  /** A durable operator stop can race a provider's failed terminal. */
+  stopRequested?: boolean;
   toolReceiptLimitStopped?: boolean;
   /** The current owner's blocked report names a system-owned environment or tool outage. */
   environmentBlocker?: boolean;
@@ -352,6 +356,36 @@ export function arbitrateNativeStatus(input: {
     reasonCode: "case_handoff_waiting_for_release", unblockDescriptor: null,
     effects: [{ kind: "release_checkout" }],
   };
+  // A provider can finish with a failure while an operator's Stop is
+  // settling. Do not interpret that terminal as permission to resume work
+  // or replace the session. Keep the issue and accepted evidence intact.
+  // Only release this run's logical checkout, not physical provider ownership.
+  if (input.stopRequested && input.terminalState === "failed") return {
+    policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
+    statusAction: "preserve", toStatus: input.priorIssueStatus,
+    reasonCode: "cancellation_run_only", unblockDescriptor: null,
+    effects: [{ kind: "release_checkout" }],
+  };
+  if (input.providerTerminalUnobserved && input.terminalState === "failed") {
+    // A retired process proves neither success nor absence of external effects.
+    // Keep existing review/dependency/approval/pause ownership intact; do not
+    // turn uncertainty into a generic or provider-specific continuation.
+    if (input.nativeReviewOutcome || input.governanceGate || input.hasUnresolvedIssueBlockers ||
+        input.hasActivePauseHold || input.priorIssueStatus === "blocked") return {
+      policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
+      statusAction: "preserve", toStatus: input.priorIssueStatus,
+      reasonCode: "native_provider_terminal_unobserved_held",
+      unblockDescriptor: null, effects: [{ kind: "release_checkout" }],
+    };
+    const action = "The provider stopped reporting before its outcome could be confirmed. Inspect saved work and reconcile any external effects before explicitly retrying the task.";
+    return {
+      policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION,
+      statusAction: "blocked", toStatus: "blocked",
+      reasonCode: "native_provider_terminal_unobserved",
+      unblockDescriptor: { owner: "board", action },
+      effects: [{ kind: "bind_blocker", owner: "board", action }],
+    };
+  }
   if (input.providerModelRejected && input.terminalState === "failed" &&
       input.nativeReviewOutcome !== "stale" && input.nativeReviewOutcome !== "resolved") {
     if (input.nativeReviewOutcome === "pending") {

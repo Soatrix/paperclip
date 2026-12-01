@@ -393,16 +393,25 @@ pub fn project_acpx_state_event(
                 AcpxTurnStatus::Cancelled => ("turn.cancelled", "cancelled"),
                 AcpxTurnStatus::Interrupted => ("turn.interrupted", "interrupted"),
             };
-            one(
-                event_type,
-                EventPriority::P0,
-                json!({
-                    "provider": "acpx",
-                    "providerTurnId": turn_id,
-                    "status": status,
-                    "error": error,
-                }),
-            )
+            let mut payload = json!({
+                "provider": "acpx",
+                "providerTurnId": turn_id,
+                "status": status,
+                "error": error,
+            });
+            // A local sidecar failure is not a provider-reported terminal.
+            // Preserve the provenance used by server restart reconciliation.
+            if error.as_ref().is_some_and(|error| {
+                error
+                    .get("providerTerminalObserved")
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                    || error.get("code").and_then(Value::as_str)
+                        == Some("ACPX_PROVIDER_PROCESS_LOST")
+            }) {
+                payload["providerTerminalObserved"] = json!(false);
+            }
+            one(event_type, EventPriority::P0, payload)
         }
         AcpxProviderStateEvent::ProviderTurnStarted { turn_id } => {
             require_projected_turn(context, turn_id)?;

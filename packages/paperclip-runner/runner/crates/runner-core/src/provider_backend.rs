@@ -1337,6 +1337,8 @@ struct CodexProviderState {
     settled_provider_turn_filter: DurableReplayFilter,
     #[serde(default)]
     receipt_limit_diagnostic_emitted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stop_receipt_drain_pending: bool,
     #[serde(default)]
     receipt_limit_interrupt_pending: bool,
     #[serde(default)]
@@ -1438,6 +1440,7 @@ impl CodexProviderState {
             descendant_thread_ids: std::collections::BTreeSet::new(),
             settled_provider_turn_filter: DurableReplayFilter::default(),
             receipt_limit_diagnostic_emitted: false,
+            stop_receipt_drain_pending: false,
             receipt_limit_interrupt_pending: false,
             receipt_limit_interrupt_accepted: false,
             receipt_limit_interrupt_attempts: 0,
@@ -2603,6 +2606,24 @@ impl CodexCommandExecutor {
 
     fn restore_provider_if_needed(&mut self) -> Result<(), DurableRunnerError> {
         self.assert_startup_admitted()?;
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
+            // The stop intent was saved before consuming stdout. A crash or
+            // failed drain cannot certify the remaining suffix or restore work.
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle != "reconciliation_required")
+            {
+                self.state.as_mut().expect("state exists").lifecycle =
+                    "reconciliation_required".to_owned();
+                self.save_state()?;
+            }
+            return Ok(());
+        }
         if self.awaiting_new_run_attach {
             return Ok(());
         }
@@ -4362,6 +4383,15 @@ impl CodexCommandExecutor {
         reason: &str,
     ) -> Result<CommandExecution, DurableRunnerError> {
         self.restore_provider_if_needed()?;
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
+            return Err(DurableRunnerError::invalid(
+                "Codex shutdown receipts require explicit reconciliation",
+            ));
+        }
         let state = self.state.as_ref();
         // An unprepared or permanently closed executor cannot become a
         // successor checkpoint merely because the controller asks it to stop.
@@ -4380,17 +4410,49 @@ impl CodexCommandExecutor {
         // the exact owned generation without another cooperative interrupt.
         // Resume may discover that the old turn already ended; its newly
         // resumed process still needs the same exit and prepared-state proof.
-        self.stop_owned_provider().map_err(|error| {
-            DurableRunnerError::invalid(format!(
-                "failed to prove provider termination at the suspension boundary: {error}"
-            ))
-        })?;
+        let stopped_codex_turn = provider_turn_id.as_deref().filter(|_| {
+            self.provider.is_some() && state.is_some_and(|state| state.config.provider == "codex")
+        });
+        let receipts = if let Some(stopped_turn_id) = stopped_codex_turn {
+            // Write the fence before consuming or destroying provider output.
+            // Only a complete drain and the final atomic state write clear it.
+            let state = self.state.as_mut().expect("state exists");
+            state.stop_receipt_drain_pending = true;
+            state.lifecycle = "reconciliation_required".to_owned();
+            self.save_state()?;
+            let mut provider = self.provider.take().expect("provider exists");
+            if let Err(error) = provider.shutdown() {
+                self.provider = Some(provider);
+                return Err(DurableRunnerError::invalid(format!(
+                    "failed to prove provider termination at the suspension boundary: {error}"
+                )));
+            }
+            provider
+                .drain_shutdown_receipts(stopped_turn_id)
+                .map_err(|error| {
+                    DurableRunnerError::invalid(format!(
+                        "failed to retain Codex shutdown receipts: {error}"
+                    ))
+                })?
+        } else {
+            self.stop_owned_provider().map_err(|error| {
+                DurableRunnerError::invalid(format!(
+                    "failed to prove provider termination at the suspension boundary: {error}"
+                ))
+            })?;
+            Vec::new()
+        };
 
         let identity = self.event_identity()?;
-        let state = self
+        let mut next_state = self
             .state
-            .as_mut()
+            .clone()
             .expect("Codex state remains available after provider termination");
+        let state = &mut next_state;
+        for (method, params) in receipts {
+            let events = normalize_provider_notification(state, &method, &params)?;
+            state.extend_terminal_events(events)?;
+        }
         if state.active_provider_turn_id.is_some() {
             state.settle_active_provider_turn_identity()?;
         }
@@ -4424,7 +4486,9 @@ impl CodexCommandExecutor {
         // deferring the only authorized restart to the successor run.attach.
         state.lifecycle = "prepared".to_owned();
         let provider_termination_receipt = state.provider_termination_receipt.clone();
-        self.save_state()?;
+        state.stop_receipt_drain_pending = false;
+        self.persist_state(&next_state)?;
+        self.state = Some(next_state);
         let mut result = json!({
             "status": if provider_turn_id.is_some() { "stopped" } else { "already_settled" },
             "providerTurnId": provider_turn_id,
@@ -5262,6 +5326,15 @@ impl CodexCommandExecutor {
 
     fn close_session(&mut self) -> Result<CommandExecution, DurableRunnerError> {
         self.stop_owned_provider()?;
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
+            return Err(DurableRunnerError::invalid(
+                "Codex shutdown receipts require explicit reconciliation",
+            ));
+        }
         let state = self
             .state
             .as_mut()
@@ -5371,6 +5444,14 @@ impl CodexCommandExecutor {
         &mut self,
         allow_control: bool,
     ) -> Result<(), DurableRunnerError> {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.stop_receipt_drain_pending)
+        {
+            // Never resume control or dispatch tool requests from a failed drain.
+            return Ok(());
+        }
         // Receipt-limit interruption is autonomous recovery. It must advance
         // even while older durable events await acknowledgement, otherwise a
         // slow or disconnected controller can keep an exhausted provider turn
@@ -6270,7 +6351,10 @@ impl CommandExecutor for CodexCommandExecutor {
         })?;
         state.validate()?;
         Ok(
-            if state.lifecycle == "prepared" && state.active_provider_turn_id.is_none() {
+            if state.lifecycle == "prepared"
+                && state.active_provider_turn_id.is_none()
+                && !state.stop_receipt_drain_pending
+            {
                 TerminalDeliveryReconciliation::CleanupCompleted
             } else {
                 TerminalDeliveryReconciliation::ProviderCleanupPending
@@ -8414,6 +8498,7 @@ done
             descendant_thread_ids: std::collections::BTreeSet::new(),
             settled_provider_turn_filter: DurableReplayFilter::default(),
             receipt_limit_diagnostic_emitted: false,
+            stop_receipt_drain_pending: false,
             receipt_limit_interrupt_pending: false,
             receipt_limit_interrupt_accepted: false,
             receipt_limit_interrupt_attempts: 0,

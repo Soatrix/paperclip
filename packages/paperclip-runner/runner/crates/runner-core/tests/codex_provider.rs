@@ -6368,9 +6368,7 @@ fn durable_stop_does_not_wait_for_a_repeated_interrupt_acknowledgement() {
     // the provider has aborted, but the runner has not polled its terminal.
     let deadline = event_deadline();
     loop {
-        let state: Value =
-            serde_json::from_slice(&fs::read(directory.join("fake-state.json")).unwrap()).unwrap();
-        if state["activeTurnId"].is_null() {
+        if call_count(&directory, "interrupt-receipts-written") == 1 {
             break;
         }
         assert!(
@@ -6408,8 +6406,43 @@ fn durable_stop_does_not_wait_for_a_repeated_interrupt_acknowledgement() {
         prepared["providerProcessGeneration"],
         before["providerProcessGeneration"]
     );
-    assert_eq!(prepared["pendingEvents"], before["pendingEvents"]);
     assert!(prepared["activeProviderTurnId"].is_null());
+    let stopped_bytes = fs::read(&state_path).unwrap();
+    executor
+        .execute(&command("repeat-stop", 6, "turn.stop", json!({})))
+        .unwrap();
+    assert_eq!(fs::read(&state_path).unwrap(), stopped_bytes);
+    executor.shutdown().unwrap();
+    drop(executor);
+    let mut executor =
+        NativeProviderCommandExecutor::with_runner_config(&directory, &runner_config);
+    executor
+        .execute(&command("snapshot", 7, "session.snapshot", json!({})))
+        .unwrap();
+    let mut events = Vec::new();
+    loop {
+        let batch = poll_and_ack(&mut executor).unwrap();
+        if batch.is_empty() {
+            break;
+        }
+        events.extend(batch);
+    }
+    let usage = events
+        .iter()
+        .find(|event| event.event_type == "usage.reported")
+        .expect("stop must preserve provider usage");
+    assert_eq!(usage.payload["cumulative"]["inputTokens"], 12);
+    assert_eq!(usage.payload["cumulative"]["outputTokens"], 3);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == "turn.interrupted")
+            .count(),
+        1
+    );
+    assert!(events
+        .iter()
+        .all(|event| event.event_type != "run.result.proposed"));
     assert_eq!(call_count(&directory, "thread/start"), 1);
     assert_eq!(call_count(&directory, "thread/resume"), 0);
     assert_eq!(call_count(&directory, "turn/start"), 1);

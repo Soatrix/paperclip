@@ -38,3 +38,26 @@ export function recordSidecarShutdownThenQueue(record: () => void, queueShutdown
   queueShutdown();
   return recorded;
 }
+
+/** Release only the serialized acknowledgement wait, never the owned provider
+ * cleanup. Observe late resolution/rejection without allowing it to acknowledge
+ * a turn after shutdown has fenced the command queue. */
+export async function awaitSidecarPromptAcknowledgement(
+  acknowledgement: Promise<void>,
+  shutdown: AbortSignal,
+): Promise<void> {
+  let onShutdown: (() => void) | undefined;
+  try {
+    await Promise.race([
+      acknowledgement,
+      new Promise<never>((_, reject) => {
+        onShutdown = () => reject(shutdown.reason);
+        if (shutdown.aborted) onShutdown();
+        else shutdown.addEventListener("abort", onShutdown, { once: true });
+      }),
+    ]);
+    shutdown.throwIfAborted();
+  } finally {
+    if (onShutdown) shutdown.removeEventListener("abort", onShutdown);
+  }
+}

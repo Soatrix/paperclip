@@ -1,0 +1,155 @@
+name: Soatrix paired image qualification
+on:
+  push:
+    branches: [soatrix/image-qualification]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soatrix-paired-images-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  paired-images:
+    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/soatrix/image-qualification'
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - name: Require exact integration revision qualification before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for workflow in soatrix-reliability.yml backup-checkpoint-qualification.yml; do
+            run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f head_sha="$GITHUB_SHA" -f branch=soatrix/develop -f event=push -f per_page=100 \
+              --jq '.workflow_runs | sort_by(.created_at) | last | select(.status == "completed" and .conclusion == "success") | .id')
+            [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "Missing successful integration run for $workflow at $GITHUB_SHA" >&2; exit 1; }
+            case "$workflow" in
+              soatrix-reliability.yml) job=regression ;;
+              backup-checkpoint-qualification.yml) job=backup-checkpoint ;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" \
+              | jq -e --arg job "$job" '[.jobs[] | select(.name == $job)] | length == 1 and all(.[]; .conclusion == "success" and (.steps | length > 0) and all(.steps[]; .conclusion == "success"))' >/dev/null
+            printf 'Qualified %s: %s/%s/actions/runs/%s\n' "$workflow" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$run_id" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e
+      - name: Reclaim unused toolchains on the disposable hosted VM
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Build both images from the checkout and bind the runner target to the server
+        run: |
+          set -euo pipefail
+          # Hash the exact Docker-filtered context, not the host checkout.
+          # The latter can include files excluded by .dockerignore.
+          identity_dir="$RUNNER_TEMP/runner-identity"
+          docker buildx build --platform linux/amd64 --target runner-artifacts-identity \
+            --output "type=local,dest=$identity_dir" .
+          inputs=$(jq -er '.digest | select(type == "string" and test("^[0-9a-f]{64}$"))' \
+            "$identity_dir/runner-image-identity.json")
+          printf 'Docker-context runner inputs: %s\n' "$inputs"
+          cat > "$RUNNER_TEMP/paired.hcl" <<EOF
+          group "default" { targets = ["runner", "server"] }
+          target "runner" {
+            context = "."
+            target = "runner-artifacts"
+            platforms = ["linux/amd64"]
+            args = { PAPERCLIP_RUNNER_SOURCE_REVISION = "$GITHUB_SHA", PAPERCLIP_RUNNER_IMAGE_PUBLICATION = "1" }
+            labels = { "org.opencontainers.image.revision" = "$GITHUB_SHA", "org.opencontainers.image.source" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" }
+            tags = ["soatrix-runner:test"]
+          }
+          target "server" {
+            context = "."
+            target = "production"
+            platforms = ["linux/amd64"]
+            contexts = { runner-artifacts = "target:runner" }
+            args = { PAPERCLIP_BUILD_COMMIT = "$GITHUB_SHA", PAPERCLIP_RUNNER_EXPECT_INPUTS_DIGEST = "$inputs" }
+            labels = { "org.opencontainers.image.revision" = "$GITHUB_SHA", "org.opencontainers.image.source" = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" }
+            tags = ["soatrix-server:test"]
+          }
+          EOF
+          docker buildx bake --file "$RUNNER_TEMP/paired.hcl" --load \
+            --metadata-file "$RUNNER_TEMP/paired-build-metadata.json"
+      - name: Verify embedded provider pack, authenticated boot and shutdown
+        run: |
+          set -euo pipefail
+          docker create --name runner soatrix-runner:test /unused
+          docker cp runner:/provider-pack/provider-pack.json "$RUNNER_TEMP/runner-pack.json"
+          docker network create smoke
+          docker run --detach --network smoke --name db -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=smoke postgres:18
+          for attempt in {1..30}; do
+            if docker exec db pg_isready -U postgres -d smoke; then break; fi
+            sleep 2
+          done
+          docker run --detach --network smoke --name server -p 127.0.0.1:3100:3100 \
+            -e DATABASE_URL=postgresql://postgres:fixture@db/smoke \
+            -e PAPERCLIP_DEPLOYMENT_MODE=authenticated -e PAPERCLIP_PUBLIC_URL=http://localhost:3100 \
+            -e PAPERCLIP_MIGRATION_AUTO_APPLY=true -e HOST=0.0.0.0 -e PORT=3100 \
+            -e BETTER_AUTH_SECRET="$(openssl rand -hex 32)" soatrix-server:test
+          docker cp server:/opt/paperclip-runner/provider-pack/provider-pack.json "$RUNNER_TEMP/server-pack.json"
+          cmp "$RUNNER_TEMP/runner-pack.json" "$RUNNER_TEMP/server-pack.json"
+          for attempt in {1..120}; do
+            if curl -fsS --max-time 3 http://localhost:3100/api/health | jq -e '.status == "ok" and .deploymentMode == "authenticated"'; then break; fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' server)" != true ]]; then break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:3100/api/health | jq -e '.status == "ok" and .deploymentMode == "authenticated"'
+          docker stop --time 45 server
+          code=$(docker inspect --format '{{.State.ExitCode}}' server)
+          [[ "$code" == 0 || "$code" == 143 ]]
+
+      - name: Publish only the smoke-tested pair under unique commit-specific tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          # A distinct run/attempt suffix avoids replacing an earlier candidate.
+          # No mutable stable/latest tag is published.
+          tag="rc-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          publish() {
+            local image="$1" repository="$2" target="$3" local_id digest config
+            local reference="$repository:$tag"
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ]]
+            [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+            # Use structured Buildx export metadata, not human-oriented push
+            # output. The manifest digest and config digest are distinct.
+            digest=$(jq -er --arg target "$target" '.[$target]["containerimage.digest"] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/paired-build-metadata.json")
+            config=$(jq -er --arg target "$target" '.[$target]["containerimage.config.digest"] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/paired-build-metadata.json")
+            local_id=$(docker image inspect --format '{{.Id}}' "$image")
+            printf '%s: local=%s manifest=%s config=%s\n' "$target" "$local_id" "$digest" "$config" >&2
+            [[ "$local_id" == "$config" || "$local_id" == "$digest" ]] || { echo "::error::Loaded $target does not match build metadata" >&2; return 1; }
+            docker tag "$image" "$reference"
+            docker push "$reference" >&2
+            # Require the pushed tag to resolve to the exact built manifest
+            # and its config; an index or a changed manifest fails closed.
+            docker buildx imagetools inspect --raw "$reference" > "$RUNNER_TEMP/tag-manifest.json"
+            docker buildx imagetools inspect --raw "$repository@$digest" > "$RUNNER_TEMP/digest-manifest.json"
+            cmp "$RUNNER_TEMP/tag-manifest.json" "$RUNNER_TEMP/digest-manifest.json" || { echo "::error::Registry tag differs from the built $target digest" >&2; return 1; }
+            jq -e --arg id "$config" '.config.digest == $id and (.layers | length > 0)' "$RUNNER_TEMP/digest-manifest.json" >/dev/null || { echo "::error::Registry $target manifest does not bind the built config" >&2; return 1; }
+            printf '%s@%s\n' "$repository" "$digest"
+          }
+          runner=$(publish soatrix-runner:test ghcr.io/soatrix/paperclip-runner runner)
+          server=$(publish soatrix-server:test ghcr.io/soatrix/paperclip server)
+          jq -n --arg source "$GITHUB_SHA" --arg tag "$tag" --arg runner "$runner" --arg server "$server" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{sourceRevision:$source, tag:$tag, platform:"linux/amd64", runner:$runner, server:$server, qualificationRun:$run}' \
+            > "$RUNNER_TEMP/paired-release.json"
+          {
+            printf '### Qualified release-candidate pair\n\n'
+            printf 'Source: `%s`\n\nRunner: `%s`\n\nServer: `%s`\n' "$GITHUB_SHA" "$runner" "$server"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach digest-pinned release receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: soatrix-paired-release
+          path: ${{ runner.temp }}/paired-release.json
+          if-no-files-found: error

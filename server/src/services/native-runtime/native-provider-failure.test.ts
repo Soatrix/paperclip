@@ -20,6 +20,29 @@ const terminal: PrpTerminalState = {
 const observation = () => createNativeProviderFailureObservation({ kind: "codex", model });
 
 describe("native provider failure observation", () => {
+  it.each([
+    ["rate_limit", "transient"],
+    ["quota_exhausted", "requires_action"],
+    ["overloaded", "transient"],
+    ["model_unavailable", "requires_action"],
+  ] as const)("does not grant turn recovery authority to a startup-phase %s receipt", (category, retryability) => {
+    const observed = createNativeProviderFailureObservation({ kind: "acpx", agent: "antigravity", model });
+    const providerFailure = { schema: "paperclip.provider-failure.v1", provider: "antigravity",
+      phase: "startup", category, message: "Fixture startup refusal", retryability };
+    const input = { ...event, payload: { status: "failed", error: { providerFailure } } };
+    observed.observe(input);
+    expect(nativeProviderUsageLimitFromEvent(input)).toBe(false);
+    expect(observed.forTerminal("turn", terminal)).toBeNull();
+    expect(observed.providerFailureForTerminal("turn", terminal)).toBeNull();
+    // The malformed receipt must not shadow a later correctly typed turn receipt.
+    const turnFailure = { ...providerFailure, phase: "turn" };
+    const valid = { ...input, sourceEventId: "valid-turn", sourceSeq: 2,
+      payload: { status: "failed", error: { providerFailure: turnFailure } } };
+    observed.observe(valid);
+    expect(observed.providerFailureForTerminal("turn", terminal)).toEqual(turnFailure);
+    expect(nativeProviderUsageLimitFromEvent(valid)).toBe(category === "rate_limit" || category === "quota_exhausted");
+    expect(Boolean(observed.forTerminal("turn", terminal))).toBe(category === "overloaded" || category === "model_unavailable");
+  });
   it.each(["acpx", "codex", "opencode"])("retains a typed explanation for %s without granting recovery authority", kind => {
     const observed = createNativeProviderFailureObservation({ kind });
     const providerFailure = { schema: "paperclip.provider-failure.v1", provider: "new-provider", phase: "turn",
@@ -380,4 +403,51 @@ describe("an accepted finish followed by a provider refusal", () => {
     expect(outlives({ category: "overloaded", retryability: "transient" }, { ...done, reportedWorkDisposition: "needs_review" })).toBe(false);
     expect(outlives({ category: "overloaded", retryability: "transient" }, { ...done, runTerminalState: "cancelled", turnTerminalState: "cancelled" })).toBe(false);
   });
+});
+
+describe("unobserved provider terminal", () => {
+  it.each(["opencode_server_exited", "opencode_event_stream_lost"])(
+    "retains only local diagnostic fields for %s, never provider refusal authority", code => {
+      const observed = createNativeProviderFailureObservation({ kind: "opencode", model });
+      const input: PrpEvent = { ...event, payload: { status: "failed", providerTerminalObserved: false, error: {
+        code, message: "private transport prose", opencodeFailure: { kind: "connection_failed", connectionError: "ECONNRESET", detail: "private" },
+        providerFailure: { schema: "paperclip.provider-failure.v1", provider: "openrouter", phase: "turn",
+          category: "model_unavailable", message: "private provider prose", retryability: "requires_action", httpStatus: 400 },
+      } } };
+      observed.observe({ ...input, sourceKind: "control_plane" });
+      expect(observed.unclassifiedTurnFailure("turn", terminal)).toBeNull();
+      observed.observe({ ...input, eventType: "turn.completed" });
+      expect(observed.unclassifiedTurnFailure("turn", terminal)).toBeNull();
+      observed.observe(input);
+      const diagnostic = observed.unclassifiedTurnFailure("turn", terminal);
+      expect(diagnostic).toEqual({ provider: "opencode", category: "turn_failed", runnerFailureCode: code,
+        streamFailure: "connection_failed", connectionError: "ECONNRESET" });
+      expect(readNativeTurnFailureDiagnostic(diagnostic)).toEqual(diagnostic);
+      expect(nativeProviderUsageLimitFromEvent(input)).toBe(false);
+      expect(observed.forTerminal("turn", terminal)).toBeNull();
+      expect(observed.providerFailureForTerminal("turn", terminal)).toBeNull();
+      expect(observed.unclassifiedTurnFailure("other-turn", terminal)).toBeNull();
+    },
+  );
+  it("does not infer an unobserved Codex capacity refusal from transport loss", () => {
+    const observed = observation();
+    observed.observe({ ...event, payload: { status: "failed", providerTerminalObserved: false,
+      error: { codexErrorInfo: "serverOverloaded" } } });
+    expect(observed.forTerminal("turn", terminal)).toBeNull();
+    expect(observed.providerFailureForTerminal("turn", terminal)).toBeNull();
+    expect(observed.unclassifiedTurnFailure("turn", terminal)).toBeNull();
+  });
+
+  it.each(["rate_limit", "quota_exhausted", "overloaded", "model_unavailable"])(
+    "does not infer provider recovery authority from an uncertain %s terminal", category => {
+      const observed = createNativeProviderFailureObservation({ kind: "acpx", agent: "antigravity", model: "m" });
+      const input: PrpEvent = { ...event, payload: { status: "failed", providerTerminalObserved: false, error: { providerFailure: {
+        schema: "paperclip.provider-failure.v1", provider: "antigravity", phase: "turn", category,
+        message: "Fixture uncertain provider outcome", retryability: "transient",
+      } } } };
+      observed.observe(input);
+      expect(nativeProviderUsageLimitFromEvent(input)).toBe(false);
+      expect(observed.forTerminal("turn", terminal)).toBeNull();
+      expect(observed.providerFailureForTerminal("turn", terminal)).toBeNull();
+    });
 });

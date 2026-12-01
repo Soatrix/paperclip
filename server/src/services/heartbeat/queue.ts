@@ -33,7 +33,7 @@ import { notifyScheduledRetryCancellation } from "../scheduled-retry-cancellatio
 import { notifyChatResponseAvailability } from "../chat-response-availability.js";
 import { notifyChatInboundWakeNotices } from "../chat-inbound-wake-notice-notifications.js";
 import { notifyChatRunMilestones } from "../chat-run-milestone-notifications.js";
-import { assertTaskRetryConversationAllowed, readTaskRetryIntent, readTaskRetryBoardMessageOrigin, retireSupersededTaskRetry, taskRetryMutationAllowed } from "../task-retry.js";
+import { assertTaskRetryConversationAllowed, automaticTaskRetryRefusal, readTaskRetryIntent, readTaskRetryBoardMessageOrigin, retireSupersededTaskRetry, taskRetryMutationAllowed } from "../task-retry.js";
 import { insertIssueComment } from "../issue-comment-writes.js";
 import { withExternalAdmissionGuard, assertNoExternalOverlap } from "../../modules/external-agents/index.js";
 import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
@@ -2273,6 +2273,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       .orderBy(asc(agentWakeupRequests.updatedAt)).limit(50);
     const releasedNativeSources = new Set<string>();
     for (const { wake } of strandedQueues) {
+      if (wake.payload?.automaticRetryInputHold) continue;
       const ownerWake = isDependencyResolvedWakePayload(wake.payload) || isAssignmentWakePayload(wake.payload)
         || wake.payload?.mutation === "annotation_reaction";
       if (!ownerWake && !queuedCommentIdsFromWakePayload(wake.payload).length &&
@@ -3592,6 +3593,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             const isAnnotationQuestionReceipt = isHumanAnnotationQuestionWake()
               && pending?.payload?.mutation === "annotation_reaction"
               && readNonEmptyString(pending.payload.annotationCommentId) === readNonEmptyString(enrichedContextSnapshot.annotationCommentId);
+            // An exact server-owned inbound resume must reach its live
+            // authorization callback below, which checks the explicit Retry
+            // and clears the hold under this issue lock. Generic wakes and
+            // failed-run replay still cannot cross this boundary.
+            if (pending?.payload?.automaticRetryInputHold &&
+                !(durableRequest?.resumeDeferred && !durableRequest.failedRunRetry &&
+                  durableRequest.id === pending.id && durableRequest.commentId === wakeCommentId &&
+                  durableRequest.requestedByActorType === "user" &&
+                  durableRequest.requestedByActorId === pending.requestedByActorId)) return { kind: "deferred" as const };
             if (!pending || (!opts.taskRetryRequestId && !isAnnotationQuestionReceipt && !(wakeCommentId && queuedCommentIdsFromWakePayload(pending.payload).includes(wakeCommentId)) &&
                 !(opts.queuedCommentInterruptId && await readQueuedInteractionResponse(tx as unknown as Db,
                   agent.companyId, issueId, pending.payload)))) {
@@ -3618,6 +3628,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               if (!await taskRetryMutationAllowed(tx as unknown as Db, { companyId: agent.companyId, issueId,
                 actorId: retry.actorId, actorSource: retry.actorSource }))
                 return declineRetry("retry_authority_denied", "The user who requested Retry can no longer change this task.");
+              // A saved automatic intent is not a new Board instruction. Late
+              // runner receipts or operator Stops can invalidate its admission.
+              if (retry.initiatedBy) {
+                const refusal = await automaticTaskRetryRefusal(tx as unknown as Db, {
+                  companyId: agent.companyId, sourceRunId: retry.sourceRunId,
+                });
+                if (refusal) return declineRetry(refusal.code, refusal.message);
+              }
               if (retry.boardMessageOrigin) {
                 const origin = await readTaskRetryBoardMessageOrigin(tx as unknown as Db, { companyId: agent.companyId,
                   issueId, agentId, sourceRunId: retry.sourceRunId, actorId: retry.actorId });
@@ -3768,6 +3786,16 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             if (issueId !== durableRequest.issueId)
               throw new Error("chat_inbound_wakeup_binding_denied");
             await durableRequest.authorize(tx as unknown as Db);
+            if (executionWaitRequestId === durableRequest.id) {
+              // Authorization is not itself proof that a hold was released.
+              // Re-read the exact receipt before normal queue admission.
+              const [authorizedReceipt] = await tx.select({ payload: agentWakeupRequests.payload })
+                .from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, agent.companyId),
+                  eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.id, durableRequest.id),
+                  eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId)));
+              if (authorizedReceipt?.payload?.automaticRetryInputHold)
+                return { kind: "deferred" as const };
+            }
             if (opts.taskRetryRequestId) {
               const [retryWake] = await tx.select().from(agentWakeupRequests).where(and(
                 eq(agentWakeupRequests.companyId, agent.companyId), eq(agentWakeupRequests.id, opts.taskRetryRequestId),

@@ -25,6 +25,8 @@ const staleDispatchReconciliationExemptions = {
   issue_in_backlog: true,
   // This code requires its own executionWait receipt in pre-dispatch-execution-wait.ts.
   execution_reconciliation_required: false,
+  // Automatic Retry refusal may follow accounting admission; retain reconciliation evidence.
+  automatic_retry_dispatch_refused: false,
 } satisfies Record<QueuedRunStalenessErrorCode, boolean>;
 const staleDispatchErrorCodes = Object.entries(staleDispatchReconciliationExemptions)
   .filter(([, exempt]) => exempt).map(([errorCode]) => errorCode);

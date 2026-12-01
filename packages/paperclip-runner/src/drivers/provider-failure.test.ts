@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readProviderFailure } from "../contracts/provider-failure.generated.js";
-import { acpxProviderFailure, acpxTerminalResult } from "./acpx/provider-failure.js";
+import { acpxProviderFailure, acpxTerminalResult, acpxTypedTerminalSessionFailure } from "./acpx/provider-failure.js";
 import { codexProviderFailure } from "./codex/provider-failure.js";
 import { openCodeProviderFailure } from "./opencode/provider-failure.js";
 import { createProviderFailure, providerFailureFromError } from "./provider-failure.js";
@@ -77,6 +77,48 @@ describe("provider failure boundary", () => {
     // The thrown form of the same terminal is classified the same way.
     expect(acpxProviderFailure(new Error(generic), "claude", "turn", {}, false, { category: "limit", title: "Claude is temporarily rate limited." }))
       .toMatchObject({ category: "rate_limit", message: `${generic}\nClaude is temporarily rate limited.` });
+  });
+
+  describe("Claude ACP typed terminal rate-limit recovery", () => {
+    const failed = { status: "failed", error: { code: "RUNTIME", message: "ACP agent reported a terminal limit failure." } };
+    const meta = (category: string, title: string, actions: unknown, severity = "error") =>
+      ({ jetbrains: { air: { version: 1, sessionFailure: { severity, category, title, actions } } } });
+    const settle = (agent: string, category: string, title: string, actions: unknown) =>
+      acpxTerminalResult(failed, agent, {}, acpxTypedTerminalSessionFailure(meta(category, title, actions)) ?? undefined);
+
+    it("retains the pinned adapter's rate-limited recovery action even with opaque provider wording", () => {
+      const receipt = acpxTypedTerminalSessionFailure(meta("limit", "Local fixture capacity exhausted", ["retry"]));
+      expect(receipt).toMatchObject({ category: "limit", actions: ["retry"] });
+      expect(acpxTerminalResult(failed, "claude", {}, receipt ?? undefined)).toMatchObject({ error: {
+        providerFailure: { provider: "anthropic", phase: "turn", category: "rate_limit" } } });
+    });
+
+    it("reads the HTTP status in a typed terminal title instead of losing it behind generic ACPX prose", () => {
+      expect(settle("claude", "service", "API Error: 429 Local fixture capacity exhausted", ["retry"])).toMatchObject({ error: {
+        providerFailure: { category: "rate_limit", httpStatus: 429 } } });
+    });
+
+    it.each([
+      ["claude", "limit", ["new_session"]],
+      ["claude", "limit", []],
+      ["claude", "limit", ["retry", "new_session"]],
+      ["claude", "limit", ["retry", "unrecognized"]],
+      ["claude", "limit", "retry"],
+      ["claude", "service", ["retry"]],
+      ["codex", "limit", ["retry"]],
+    ] as const)("does not infer a rate limit from %s %s %j", (agent, category, actions) => {
+      expect(settle(agent, category, "Opaque terminal failure", actions)).toMatchObject({ error: {
+        providerFailure: { category: "unknown" } } });
+    });
+
+    it("does not upgrade retry warnings or override explicit quota evidence", () => {
+      expect(acpxTypedTerminalSessionFailure(meta("limit", "Local fixture capacity exhausted", ["retry"], "warning"))).toBeNull();
+      expect(settle("claude", "limit", "Claude has no available quota", ["retry"])).toMatchObject({ error: {
+        providerFailure: { category: "quota_exhausted" } } });
+      const receipt = acpxTypedTerminalSessionFailure(meta("limit", "Local fixture capacity exhausted", ["retry"]));
+      expect(acpxProviderFailure({ code: -32603, message: "Internal error", data: { errorKind: "billing_error", status: 429 } },
+        "claude", "turn", {}, true, receipt ?? undefined)).toMatchObject({ category: "quota_exhausted", httpStatus: 429 });
+    });
   });
 
   it("classifies Claude's rejection of the selected model as an unavailable model", () => {

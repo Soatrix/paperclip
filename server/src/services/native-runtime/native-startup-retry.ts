@@ -6,6 +6,7 @@ import { logger } from "../../middleware/logger.js";
 import { infrastructureRetryDelayMs, PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS } from "../system-recovery-state.js";
 import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "../provider-quota-reset.js";
 import { ANTIGRAVITY_CLI_QUOTA_SCOPE } from "../antigravity-swarm-refusal.js";
+import { resolveRateLimitDeadline } from "./provider-rate-limit-deadline.js";
 
 /** Categories that report an exhausted account or request allowance. */
 const PROVIDER_LIMIT_CATEGORIES = ["rate_limit", "quota_exhausted"];
@@ -21,9 +22,12 @@ function limitEvidence(failure: ProviderFailure | null, observedAt: Date, source
   if (!failure || !PROVIDER_LIMIT_CATEGORIES.includes(failure.category)) return null;
   if (isProviderQuotaActionRequired({ resultJson: { providerFailure: failure } }, observedAt)) return null;
   const retryAt = failure.retryAt ? Date.parse(failure.retryAt) : Number.NaN;
-  if (Number.isFinite(retryAt)) return { resetAt: retryAt, resetReported: true, category: failure.category, sourceRunId };
   // ACP harnesses report the reset only in the provider's own wording.
-  const clockReset = parseProviderQuotaClockReset(failure.message, observedAt);
+  const clockReset = Number.isFinite(retryAt) ? new Date(retryAt) : parseProviderQuotaClockReset(failure.message, observedAt);
+  if (failure.category === "rate_limit") {
+    const deadline = resolveRateLimitDeadline(clockReset, observedAt, PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS);
+    return { resetAt: deadline.resetAt.getTime(), resetReported: !deadline.estimated, category: failure.category, sourceRunId };
+  }
   return clockReset
     ? { resetAt: clockReset.getTime(), resetReported: true, category: failure.category, sourceRunId }
     : { resetAt: observedAt.getTime() + PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS, resetReported: false, category: failure.category, sourceRunId };

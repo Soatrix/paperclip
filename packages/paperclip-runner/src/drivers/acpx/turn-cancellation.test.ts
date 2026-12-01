@@ -100,3 +100,25 @@ it("drains ordinary output even when its normal result is already settled", asyn
   await iterator.return?.();
   await expect(f.turn.result).resolves.toEqual({ status: "completed" });
 });
+
+it("coalesces concurrent and repeated Stop requests into one owned cancellation and retirement", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const first = f.turn.cancel({ reason: "first stop" });
+  const second = f.turn.cancel({ reason: "second stop" });
+  let settled = false;
+  void f.turn.result.then(() => { settled = true; });
+  await vi.advanceTimersByTimeAsync(20);
+  expect(f.cancel).toHaveBeenCalledExactlyOnceWith({ reason: "first stop" });
+  expect(f.close).toHaveBeenCalledExactlyOnceWith("first stop");
+  expect(settled).toBe(false);
+  const third = f.turn.cancel({ reason: "third stop" });
+  f.cleanup.resolve();
+  await Promise.all([first, second, third]);
+  await expect(f.turn.result).resolves.toEqual({
+    status: "cancelled", stopReason: "cancelled_after_runtime_close",
+  });
+  await f.turn.cancel({ reason: "late stop" });
+  expect(f.cancel).toHaveBeenCalledTimes(1);
+  expect(f.close).toHaveBeenCalledTimes(1);
+});

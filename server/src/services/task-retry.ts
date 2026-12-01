@@ -4,11 +4,13 @@ import { notifyExternalConversationSettlement } from "./external-conversation-se
 import { writeExecutionControl } from "./execution-control-notifications.js";
 import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { z } from "zod";
-import { userStopBoundaryAt } from "./run-cancellation.js";
+import { recordedUserStop, userStopBoundaryAt } from "./run-cancellation.js";
+import { hasRecordedUserStopRequest } from "./acknowledged-native-stop.js";
+import { readPersistedNativeUnobservedTerminal } from "./native-runtime/native-provider-failure-evidence.js";
 import { readWorkspaceRecovery } from "./workspace-recovery-receipt.js";
 import { randomUUID } from "node:crypto";
 import { taskRetryRunAncestry } from "./recovery-run-ancestry.js";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { agentWakeupRequests, chatActions, chatConversations, chatEndpoints, heartbeatRuns, issues, issueComments, runIdentityContexts, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { conflict, forbidden, notFound, HttpError } from "../errors.js";
 import { persistActivity } from "./activity-log.js";
@@ -22,7 +24,7 @@ import { adapterExecutionControls } from "./adapter-execution-control.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
 import { deferredChatInputPredicate, resumeDeferredChatWake, unadmittedChatWakeupCondition } from "./durable-chat-wakeup.js";
 import { notifyDeferredExecutionWork } from "./deferred-execution-notifications.js";
-import { hasPendingRunCleanup } from "./execution-blocker.js";
+import { getExecutionBlocker, hasPendingRunCleanup } from "./execution-blocker.js";
 import { liveExecutionOwnerCondition, taskAttemptCondition } from "./task-retry-eligibility.js";
 import { undeliveredContinuation } from "./fresh-continuation-retry-fold.js";
 import { PersistedExecutionWaitRefusal } from "./deferred-execution-wait.js";
@@ -65,7 +67,8 @@ export type TaskRetryIntent = z.infer<typeof taskRetryIntentSchema>;
  * not the task's shared state, prevents it from starting; a click by a user
  * with access replaces it. An edited saved board message
  * (`retry_source_changed`) is terminal: only new input continues. */
-export const DECLINED_TASK_RETRY_REASONS = ["retry_authority_denied"] as const;
+export const DECLINED_TASK_RETRY_REASONS = ["retry_authority_denied",
+  "automatic_retry_user_stop", "automatic_retry_provider_outcome_unknown"] as const;
 export function isDeclinedTaskRetry(payload: Record<string, unknown> | null | undefined) {
   const wait = payload?.executionWait;
   const reason = wait && typeof wait === "object" && !Array.isArray(wait) ? (wait as Record<string, unknown>).reason : null;
@@ -288,6 +291,46 @@ export async function requestTaskRetry(input: TaskRetryRequest) {
   }
 }
 
+/** Automatic Retry is not a fresh operator instruction. Re-read the exact
+ * source under the issue-first/run lock order, using canonical runner evidence.
+ * The caller must hold the issue lock and keep this transaction through admission. */
+export async function automaticTaskRetryRefusal(db: Db, input: {
+  companyId: string; sourceRunId: string; expectedStatus?: string;
+}) {
+  const [source] = await db.select({
+    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
+    runtimeMode: heartbeatRuns.runtimeMode, nativeSessionId: heartbeatRuns.nativeSessionId,
+    runnerInstanceId: heartbeatRuns.runnerInstanceId,
+    status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
+  }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId),
+    eq(heartbeatRuns.id, input.sourceRunId))).for("update");
+  if (!source || (input.expectedStatus !== undefined && source.status !== input.expectedStatus))
+    return { code: "automatic_retry_source_changed", message: "The source run changed before automatic Retry." };
+  return automaticTaskRetrySourceRefusal(db, source);
+}
+
+/** Reuse the same evidence when the chat authorization path already holds
+ * the exact source run's share lock under the issue lock. */
+export async function automaticTaskRetrySourceRefusal(db: Db, source: Pick<typeof heartbeatRuns.$inferSelect,
+  "id" | "companyId" | "runtimeMode" | "nativeSessionId" | "runnerInstanceId" | "status" | "resultJson">) {
+  if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
+    return { code: "automatic_retry_user_stop",
+      message: "Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue." };
+  // A refused successor never started provider work, but its cancellation
+  // must not launder the original automatic Retry into a new safe source.
+  const refusal = source.resultJson?.automaticRetryDispatchRefusal as Record<string, unknown> | undefined;
+  if (source.status === "cancelled" && source.resultJson?.stopReason === "automatic_retry_dispatch_refused") {
+    if (refusal?.automaticRetryRefusal === "automatic_retry_user_stop")
+      return { code: "automatic_retry_user_stop", message: "Automatic Retry was refused after operator Stop. Retry explicitly to continue." };
+    return { code: "automatic_retry_provider_outcome_unknown",
+      message: "Automatic Retry was refused before provider handoff. Reconcile the original execution before explicitly retrying." };
+  }
+  if (await readPersistedNativeUnobservedTerminal(db, source))
+    return { code: "automatic_retry_provider_outcome_unknown",
+      message: "Automatic Retry cannot replay a provider turn whose outcome is unknown. Reconcile saved work and external effects before explicitly retrying." };
+  return null;
+}
+
 function admitTaskRetry(input: TaskRetryRequest) {
   return writeExecutionControl(input.db, DELIVERY_QUEUES.workspaceRecovery, async tx => {
     const db = tx as unknown as Db;
@@ -319,6 +362,14 @@ function admitTaskRetry(input: TaskRetryRequest) {
     if (["done", "cancelled"].includes(issue.status) || !issue.assigneeAgentId || !latest ||
         latest.agentId !== issue.assigneeAgentId || input.observedRunId !== latest.id) {
       return { requestId: null, accepted: false, stale: true, observedRunId: latest?.id ?? null, chatActionId: undefined };
+    }
+    // Automatic recovery is not a new user instruction. Re-read the source
+    // under the run lock (after the issue lock) before creating a Retry receipt.
+    // A provider failure can settle as failed after an operator requested Stop.
+    if (input.initiatedBy) {
+      const refusal = await automaticTaskRetryRefusal(db, { companyId: issue.companyId,
+        sourceRunId: latest.id, expectedStatus: latest.status });
+      if (refusal) throw conflict(refusal.message, { code: refusal.code });
     }
     if (input.retryAction === "move_forward" && !["queued", "running"].includes(latest.status) &&
         !(await undeliveredContinuation(tx, { companyId: issue.companyId, issueId: issue.id })))
@@ -436,11 +487,31 @@ function admitTaskRetry(input: TaskRetryRequest) {
       ? await readTaskRetryBoardMessageOrigin(db, { companyId: issue.companyId,
         issueId: issue.id, agentId: issue.assigneeAgentId, sourceRunId: latest.id, actorId: input.actorId }) : null;
     if (boardMessageOrigin) intent.boardMessageOrigin = boardMessageOrigin;
-    if (chat && !active && latest.status === "succeeded") {
+    // A deliberate click can select the sender's preserved independent input,
+    // even though the previous automatic execution never reached the provider.
+    // Do not release the hold here: the live inbound owner must reauthorize it.
+    if (chat && !active && !busy && !input.initiatedBy) {
+      const [held] = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, issue.companyId), eq(agentWakeupRequests.agentId, issue.assigneeAgentId),
+        eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId),
+        eq(agentWakeupRequests.requestedByActorType, "user"), eq(agentWakeupRequests.requestedByActorId, input.actorId),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issue.id}`,
+        sql`${agentWakeupRequests.payload}#>>'{automaticRetryInputHold,retryActionId}' is not null`,
+        deferredChatInputPredicate(db),
+      )).orderBy(asc(agentWakeupRequests.requestedAt), asc(agentWakeupRequests.id)).limit(1).for("update");
+      if (held) {
+        if (!await taskRetryMutationAllowed(db, { companyId: issue.companyId, issueId: issue.id,
+          actorId: input.actorId, actorSource: intent.actorSource })) throw forbidden("Retry is not authorized for this task.");
+        intent.queuedChatRequestId = held.id;
+        await notifyDeferredExecutionWork(tx, { companyId: issue.companyId, requestId: id });
+      }
+    }
+    if (chat && !active && !intent.queuedChatRequestId && latest.status === "succeeded") {
       const [savedInput] = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
         eq(agentWakeupRequests.companyId, issue.companyId), eq(agentWakeupRequests.agentId, issue.assigneeAgentId),
         eq(agentWakeupRequests.status, "deferred_issue_execution"), sql`${agentWakeupRequests.runId} is null`,
         sql`${agentWakeupRequests.payload}->>'issueId' = ${issue.id}`, deferredChatInputPredicate(db),
+        sql`${agentWakeupRequests.payload}->'automaticRetryInputHold' is null`,
       )).orderBy(desc(agentWakeupRequests.requestedAt), desc(agentWakeupRequests.id)).limit(1).for("update");
       // A completed turn stays history. Only independently admitted input can
       // continue, with its original identity and current inbound authorization.
@@ -514,6 +585,22 @@ function admitTaskRetry(input: TaskRetryRequest) {
           actionId: action.id }, previous, next);
       }
     }
+    // A fresh authorized Board click may release only that person's held
+    // input from this exact refused successor, never an automatic hook.
+    if (!input.initiatedBy && !active && !busy && !chat && latest.status === "cancelled" &&
+        latest.resultJson?.stopReason === "automatic_retry_dispatch_refused" &&
+        await taskRetryMutationAllowed(db, { companyId: issue.companyId, issueId: issue.id,
+          actorId: input.actorId, actorSource: intent.actorSource })) {
+      await tx.update(agentWakeupRequests).set({
+        payload: sql`${agentWakeupRequests.payload} - 'automaticRetryInputHold' - 'executionWait'`,
+        updatedAt: new Date(),
+      }).where(and(eq(agentWakeupRequests.companyId, issue.companyId),
+        eq(agentWakeupRequests.agentId, issue.assigneeAgentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
+        isNull(agentWakeupRequests.runId), eq(agentWakeupRequests.requestedByActorType, "user"),
+        eq(agentWakeupRequests.requestedByActorId, input.actorId),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issue.id}`,
+        sql`${agentWakeupRequests.payload}#>>'{automaticRetryInputHold,refusedRunId}' = ${latest.id}`));
+    }
     await persistActivity(db, { companyId: issue.companyId, ...automaticRetryActor(input),
       action: "issue.retry_requested", entityType: "issue", entityId: issue.id, runId: latest.id,
       details: { requestId: active?.id ?? id, sourceRunId: latest.id, attachedToExistingWork: Boolean(active || busy),
@@ -528,11 +615,22 @@ function admitTaskRetry(input: TaskRetryRequest) {
 async function taskHasUnadmittedChatInput(db: Db, input: { companyId: string; issueId: string; agentId: string; failedRunId: string }) {
   const [held] = await db.select({ id: issues.id }).from(issues).where(and(eq(issues.id, input.issueId),
     eq(issues.companyId, input.companyId), unadmittedChatWakeupCondition(issues.id, issues.companyId))).limit(1);
-  return Boolean(held) || Boolean((await selectTaskRetryInput(db, input))?.sourceActionIds.length);
+  const [heldInbound] = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, input.companyId), eq(agentWakeupRequests.agentId, input.agentId),
+    eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId),
+    sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`,
+    sql`${agentWakeupRequests.payload}#>>'{automaticRetryInputHold,retryActionId}' is not null`,
+    deferredChatInputPredicate(db),
+  )).limit(1);
+  return Boolean(held) || Boolean(heldInbound) || Boolean((await selectTaskRetryInput(db, input))?.sourceActionIds.length);
 }
 
 async function continueRefusedTaskChatRetry(db: Db, wake: typeof agentWakeupRequests.$inferSelect,
   intent: TaskRetryIntent, chat: typeof chatActions.$inferSelect) {
+  // A late safety refusal requires a new deliberate instruction; do not turn
+  // a previously joined click into a generic saved-work replay.
+  if (chat.result?.automaticRetryRefusal === "automatic_retry_user_stop" ||
+      chat.result?.automaticRetryRefusal === "automatic_retry_provider_outcome_unknown") return false;
   if (intent.canonicalIntentId || intent.queuedChatRequestId || intent.generationId !== wake.id ||
       wake.requestedByActorType !== "user" || wake.requestedByActorId !== intent.actorId ||
       !wake.idempotencyKey?.startsWith("task-retry:") || chat.status !== "failed" ||
@@ -626,6 +724,80 @@ export async function settleRefusedTaskChatRetry(db: Db, chat: typeof chatAction
   await db.update(agentWakeupRequests).set({ status: "failed", finishedAt: new Date(), updatedAt: new Date() }).where(unadmitted);
 }
 
+/** A preserved connected message is an independent request, not permission
+ * to repeat the original uncertain turn. Require a new exact manual Retry,
+ * original refusal lineage, current task authority and settled ownership.
+ * The live inbound owner calls this again inside its admission transaction. */
+export async function heldChatRetryReleaseState(db: Db, input: {
+  companyId: string; issueId: string; agentId: string; requestId: string; intentId: string;
+}): Promise<"ready" | "waiting" | "denied"> {
+  const [issue] = await db.select().from(issues).where(and(eq(issues.companyId, input.companyId),
+    eq(issues.id, input.issueId))).for("update");
+  if (!issue || issue.assigneeAgentId !== input.agentId || ["done", "cancelled"].includes(issue.status)) return "denied";
+  const [parent] = await db.select().from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, input.companyId), eq(agentWakeupRequests.agentId, input.agentId),
+    eq(agentWakeupRequests.id, input.intentId), eq(agentWakeupRequests.reason, "task_retry"),
+    eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId),
+    eq(agentWakeupRequests.requestedByActorType, "user"), sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`,
+  )).for("update");
+  const intent = readTaskRetryIntent(parent?.payload);
+  if (!parent || !intent || intent.initiatedBy || intent.canonicalIntentId || intent.chatActionId ||
+      intent.generationId !== parent.id || intent.actorId !== parent.requestedByActorId ||
+      intent.queuedChatRequestId !== input.requestId || !parent.idempotencyKey?.startsWith("task-retry:") ||
+      !await taskRetryMutationAllowed(db, { companyId: input.companyId, issueId: input.issueId,
+        actorId: intent.actorId, actorSource: intent.actorSource }) ||
+      (issue.conversationAgentId && issue.conversationUserId !== intent.actorId)) return "denied";
+  const [wake] = await db.select().from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, input.companyId), eq(agentWakeupRequests.agentId, input.agentId),
+    eq(agentWakeupRequests.id, input.requestId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
+    isNull(agentWakeupRequests.runId), eq(agentWakeupRequests.requestedByActorType, "user"),
+    eq(agentWakeupRequests.requestedByActorId, intent.actorId),
+    sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`, deferredChatInputPredicate(db),
+  )).for("update");
+  const hold = z.object({ refusedRunId: z.string().uuid(), sourceRunId: z.string().uuid(),
+    retryActionId: z.string().uuid() }).safeParse(wake?.payload?.automaticRetryInputHold);
+  if (!wake || !hold.success) return "denied";
+  const { refusedRunId, sourceRunId, retryActionId } = hold.data;
+  const runs = await db.select().from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId),
+    inArray(heartbeatRuns.id, [...new Set([refusedRunId, sourceRunId, intent.sourceRunId])]),
+    sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`,
+  )).for("share", { noWait: true });
+  const refused = runs.find(run => run.id === refusedRunId), original = runs.find(run => run.id === sourceRunId);
+  const current = runs.find(run => run.id === intent.sourceRunId);
+  const refusal = refused?.resultJson?.automaticRetryDispatchRefusal as Record<string, unknown> | undefined;
+  const dispatch = refused?.usageJson?.budgetDispatch as Record<string, unknown> | undefined;
+  if (!refused || !original || !current || refused.status !== "cancelled" ||
+      refused.errorCode !== "automatic_retry_dispatch_refused" || refused.retryOfRunId !== original.id ||
+      refused.wakeupRequestId !== retryActionId || refusal?.sourceRunId !== original.id ||
+      refusal.issueId !== input.issueId || dispatch?.handedOffAt ||
+      !["failed", "cancelled", "timed_out", "interrupted"].includes(original.status)) return "denied";
+  const priorId = z.string().uuid().safeParse(refusal.requestId);
+  if (!priorId.success) return "denied";
+  const [prior] = await db.select().from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, input.companyId), eq(agentWakeupRequests.agentId, input.agentId),
+    eq(agentWakeupRequests.id, priorId.data), eq(agentWakeupRequests.runId, refused.id),
+    eq(agentWakeupRequests.reason, "task_retry"), eq(agentWakeupRequests.status, "coalesced"),
+    sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`,
+  ));
+  const priorIntent = readTaskRetryIntent(prior?.payload);
+  if (!priorIntent?.initiatedBy || priorIntent.generationId !== priorId.data || priorIntent.canonicalIntentId ||
+      priorIntent.sourceRunId !== original.id || priorIntent.chatActionId !== retryActionId) return "denied";
+  const [latest] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, input.companyId), taskAttemptCondition(),
+    or(eq(heartbeatRuns.issueId, input.issueId), eq(heartbeatRuns.nativeIssueId, input.issueId),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`),
+  )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
+  if (latest?.id !== current.id) return "denied";
+  if (runs.some(run => adapterExecutionControls.has(run.id) || (run.controllerLeaseExpiresAt &&
+      run.controllerLeaseExpiresAt > new Date())) ||
+      await hasPendingRunCleanup(db, input.companyId, original.id) ||
+      await hasPendingRunCleanup(db, input.companyId, refused.id) ||
+      await hasPendingRunCleanup(db, input.companyId, current.id) ||
+      await getExecutionBlocker(db, input.companyId, input.issueId)) return "waiting";
+  return "ready";
+}
+
 /** Chat owns admission and authorization. The task receipt follows that
  * durable outcome; it never launches a parallel generic board execution. */
 export async function reconcileTaskChatRetryReceipts(db: Db, scope: { companyId?: string; requestId?: string; settleOnly?: boolean } = {}) {
@@ -663,12 +835,16 @@ export async function reconcileTaskChatRetryReceipts(db: Db, scope: { companyId?
         if (issue.conversationAgentId && issue.conversationUserId !== intent.actorId) return "denied";
         if (adapterExecutionControls.has(intent.sourceRunId) ||
             await hasPendingRunCleanup(tx as unknown as Db, wake.companyId, intent.sourceRunId)) return "waiting";
+        if (receipt?.payload?.automaticRetryInputHold)
+          return heldChatRetryReleaseState(tx as unknown as Db, { companyId: wake.companyId,
+            issueId, agentId: wake.agentId, requestId: actionId, intentId: wake.id });
         return "ready";
       });
       inputDenied = admission === "denied" || !chat || !receipt;
       if (!inputDenied && admission === "ready" && receipt?.status === "deferred_issue_execution") {
         try {
-          await resumeDeferredChatWake(db, { companyId: wake.companyId, agentId: wake.agentId, issueId, requestId: actionId });
+          await resumeDeferredChatWake(db, { companyId: wake.companyId, agentId: wake.agentId, issueId, requestId: actionId,
+            ...(receipt.payload?.automaticRetryInputHold ? { heldRetryIntentId: wake.id } : {}) });
         } catch (error) {
           if (!(error instanceof PersistedExecutionWaitRefusal)) {
             if (!(error instanceof HttpError) || ![403, 404, 409].includes(error.status)) throw error;

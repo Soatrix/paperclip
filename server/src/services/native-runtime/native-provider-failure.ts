@@ -35,13 +35,13 @@ export function nativeProviderUsageLimitFromEvent(
   event: Pick<PrpEvent, "sourceKind" | "eventType" | "payload">,
 ): boolean {
   const payload = record(event.payload);
-  if (event.sourceKind !== "runner" || event.eventType !== "turn.failed" || payload.status !== "failed") return false;
+  if (event.sourceKind !== "runner" || event.eventType !== "turn.failed" || payload.status !== "failed" || payload.providerTerminalObserved === false) return false;
   const error = record(payload.error);
   if (error.codexErrorInfo === "usageLimitExceeded") return true;
   // ACP harnesses type the same exhausted allowance as a provider failure.
   // Context, turn and configured budget limits stay ordinary terminals.
-  const category = readProviderFailure(error.providerFailure)?.category;
-  return category === "quota_exhausted" || category === "rate_limit";
+  const failure = readProviderFailure(error.providerFailure);
+  return failure?.phase === "turn" && (failure.category === "quota_exhausted" || failure.category === "rate_limit");
 }
 
 /** An API-key Codex turn whose configured model the Responses API answers with 404. */
@@ -273,13 +273,32 @@ export function createNativeProviderFailureObservation(
   };
   return {
     observe(event: PrpEvent) {
+      // Local stream/transport loss is not authority for provider-specific retries.
+      // Keep only the closed, runner-issued OpenCode transport diagnostic.
+      // In particular, never retain a providerFailure or its retry metadata from
+      // a terminal the provider did not actually report.
+      if (event.payload.providerTerminalObserved === false) {
+        if (provider.kind === "opencode" && event.sourceKind === "runner" &&
+            event.eventType === "turn.failed" && event.turnId && event.payload.status === "failed") {
+          const failure = record(event.payload.error);
+          if (failure.code === "opencode_server_exited" || failure.code === "opencode_event_stream_lost") {
+            failedTurns.set(event.turnId, {
+              provider: "opencode", category: "turn_failed",
+              ...runnerFailureCodeField(failure.code, OPENCODE_TURN_FAILURE_RUNNER_CODES),
+              ...openCodeStreamFailureFields(failure.opencodeFailure),
+            });
+          }
+        }
+        return;
+      }
       if (event.sourceKind === "runner" && event.eventType === "turn.failed" && event.turnId
         && event.payload.status === "failed") {
         const failure = readProviderFailure(record(event.payload.error).providerFailure);
-        if (failure && !providerFailures.has(event.turnId)) providerFailures.set(event.turnId, failure);
+        // A startup refusal is handled by session-start admission, not a failed turn.
+        if (failure?.phase === "turn" && !providerFailures.has(event.turnId)) providerFailures.set(event.turnId, failure);
         // Antigravity's owned patch types Google's 503 as a transient overload:
         // it takes the same bounded capacity retry as Codex's serverOverloaded.
-        if (antigravity && failure?.category === "overloaded" && failure.retryability === "transient") {
+        if (antigravity && failure?.phase === "turn" && failure.category === "overloaded" && failure.retryability === "transient") {
           overloadedTurnId = event.turnId;
         }
       }

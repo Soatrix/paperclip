@@ -722,6 +722,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       }
     }
     for (const wake of pending) {
+      if (wake.payload?.automaticRetryInputHold) continue;
       if (wake.idempotencyKey?.startsWith("chat-inbound:")) {
         await resumeDeferredChatWake(db, { companyId: run.companyId, agentId: run.agentId,
           issueId, requestId: wake.id }).catch(() => {
@@ -800,6 +801,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     ));
     if (!wake) return;
     const payload = parseObject(wake.payload);
+    if (payload.automaticRetryInputHold) return;
     let actorId = readNonEmptyString(parseObject(payload.queuedCommentInterrupt).actorId);
     let commentIds = queuedCommentIdsFromWakePayload(payload);
     const issueId = readNonEmptyString(payload.issueId);

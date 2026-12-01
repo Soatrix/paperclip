@@ -260,6 +260,7 @@ const STRANDED_BOARD_ESCALATION_POLICY = "board_escalation_no_takeover_v1";
 const EXTERNAL_CHAT_WAIT_RECOVERY_SOURCE = "issue.external_chat_wait_recovery";
 const DISPOSITION_REPAIR_IDEMPOTENCY_INDEX =
   "agent_wakeup_requests_disposition_repair_idempotency_uq";
+const DISPOSITION_REPAIR_ADMISSION_REJECTED_NOTE = "repair_admission_rejected";
 const RESOLVED_DEPENDENCY_WAKE_BACKSTOP_CANDIDATE_LIMIT = 500;
 
 // GGU-809: when a stranded `in_progress` issue would otherwise hit the
@@ -2036,6 +2037,23 @@ export function recoveryService(
     return queued ? "queued" : "skipped";
   }
 
+  async function hasActiveBoardEscalation(companyId: string, issueId: string) {
+    return db
+      .select({ id: issueRecoveryActions.id })
+      .from(issueRecoveryActions)
+      .where(
+        and(
+          eq(issueRecoveryActions.companyId, companyId),
+          eq(issueRecoveryActions.sourceIssueId, issueId),
+          inArray(issueRecoveryActions.status, ["active", "escalated"]),
+          eq(issueRecoveryActions.ownerType, "board"),
+          sql`${issueRecoveryActions.wakePolicy} ->> 'type' = 'board_escalation'`,
+        ),
+      )
+      .limit(1)
+      .then((rows) => Boolean(rows[0]));
+  }
+
   async function hasQueuedIssueWake(
     companyId: string,
     issueId: string,
@@ -3465,6 +3483,7 @@ export function recoveryService(
       maxAttempts: input.legacyEpisode?.maxAttempts ?? DISPOSITION_REPAIR_MAX_ATTEMPTS,
       attemptCount: input.attemptCount,
       lastAttemptAt: new Date(),
+      reopenCancelledWithNote: DISPOSITION_REPAIR_ADMISSION_REJECTED_NOTE,
     });
   }
 
@@ -4294,10 +4313,11 @@ export function recoveryService(
     });
     if (!scheduled && episode) {
       // Admission can reject a stale snapshot under the issue lock. An empty
-      // repair action must not subsequently cause escalation.
+      // repair action must not subsequently cause escalation. The action id
+      // survives a reopen, so only cancel the attempt this check observed.
       await recoveryActionsSvc.resolveActiveForIssue({
-        companyId: current.companyId, sourceIssueId: current.id, actionId: action.id,
-        status: "cancelled", outcome: "cancelled", resolutionNote: "repair_admission_rejected",
+        companyId: current.companyId, sourceIssueId: current.id, actionId: action.id, lastAttemptAt: action.lastAttemptAt,
+        status: "cancelled", outcome: "cancelled", resolutionNote: DISPOSITION_REPAIR_ADMISSION_REJECTED_NOTE,
       });
     }
     return scheduled ? "queued" : "skipped";
@@ -6258,6 +6278,7 @@ export function recoveryService(
       healed: 0,
       existingWakeSkipped: 0,
       selfBlockedSkipped: 0,
+      boardEscalationSkipped: 0,
       failedWakeBackoffSkipped: 0,
       livePathSkipped: 0,
       interactionSkipped: 0,
@@ -6433,6 +6454,11 @@ export function recoveryService(
         // stamps a new cycle, so the ready-state key never repeats).
         if (await wasBlockedByAssigneeAgent(companyId, candidate.id, agentId, candidate.blockedTransitionAt, readiness.blockerIssueIds)) {
           result.selfBlockedSkipped += 1;
+          continue;
+        }
+
+        if (await hasActiveBoardEscalation(companyId, candidate.id)) {
+          result.boardEscalationSkipped += 1;
           continue;
         }
 

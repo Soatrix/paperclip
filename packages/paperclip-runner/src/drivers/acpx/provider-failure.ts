@@ -33,6 +33,8 @@ const ACP_AUTH_REQUIRED = -32000;
 /** The typed AIR session failure ACPX reports beside its generic terminal error. */
 export type AcpxTerminalSessionFailure = {
   category: string; title?: string; details?: string;
+  /** Closed AIR recovery actions from the terminal prompt response. */
+  actions?: readonly string[];
   /** Structured provider fields an owned runtime patch reported beside the AIR failure. */
   provider?: AcpxStructuredTurnFailure;
 };
@@ -102,6 +104,9 @@ export function acpxTypedTerminalSessionFailure(meta: unknown): AcpxTerminalSess
     category: typeof failure.category === "string" && TYPED_SESSION_FAILURE_CATEGORIES.has(failure.category) ? failure.category : "unknown",
     ...(typeof failure.title === "string" ? { title: failure.title } : {}),
     ...(typeof failure.details === "string" ? { details: failure.details } : {}),
+    ...(Array.isArray(failure.actions) && failure.actions.length <= 3 &&
+      failure.actions.every(action => action === "retry" || action === "login" || action === "new_session")
+      ? { actions: [...failure.actions] } : {}),
     ...(provider ? { provider } : {}),
   };
 }
@@ -111,13 +116,18 @@ export function acpxTypedTerminalSessionFailure(meta: unknown): AcpxTerminalSess
  * limits. Only an exhausted account allowance is a provider limit; the
  * provider's own title distinguishes it.
  */
-function sessionLimitCategory(failure: AcpxTerminalSessionFailure | undefined): ProviderFailure["category"] | undefined {
+function sessionLimitCategory(agent: string, failure: AcpxTerminalSessionFailure | undefined): ProviderFailure["category"] | undefined {
   if (failure?.category !== "limit") return undefined;
   const text = [failure.title, failure.details].filter(value => typeof value === "string").join("\n");
   if (/\brate[- ]limit/i.test(text)) return "rate_limit";
   if (/no available quota|usage limit|you(?:'|’)ve hit your (?:\w+ )?limit|out of (?:extra )?usage|quota (?:limit )?exceeded/i.test(text)) {
     return "quota_exhausted";
   }
+  // Pinned Claude ACP 0.73.0 maps rate_limited to AIR limit + [retry],
+  // quota_exhausted to [], and budget/context exhaustion to [new_session].
+  // The provider message may not contain the words "rate limit". Do not
+  // infer this from another ACP agent or from a nonterminal warning.
+  if (agent === "claude" && failure.actions?.length === 1 && failure.actions[0] === "retry") return "rate_limit";
   return undefined;
 }
 
@@ -152,8 +162,16 @@ export function acpxProviderFailure(error: unknown, agent: string, phase: Provid
   const message = typeof ownText === "string" && title && !ownText.includes(title) ? `${ownText}\n${title}`
     : typeof ownText === "string" ? ownText : title || undefined;
   if (typeof message !== "string" || !message) return null;
+  // The typed prompt response can carry the SDK HTTP error in its title
+  // rather than the generic ACPX error message. Parse the fixed SDK prefix
+  // separately, not arbitrary assistant prose or historical retry notices.
+  const claudeStatus = (text: unknown) => typeof text === "string"
+    ? /^API error: (\d{3})\b/i.exec(text.trim())?.[1] : undefined;
+  const terminalTitleStatus = sessionFailure && ["limit", "service"].includes(sessionFailure.category) &&
+    (sessionFailure.actions === undefined || (sessionFailure.actions.length === 1 && sessionFailure.actions[0] === "retry"))
+    ? claudeStatus(sessionFailure.title) : undefined;
   const status = data.status ?? data.statusCode ?? detail.status
-    ?? (agent === "claude" ? Number(/^API error: (\d{3})\b/.exec(message)?.[1]) : undefined);
+    ?? (agent === "claude" ? Number(claudeStatus(ownText) ?? terminalTitleStatus) : undefined);
   const structured = sessionFailure?.provider;
   if (structured) {
     // The owned patch classified the native failure from its HTTP status and
@@ -170,7 +188,7 @@ export function acpxProviderFailure(error: unknown, agent: string, phase: Provid
   const code = detail.type ?? detail.code ?? data.errorType ?? data.errorKind;
   const category = (typeof code === "string" ? CATEGORIES.get(code) : undefined)
     ?? (acp?.code === ACP_AUTH_REQUIRED ? "authentication" : undefined)
-    ?? sessionLimitCategory(sessionFailure)
+    ?? sessionLimitCategory(agent, sessionFailure)
     ?? sessionModelCategory(agent, sessionFailure);
   return createProviderFailure({ provider: agent === "claude" ? "anthropic" : agent === "codex" ? "openai" : agent,
     phase, message, httpStatus: status, providerCode: code, requestId: data.request_id, category, environment });
