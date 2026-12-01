@@ -92,6 +92,8 @@ jobs:
           set -euo pipefail
           suites=(
             src/services/native-runtime/native-runner-ownership.test.ts
+            src/services/execution-recovery-attempt.test.ts
+            src/services/native-runtime/native-resume-refused-continuation.integration.test.ts
             src/services/native-runtime/native-warm-checkpoint-ownership.integration.test.ts
             src/__tests__/documents.test.ts
             src/__tests__/documents-service.test.ts

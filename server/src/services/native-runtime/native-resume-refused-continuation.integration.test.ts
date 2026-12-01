@@ -16,6 +16,7 @@ import { executePaperclipNativeSession } from "./native-session-executor.js";
 import { buildNativeCompletionContract } from "./completion-contracts.js";
 import { prepareNativeHeartbeatRun } from "./prepare-native-run.js";
 import { heartbeatService } from "../heartbeat.js";
+import { accountingForScheduledRetry } from "../execution-recovery-attempt.js";
 import { taskInterruptionPresentation } from "../task-interruption-presentation.js";
 import { NATIVE_RESUME_REFUSED_CONTINUATION_CODE, NATIVE_RESUME_REFUSED_CONTINUATION_DELAY_MS, nativeResumeRefusedHint,
   nativeResumeRefusedMessage, type NativeResumeRefusalReason as Reason } from "./native-resume-refused-continuation.js";
@@ -37,7 +38,7 @@ describe("native run whose environment refuses to resume its saved session", () 
   afterAll(async () => { await temporary?.cleanup(); });
 
   async function refuseAdmission(input: { reason: Reason; resumedFrom: string | null; scheduledRetryReason?: string;
-    scheduledRetryAttempt?: number; resultJson?: Record<string, unknown> }) {
+    scheduledRetryAttempt?: number; resultJson?: Record<string, unknown>; contextSnapshot?: Record<string, unknown> }) {
     const issueId = randomUUID();
     await db.insert(issues).values({ id: issueId, companyId, title: "Write the brief", status: "in_progress", workMode: "standard",
       assigneeAgentId: agentId, createdByUserId: "board-user", responsibleUserId: "board-user" });
@@ -45,7 +46,7 @@ describe("native run whose environment refuses to resume its saved session", () 
     const runId = randomUUID();
     const [run] = await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "running", runtimeMode: "native",
       nativeIssueId: issueId, responsibleUserId: "board-user", invocationSource: "automation", triggerDetail: "system",
-      contextSnapshot: { issueId, wakeCommentId: "original-message" }, resultJson: input.resultJson ?? null,
+      contextSnapshot: { ...input.contextSnapshot, issueId, wakeCommentId: "original-message" }, resultJson: input.resultJson ?? null,
       scheduledRetryReason: input.scheduledRetryReason ?? null, scheduledRetryAttempt: input.scheduledRetryAttempt ?? 0 }).returning();
     await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
     const native = await prepareNativeHeartbeatRun({ db, run, issue, environmentLeaseId: randomUUID() });
@@ -125,6 +126,14 @@ describe("native run whose environment refuses to resume its saved session", () 
   it.each(reasons)("stops when the fresh continuation itself is refused with %s", async reason => {
     expectPermanentRefusal(await refuseAdmission({ reason, resumedFrom: "prior-task",
       scheduledRetryReason: NATIVE_RESUME_REFUSED_CONTINUATION_CODE, scheduledRetryAttempt: 1 }));
+  }, 120_000);
+
+  it.each(reasons)("does not reopen the spent fresh-session allowance after a workspace wait (%s)", async reason => {
+    const spent = { scheduledRetryReason: NATIVE_RESUME_REFUSED_CONTINUATION_CODE, scheduledRetryAttempt: 1 };
+    const ledger = accountingForScheduledRetry(spent, "workspace_busy", 1);
+    expectPermanentRefusal(await refuseAdmission({ reason, resumedFrom: "prior-task",
+      scheduledRetryReason: "workspace_busy", scheduledRetryAttempt: 1,
+      contextSnapshot: { executionRetryAccounting: ledger } }));
   }, 120_000);
 
   it("does not continue a run a person stopped", async () => {
