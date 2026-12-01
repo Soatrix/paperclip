@@ -2273,6 +2273,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       .orderBy(asc(agentWakeupRequests.updatedAt)).limit(50);
     const releasedNativeSources = new Set<string>();
     for (const { wake } of strandedQueues) {
+      if (wake.payload?.automaticRetryInputHold) continue;
       const ownerWake = isDependencyResolvedWakePayload(wake.payload) || isAssignmentWakePayload(wake.payload)
         || wake.payload?.mutation === "annotation_reaction";
       if (!ownerWake && !queuedCommentIdsFromWakePayload(wake.payload).length &&
@@ -3592,6 +3593,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             const isAnnotationQuestionReceipt = isHumanAnnotationQuestionWake()
               && pending?.payload?.mutation === "annotation_reaction"
               && readNonEmptyString(pending.payload.annotationCommentId) === readNonEmptyString(enrichedContextSnapshot.annotationCommentId);
+            if (pending?.payload?.automaticRetryInputHold) return { kind: "deferred" as const };
             if (!pending || (!opts.taskRetryRequestId && !isAnnotationQuestionReceipt && !(wakeCommentId && queuedCommentIdsFromWakePayload(pending.payload).includes(wakeCommentId)) &&
                 !(opts.queuedCommentInterruptId && await readQueuedInteractionResponse(tx as unknown as Db,
                   agent.companyId, issueId, pending.payload)))) {

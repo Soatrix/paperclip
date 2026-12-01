@@ -43,6 +43,7 @@ import { reserveRunBudget } from "../../../services/budget-reservations.js";
 import { budgetService, flushBudgetEvaluationWork, recheckAdmittedRunBudgetReadOnly } from "../../../services/budgets.js";
 import { costService } from "../../../services/costs.js";
 import { nativeSha256 } from "../../../services/native-runtime/canonical.js";
+import { automaticTaskRetrySourceRefusal } from "../../../services/task-retry.js";
 import type { PrpEvent } from "../../../vendor/paperclip-runner/index.js";
 
 // Proves the DB-to-facts mapping this adapter owns for each state the two
@@ -700,8 +701,17 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       const [source] = await db.insert(heartbeatRuns).values({ id: sourceRunId, companyId, agentId, issueId,
         status: "failed", finishedAt: new Date(), runtimeMode: "native", nativeSessionId: randomUUID(),
         runnerInstanceId: randomUUID(), contextSnapshot: { issueId } }).returning();
+      const commentId = randomUUID(), savedWakeId = randomUUID();
+      await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+        authorType: "user", authorUserId: "operator", body: "Independent saved input" });
       const runId = await seedRun({ companyId, agentId, status: "running",
-        contextSnapshot: { issueId, previousRunId: sourceRunId, taskRetryRequestId: requestId } });
+        contextSnapshot: { issueId, previousRunId: sourceRunId, taskRetryRequestId: requestId,
+          wakeCommentIds: [commentId], queuedCommentSourceWakeIds: [savedWakeId] } });
+      await db.insert(agentWakeupRequests).values({ id: savedWakeId, companyId, agentId, runId,
+        source: "on_demand", triggerDetail: "manual", reason: "issue_commented", status: "coalesced",
+        requestedByActorType: "user", requestedByActorId: "operator",
+        payload: { issueId, commentId, _paperclipWakeContext: { issueId, wakeReason: "issue_commented",
+          wakeCommentIds: [commentId] } } });
       await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
       await db.insert(agentWakeupRequests).values({ id: requestId, companyId, agentId, runId,
         source: "on_demand", triggerDetail: "manual", reason: "task_retry", status: "coalesced",
@@ -741,7 +751,9 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
           enforceContinuationOwnership: true, now: new Date(), dispatch,
         });
         const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+        const [saved] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, savedWakeId));
         if (initiatedBy === "manual") {
+          expect(saved).toMatchObject({ status: "coalesced", runId });
           expect(gate.dispatched).toBe(true);
           if (gate.dispatched) await gate.resultPromise;
           expect(dispatch).toHaveBeenCalledOnce();
@@ -751,6 +763,13 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
           expect(dispatch).not.toHaveBeenCalled();
           expect(current).toMatchObject({ status: "cancelled", errorCode: "automatic_retry_dispatch_refused" });
           expect(current.usageJson?.budgetDispatch).not.toHaveProperty("handedOffAt");
+          expect(saved).toMatchObject({ status: "deferred_issue_execution", runId: null,
+            payload: { automaticRetryInputHold: { refusedRunId: runId, sourceRunId },
+              executionWait: { reason: "automatic_retry_input_held" },
+              _paperclipWakeContext: { wakeCommentIds: [commentId] } } });
+          expect(await automaticTaskRetrySourceRefusal(db, current)).toMatchObject({
+            code: evidence === "operator_stop" ? "automatic_retry_user_stop" : "automatic_retry_provider_outcome_unknown",
+          });
           expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].executionRunId).toBeNull();
         }
       } finally { race.mockRestore(); }

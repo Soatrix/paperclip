@@ -316,6 +316,15 @@ export async function automaticTaskRetrySourceRefusal(db: Db, source: Pick<typeo
   if (hasRecordedUserStopRequest(source) || recordedUserStop(source)?.source === "operator")
     return { code: "automatic_retry_user_stop",
       message: "Automatic Retry cannot continue a run stopped by a user. Retry explicitly to continue." };
+  // A refused successor never started provider work, but its cancellation
+  // must not launder the original automatic Retry into a new safe source.
+  const refusal = source.resultJson?.automaticRetryDispatchRefusal as Record<string, unknown> | undefined;
+  if (source.status === "cancelled" && source.resultJson?.stopReason === "automatic_retry_dispatch_refused") {
+    if (refusal?.automaticRetryRefusal === "automatic_retry_user_stop")
+      return { code: "automatic_retry_user_stop", message: "Automatic Retry was refused after operator Stop. Retry explicitly to continue." };
+    return { code: "automatic_retry_provider_outcome_unknown",
+      message: "Automatic Retry was refused before provider handoff. Reconcile the original execution before explicitly retrying." };
+  }
   if (await readPersistedNativeUnobservedTerminal(db, source))
     return { code: "automatic_retry_provider_outcome_unknown",
       message: "Automatic Retry cannot replay a provider turn whose outcome is unknown. Reconcile saved work and external effects before explicitly retrying." };
@@ -555,6 +564,22 @@ function admitTaskRetry(input: TaskRetryRequest) {
         await updateSystemRecovery(db, { companyId: issue.companyId, issueId: issue.id, runId: previous.sourceRunId,
           actionId: action.id }, previous, next);
       }
+    }
+    // A fresh authorized Board click may release only that person's held
+    // input from this exact refused successor, never an automatic hook.
+    if (!input.initiatedBy && !active && !busy && !chat && latest.status === "cancelled" &&
+        latest.resultJson?.stopReason === "automatic_retry_dispatch_refused" &&
+        await taskRetryMutationAllowed(db, { companyId: issue.companyId, issueId: issue.id,
+          actorId: input.actorId, actorSource: intent.actorSource })) {
+      await tx.update(agentWakeupRequests).set({
+        payload: sql`${agentWakeupRequests.payload} - 'automaticRetryInputHold' - 'executionWait'`,
+        updatedAt: new Date(),
+      }).where(and(eq(agentWakeupRequests.companyId, issue.companyId),
+        eq(agentWakeupRequests.agentId, issue.assigneeAgentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
+        isNull(agentWakeupRequests.runId), eq(agentWakeupRequests.requestedByActorType, "user"),
+        eq(agentWakeupRequests.requestedByActorId, input.actorId),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issue.id}`,
+        sql`${agentWakeupRequests.payload}#>>'{automaticRetryInputHold,refusedRunId}' = ${latest.id}`));
     }
     await persistActivity(db, { companyId: issue.companyId, ...automaticRetryActor(input),
       action: "issue.retry_requested", entityType: "issue", entityId: issue.id, runId: latest.id,
