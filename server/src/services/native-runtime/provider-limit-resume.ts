@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, like, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, like, ne, sql } from "drizzle-orm";
 import {
   agentWakeupRequests,
   heartbeatRunEvents,
@@ -258,6 +258,16 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
   if (!issue || issue.assigneeAgentId !== run.agentId || ["done", "cancelled"].includes(issue.status)) return done("task_changed");
   const actorId = await accountableUser(db, run);
   if (!actorId) return done("no_accountable_user");
+  // Retry admission and hold settlement are separate durable transactions.
+  // After a restart, a receipt for this exact key may already exist. Reuse
+  // it through requestTaskRetry's idempotent admission rather than charging
+  // the same attempt twice or declaring the already accepted Retry refused.
+  const retryKey = `${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${run.id}`;
+  const [existing] = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
+    eq(agentWakeupRequests.idempotencyKey, `task-retry:${retryKey}`),
+    sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+  )).limit(1);
   // Bound a provider that keeps reporting resets that do not restore capacity.
   const [lastSuccess] = await db.select({ finishedAt: heartbeatRuns.finishedAt }).from(heartbeatRuns).where(and(
     eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId), eq(heartbeatRuns.status, "succeeded"),
@@ -266,14 +276,15 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
   const earlier = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
     eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
     like(agentWakeupRequests.idempotencyKey, `task-retry:${PROVIDER_LIMIT_RESUME_KEY_PREFIX}%`),
+    ne(agentWakeupRequests.idempotencyKey, `task-retry:${retryKey}`),
     sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
     lastSuccess?.finishedAt ? gt(agentWakeupRequests.requestedAt, lastSuccess.finishedAt) : undefined,
   )).limit(MAX_AUTOMATIC_RESUMES);
-  if (earlier.length >= MAX_AUTOMATIC_RESUMES) return done("automatic_retry_budget_used");
+  if (!existing && earlier.length >= MAX_AUTOMATIC_RESUMES) return done("automatic_retry_budget_used");
   try {
     const receipt = await requestTaskRetry({ db, companyId: run.companyId, issueId, actorId,
       actorSource: actorId === "local-board" ? "local_implicit" : "session",
-      idempotencyKey: `${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${run.id}`, observedRunId: run.id,
+      idempotencyKey: retryKey, observedRunId: run.id,
       initiatedBy: "provider_limit_reset", prepareChatRetry: input.prepareChatRetry });
     if (!receipt.accepted || !receipt.requestId) return done("retry_stale");
     await settle(db, action.id, { state: "requested", requestId: receipt.requestId, resetAt: reset.resetAt.toISOString(),

@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, createDb, heartbeatRuns, heartbeatRunEvents } from "@paperclipai/db";
+import { agentWakeupRequests, agents, companies, createDb, heartbeatRuns, heartbeatRunEvents, issues, issueRecoveryActions } from "@paperclipai/db";
 import type { PrpEvent } from "../../vendor/paperclip-runner/index.js";
 import { boundNativeFailedTurnEvent, readPersistedNativeTerminalUsageLimit } from "./native-provider-failure-evidence.js";
 import { nativeSha256 } from "./canonical.js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { agentProviderLimitCooldown, planNativeStartupRetry } from "./native-startup-retry.js";
-import { readNativeUsageLimitReset } from "./provider-limit-resume.js";
+import { PROVIDER_LIMIT_RESUME_KEY_PREFIX, readNativeUsageLimitReset, requestProviderLimitResumeRetry } from "./provider-limit-resume.js";
+import { requestTaskRetry } from "../task-retry.js";
 import { ELAPSED_RATE_LIMIT_BACKOFF_MS } from "./provider-rate-limit-deadline.js";
 
 const HOUR_MS = 60 * 60_000;
@@ -215,6 +216,63 @@ describe("native provider limit cooldown", () => {
     });
     expect(await readNativeUsageLimitReset(db, run, { failure: { ...failure, category: "quota_exhausted", retryability: "requires_action" }, observedAt })).toBeNull();
   });
+
+  it.each(["recover_third", "refuse_fourth"] as const)(
+    "keeps the provider-limit Retry budget across restart: %s", async scenario => {
+      const agentId = await limitedAgent(new Date(Date.now() + HOUR_MS));
+      const issueId = randomUUID(), actionId = randomUUID();
+      const now = new Date(), observedAt = new Date(now.getTime() - 120_000);
+      const resetAt = new Date(now.getTime() - 60_000);
+      const actorId = "local-board";
+      await db.insert(issues).values({ id: issueId, companyId, title: "Recover limited execution",
+        status: "blocked", assigneeAgentId: agentId });
+      const providerFailure = { schema: "paperclip.provider-failure.v1", provider: "anthropic",
+        phase: "startup", category: "rate_limit", retryability: "transient",
+        httpStatus: 429, message: "Fixture rate limit.", retryAt: resetAt.toISOString() };
+      const [run] = await db.update(heartbeatRuns).set({ issueId, responsibleUserId: actorId,
+        contextSnapshot: { issueId }, finishedAt: observedAt, resultJson: { providerFailure } })
+        .where(eq(heartbeatRuns.agentId, agentId)).returning();
+      await db.insert(issueRecoveryActions).values({ id: actionId, companyId, sourceIssueId: issueId,
+        kind: "active_run_watchdog", status: "active", ownerType: "system",
+        cause: "native_provider_usage_limit", fingerprint: randomUUID(), nextAction: "Wait for usage reset.",
+        evidence: { runId: run.id, providerLimitResetAt: resetAt.toISOString() } });
+      const historicalCount = scenario === "recover_third" ? 2 : 3;
+      for (let i = 0; i < historicalCount; i++) {
+        const id = randomUUID(), oldRunId = randomUUID();
+        await db.insert(agentWakeupRequests).values({ id, companyId, agentId,
+          source: "on_demand", triggerDetail: "manual", reason: "task_retry", status: "failed",
+          requestedByActorType: "user", requestedByActorId: actorId,
+          idempotencyKey: `task-retry:${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${oldRunId}`,
+          payload: { issueId, taskRetry: { schema: "paperclip.task-retry.v1", generationId: id,
+            sourceRunId: oldRunId, actorId, actorSource: "local_implicit", strategy: "evaluate",
+            initiatedBy: "provider_limit_reset" } } });
+      }
+      let expectedRequestId: string | null = null;
+      if (scenario === "recover_third") {
+        // Simulate process loss after the third durable Retry admission and
+        // before providerLimitResume settlement. The hold is still active.
+        const admitted = await requestTaskRetry({ db, companyId, issueId, actorId, actorSource: "local_implicit",
+          observedRunId: run.id, idempotencyKey: `${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${run.id}`,
+          initiatedBy: "provider_limit_reset" });
+        expect(admitted.accepted).toBe(true);
+        expectedRequestId = admitted.requestId;
+        expect(expectedRequestId).toEqual(expect.any(String));
+      }
+      const outcome = await requestProviderLimitResumeRetry(db, { companyId, actionId }, now);
+      expect(outcome).toEqual(scenario === "recover_third"
+        ? { requested: true, requestId: expectedRequestId }
+        : { requested: false, reason: "automatic_retry_budget_used" });
+      const [hold] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, actionId));
+      expect(hold.evidence?.providerLimitResume).toMatchObject(scenario === "recover_third"
+        ? { state: "requested", requestId: expectedRequestId }
+        : { state: "not_requested", reason: "automatic_retry_budget_used" });
+      expect(await requestProviderLimitResumeRetry(db, { companyId, actionId }, now))
+        .toEqual({ requested: false, reason: "not_waiting" });
+      const receipts = await db.select().from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.agentId, agentId),
+        eq(agentWakeupRequests.reason, "task_retry")));
+      expect(receipts).toHaveLength(3);
+    });
 
   it("holds an agent until a dated weekly-limit reset instead of the one-hour default", async () => {
     const resetAt = new Date(Math.ceil((Date.now() + 20 * HOUR_MS) / HOUR_MS) * HOUR_MS);
