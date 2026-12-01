@@ -7,6 +7,7 @@ import { resolveGrokEffort, createGrokEffortAdmission } from "./grok-effort.js";
 import { createGrokSessionOpenGuard } from "./grok-session-rules.js";
 import { resolveClaudeEffort, createClaudeEffortAdmission } from "./claude-effort.js";
 import { CLAUDE_ASYNC_TASKS_CAPABILITY } from "./claude-background-tasks.js";
+import { claudeGatewayRetryEnvironment } from "./claude-gateway-retry.js";
 import { ClaudeProviderCycles } from "./claude-provider-turns.js";
 import { ANTIGRAVITY_MODEL_UNAVAILABLE, acpxProviderFailure, acpxTypedSessionFailureClientCapabilities, acpxTypedTerminalSessionFailure, type AcpxTerminalSessionFailure } from "./provider-failure.js";
 import type { ProviderFailure } from "../../contracts/provider-failure.generated.js";
@@ -465,6 +466,7 @@ export async function openQualifiedAcpxRuntime(
             (server): server is Extract<typeof server, { url: string }> => "url" in server && server.runnerOwned && server.name === "paperclip",
           )?.url ?? "",
           ...mcpBearerEnvironment,
+          ...claudeGatewayRetryEnvironment(options.launchEnvironment),
         }
       : {}),
   });
