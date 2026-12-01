@@ -98,7 +98,10 @@ export async function preserveRefusedRetryChatInput(tx: Db, run: typeof heartbea
     if (!commentId.success || oldComments.has(commentId.data) || !successorComments.has(commentId.data) ||
         action.payload.requestedByActorType !== "user" || !wake.requestedByActorId ||
         action.payload.requestedByActorId !== wake.requestedByActorId ||
-        wake.payload?.commentId !== commentId.data) continue;
+        // queueIssueAssignmentWakeup persists wakeCommentId on the inbound
+        // receipt; commentId belongs to the original chat action. The
+        // independently recomputed receipt key below binds that same ID.
+        wake.payload?.wakeCommentId !== commentId.data) continue;
     try {
       assertDurableChatWakeupReceipt(createDurableChatWakeupRequest({
         id: action.id, companyId: run.companyId, agentId: run.agentId, issueId,

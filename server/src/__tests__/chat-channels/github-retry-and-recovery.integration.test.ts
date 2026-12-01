@@ -929,7 +929,15 @@ describeEmbeddedPostgres("chat channels: github retry and recovery", () => {
         expect(await f.service.processFailedChatRunRetry(accepted.chatActionId!)).toMatchObject({ status: "queued" });
         const [child] = await readAgentWakeupRequestsById(accepted.chatActionId!);
         const runId = child.runId!;
-        expect((await readAgentWakeupRequestsById(f.pending!.id))[0]).toMatchObject({ status: "coalesced", runId });
+        const [coalesced] = await readAgentWakeupRequestsById(f.pending!.id);
+        expect(coalesced).toMatchObject({ status: "coalesced", runId,
+          payload: { wakeCommentId: f.pending!.payload.commentId, coalescedIntoWakeupRequestId: accepted.chatActionId } });
+        // Normal inbound admission stores wakeCommentId, not the action's
+        // commentId key. Exercise the real persisted shape without injecting
+        // an alias that would mask a preservation bug.
+        expect(coalesced.payload).not.toHaveProperty("commentId");
+        expect((await readHeartbeatRunsById(runId))[0].contextSnapshot?.wakeCommentIds)
+          .toContain(f.pending!.payload.commentId);
         // This fixture holds an unrelated execution open to prevent a real
         // provider start. Model the queued successor's execution claim before
         // exercising the actual locked provider handoff gate.
