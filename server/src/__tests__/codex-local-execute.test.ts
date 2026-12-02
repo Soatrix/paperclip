@@ -1017,7 +1017,7 @@ process.exit(1);
         message: "You've hit your usage limit for GPT-5.3-Codex-Spark.",
         retryability: "requires_action",
       });
-      expect(result.resultJson?.providerFailure?.retryAt).toBeUndefined();
+      expect(result.resultJson?.providerFailure).not.toHaveProperty("retryAt");
     } finally {
       vi.useRealTimers();
       if (previousHome === undefined) delete process.env.HOME;

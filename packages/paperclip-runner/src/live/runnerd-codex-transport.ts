@@ -2864,8 +2864,17 @@ function assertMaintenanceBinding(
   state: ReturnType<typeof readMaintenanceState>,
   identity: DurableRecoveryIdentity,
   providerSessionId: string,
-  allowRestoringOpen = false,
+  observingRestoringEpoch = false,
 ) {
+  // Rust persists this fence before it drains an owned turn's final receipts.
+  // A live restoring epoch may wait for it, but cannot advance cleanup.
+  const drainingStopReceipts =
+    observingRestoringEpoch &&
+    state.provider.lifecycle === "reconciliation_required" &&
+    state.provider.stopReceiptDrainPending === true;
+  const allowedLifecycles = observingRestoringEpoch
+    ? ["turn_active", "prepared", "session_open"]
+    : ["turn_active", "prepared"];
   if (
     !recoveryIdentityMatches(record(state.control.identity), identity) ||
     !recoveryIdentityMatches(state.runner, identity) ||
@@ -2881,13 +2890,12 @@ function assertMaintenanceBinding(
     Object.keys(record(record(state.provider.toolBridge).pending)).length !==
       0 ||
     state.provider.ambiguousTurnStartPending === true ||
-    !(
-      allowRestoringOpen
-        ? ["turn_active", "prepared", "session_open"]
-        : ["turn_active", "prepared"]
-    ).includes(String(state.provider.lifecycle))
+    (!drainingStopReceipts &&
+      (state.provider.stopReceiptDrainPending === true ||
+        !allowedLifecycles.includes(String(state.provider.lifecycle))))
   )
     throw maintenanceDenied();
+  return drainingStopReceipts;
 }
 
 /** A proof cannot be manufactured by JSON or reused after the activated
@@ -3332,14 +3340,14 @@ async function settleRetainedRunnerdSessionOwned(
       while (!exited) {
         await authorize();
         const state = readMaintenanceState(root);
-        assertMaintenanceBinding(
+        const drainingStopReceipts = assertMaintenanceBinding(
           state,
           input.identity,
           input.providerSessionId,
           epochRestoresProvider,
         );
         const provider = providerDrainStateFromSnapshot(state.provider);
-        if (!terminalOnly && !terminalQueued && provider.providerSettled) {
+        if (!drainingStopReceipts && !terminalOnly && !terminalQueued && provider.providerSettled) {
           if (!drainQueued) {
             core.queueCommand("runner.drain", {}, undefined, true);
             drainQueued = true;

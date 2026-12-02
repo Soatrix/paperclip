@@ -39,6 +39,7 @@ export class AcpxRuntimeHost {
       agentSessionId: "blocked-output-agent", providerLifetimeFenceCandidates: [49152, 49153, 49154] };
   }
 
+  isClosed() { return this.closed; }
   async status() { return {}; }
   goalCapability() { return null; }
   steeringCapability() { return null; }
