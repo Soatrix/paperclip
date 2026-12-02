@@ -941,6 +941,83 @@ process.exit(1);
       expect(new Date(String(result.resultJson?.transientRetryNotBefore)).getTime()).toBe(
         new Date(2026, 3, 22, 23, 31, 0, 0).getTime(),
       );
+      expect(result.resultJson?.providerFailure).toMatchObject({
+        schema: "paperclip.provider-failure.v1",
+        provider: "openai",
+        phase: "turn",
+        category: "quota_exhausted",
+        message: "You've hit your usage limit for GPT-5.3-Codex-Spark. Switch to another model now, or try again at 11:31 PM.",
+        retryability: "requires_action",
+        retryAt: expectedRetryNotBefore,
+      });
+    } finally {
+      vi.useRealTimers();
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("omits providerFailure retryAt when codex reports no reset so quota hold routes to billing review", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-codex-execute-quota-no-reset-"));
+    const workspace = path.join(root, "workspace");
+    const commandPath = path.join(root, "codex");
+    await fs.mkdir(workspace, { recursive: true });
+    await writeFailingCodexCommand(
+      commandPath,
+      "You've hit your usage limit for GPT-5.3-Codex-Spark.",
+    );
+
+    const previousHome = process.env.HOME;
+    process.env.HOME = root;
+    await seedSharedCodexAuth(root);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 3, 22, 22, 29, 0));
+
+    try {
+      const result = await execute({
+        runId: "run-usage-limit-no-reset",
+        agent: {
+          id: "agent-1",
+          companyId: "company-1",
+          name: "Codex Coder",
+          adapterType: "codex_local",
+          adapterConfig: { engine: "cli" },
+        },
+        runtime: {
+          sessionId: "codex-session-usage-limit-no-reset",
+          sessionParams: {
+            sessionId: "codex-session-usage-limit-no-reset",
+            cwd: workspace,
+          },
+          sessionDisplayId: "codex-session-usage-limit-no-reset",
+          taskKey: null,
+        },
+        config: {
+          engine: "cli",
+          command: commandPath,
+          cwd: workspace,
+          model: "gpt-5.3-codex-spark",
+          promptTemplate: "Follow the paperclip heartbeat.",
+        },
+        context: {},
+        authToken: "run-jwt-token",
+        onLog: async () => {},
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.errorCode).toBe("provider_quota");
+      expect(result.errorFamily).toBe("provider_quota");
+      expect(result.retryNotBefore).toBeNull();
+      expect(result.resultJson?.providerFailure).toMatchObject({
+        schema: "paperclip.provider-failure.v1",
+        provider: "openai",
+        phase: "turn",
+        category: "quota_exhausted",
+        message: "You've hit your usage limit for GPT-5.3-Codex-Spark.",
+        retryability: "requires_action",
+      });
+      expect(result.resultJson?.providerFailure).not.toHaveProperty("retryAt");
     } finally {
       vi.useRealTimers();
       if (previousHome === undefined) delete process.env.HOME;

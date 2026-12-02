@@ -338,14 +338,19 @@ export async function prepareIsolatedCodexHome(input: {
   sourceCodexHome?: string | null;
   apiKey?: string | null;
 }): Promise<void> {
-  await materializeNativeRuntimeSkills(
-    input.context,
-    join(input.codexHome, "skills"),
-  );
-
-  const providerConfig = await managedCodexProviderConfig(input.sourceCodexHome);
-  await writeIsolatedCodexConfig(input, providerConfig);
-  await writeIsolatedCodexAuth(input, providerConfig);
+  const skillsHome = join(input.codexHome, "skills");
+  await materializeNativeRuntimeSkills(input.context, skillsHome);
+  try {
+    await prepareIsolatedCodexRecoveryHome(input);
+  } catch (error) {
+    // Only this launch's successfully published snapshot is ours to release.
+    try {
+      await releaseMaterializedNativeRuntimeSkills(skillsHome);
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Failed to prepare and clean up isolated Codex home", { cause: error });
+    }
+    throw error;
+  }
 }
 
 async function writeIsolatedCodexConfig(input: CodexAuthInput, providerConfig: string): Promise<void> {
