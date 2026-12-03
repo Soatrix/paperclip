@@ -1863,6 +1863,12 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
         } else if (change === "detached") {
           await db.update(issues).set({ parentId: null }).where(eq(issues.id, fixture.stalled.id));
         } else {
+          // Supersede the fixture's stall with a newer recovery action.
+          // Resolve the fixture's action first so only one active action exists
+          // per source (unique constraint issue_recovery_actions_active_source_uq).
+          await db.update(issueRecoveryActions)
+            .set({ status: "resolved", outcome: "completed" })
+            .where(eq(issueRecoveryActions.id, fixture.action.id));
           await db.insert(issueRecoveryActions).values({
             companyId: fixture.companyId, sourceIssueId: fixture.stalled.id,
             kind: "run_recovery", status: "escalated", ownerType: "board",
