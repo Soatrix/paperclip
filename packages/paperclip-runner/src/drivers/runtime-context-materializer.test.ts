@@ -178,6 +178,30 @@ command = "untrusted-command"
     await expect(stat(join(target, "auth.json"))).rejects.toThrow();
   });
 
+  it.each(["config.toml", "auth.json"])(
+    "can retry an isolated launch after a failed %s write",
+    async (filename) => {
+      const root = await mkdtemp(join(tmpdir(), "paperclip-runtime-retry-"));
+      roots.push(root);
+      const assigned = join(root, "assigned-source");
+      const codexHome = join(root, "codex-home");
+      const obstruction = join(codexHome, filename);
+      await mkdir(assigned);
+      await writeFile(join(assigned, "SKILL.md"), "# Assigned\n");
+      await mkdir(obstruction, { recursive: true });
+      const launch = { context: context(assigned, root), codexHome };
+
+      await expect(prepareIsolatedCodexHome(launch)).rejects.toMatchObject({
+        path: expect.any(String),
+      });
+      await rm(obstruction, { recursive: true });
+      await prepareIsolatedCodexHome(launch);
+
+      expect(await readFile(join(codexHome, "skills", "assigned", "SKILL.md"), "utf8"))
+        .toBe("# Assigned\n");
+    },
+  );
+
   it("rejects repeated assignments without changing the current assignment", async () => {
     const root = await mkdtemp(join(tmpdir(), "paperclip-runtime-repeat-"));
     roots.push(root);

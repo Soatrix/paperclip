@@ -1706,6 +1706,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             ...(transientRetryNotBefore ? { retryNotBefore: transientRetryNotBefore.toISOString() } : {}),
             ...(transientRetryNotBefore ? { transientRetryNotBefore: transientRetryNotBefore.toISOString() } : {}),
             ...(providerQuota && transientRetryNotBefore ? { providerQuotaRetryNotBefore: transientRetryNotBefore.toISOString() } : {}),
+            ...(providerQuota ? {
+              providerFailure: {
+                schema: "paperclip.provider-failure.v1",
+                provider: "openai",
+                phase: "turn",
+                category: "quota_exhausted",
+                message: fallbackErrorMessage.slice(0, 4000),
+                retryability: "requires_action",
+                ...(transientRetryNotBefore ? { retryAt: transientRetryNotBefore.toISOString() } : {}),
+              }
+            } : {}),
           },
           summary: attempt.parsed.summary,
           clearSession: Boolean((clearSessionOnMissingSession || forceFreshSession) && !resolvedSessionId),
