@@ -24,3 +24,11 @@ Cancelling a run or pausing its agent suppresses immediate stranded-work recover
 A queued user message remains a separate continuation request. The release path
 still preserves independently authorized deferred input; stopping the old run
 does not discard that input or grant permission to replay its old tools.
+
+A never-started queued stalled-dependency notification is revalidated at the
+actual run-admission boundary even when its receiving task has no unresolved
+explicit blockers. If the source stall has resolved, been superseded, or is no
+longer a child or blocker, a pure system notification is skipped without a
+provider turn. The existing continuation cancellation fence preserves an
+undelivered person's message attached to the run and releases deferred input.
+Already-started retries retain their original execution semantics.

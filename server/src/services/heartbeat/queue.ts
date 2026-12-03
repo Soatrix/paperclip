@@ -924,6 +924,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     errorCode: "issue_closed_before_start" };
   const RECOVERY_NO_LONGER_NEEDED = { error: "The task no longer needed this recovery run when its turn came.",
     errorCode: "recovery_no_longer_needed" };
+  const BLOCKER_STALL_NO_LONGER_CURRENT = { error: "The dependency stall no longer exists when its queued wake reached admission.",
+    errorCode: "blocker_stall_no_longer_current" };
 
   /**
    * A system recovery run waits behind people's work, so by its turn the task
@@ -1064,7 +1066,22 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const closedTask = Boolean(target && ["done", "cancelled"].includes(target.status));
       // Dropped quietly: the run is cancelled before it started and its wake is
       // skipped, the same as a continuation whose task closed. Nothing failed.
+      // A stalled-child wake is also used for parents without explicit blockers.
+      // Revalidate the actual stall before any never-started notification runs,
+      // not just when granting the exception to the unresolved-blocker gate.
+      // Do not reinterpret an already-started run's retry as a fresh wake.
+      const staleBlockerStall = !closedTask && !run.startedAt &&
+        systemContinuationReason === ISSUE_BLOCKER_STALLED_WAKE_REASON &&
+        !(await verifyBlockerStallWake(db, {
+          companyId: run.companyId, issueId: continuedIssueId, contextSnapshot: runContext,
+          requestedByActorType: run.wakeupRequestId
+            ? (await db.select({ actor: agentWakeupRequests.requestedByActorType }).from(agentWakeupRequests)
+              .where(and(eq(agentWakeupRequests.id, run.wakeupRequestId),
+                eq(agentWakeupRequests.companyId, run.companyId))).then(rows => rows[0]?.actor ?? null))
+            : null,
+        }));
       const outcome = closedTask ? CLOSED_TASK_CONTINUATION
+        : staleBlockerStall ? BLOCKER_STALL_NO_LONGER_CURRENT
         : target && RECOVERY_WAKE_REASONS.has(systemContinuationReason)
           && await recoveryRunNoLongerNeeded(run, continuedIssueId, target) ? RECOVERY_NO_LONGER_NEEDED : null;
       if (outcome) {
