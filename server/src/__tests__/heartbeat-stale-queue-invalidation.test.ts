@@ -20,11 +20,13 @@ import {
   nativeRunFinalizations,
   heartbeatRuns,
   issueComments,
+  issueRecoveryActions,
   issueDocuments,
   issueThreadInteractions,
   issues,
 } from "@paperclipai/db";
-import { ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY } from "@paperclipai/shared";
+import { ISSUE_BLOCKER_STALLED_WAKE_REASON, ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY } from "@paperclipai/shared";
+import { seedBlockerStall } from "./helpers/blocker-stall-fixture.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -1830,6 +1832,79 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
       expect(promoted.runId).toBeTruthy();
       expect(countExecuteCallsForRun(promoted.runId!)).toBe(1);
     }, { timeout: 10_000 });
+  });
+
+  describe("queued blocker-stall notifications revalidate the source even for ready parents", () => {
+    async function queueStall(withPersonMessage = false) {
+      const { companyId, agentId } = await seedCompanyAndAgent();
+      const fixture = await seedBlockerStall(db, { companyId, agentId });
+      const issueId = fixture.parent!.id;
+      await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, issueId));
+      const [comment] = withPersonMessage
+        ? await db.insert(issueComments).values({ companyId, issueId, authorType: "user",
+          authorUserId: "responsible-user", body: "Continue the next real action." }).returning()
+        : [];
+      const queued = await seedQueuedRun({ companyId, agentId, issueId,
+        wakeReason: ISSUE_BLOCKER_STALLED_WAKE_REASON, invocationSource: "automation",
+        contextExtras: {
+          blockerStall: { stalledIssueId: fixture.stalled.id, recoveryAction: { id: fixture.action.id } },
+          ...(comment ? { wakeCommentIds: [comment.id], wakeCommentId: comment.id } : {}),
+        } });
+      await db.update(agentWakeupRequests).set({ requestedByActorType: "system",
+        requestedByActorId: "issue-blocker-stall" }).where(eq(agentWakeupRequests.id, queued.wakeupRequestId));
+      return { fixture, issueId, ...queued, comment };
+    }
+
+    it.each(["done", "cancelled", "detached", "superseded"] as const)(
+      "quietly drops a queued notification whose source is %s", async (change) => {
+        const { fixture, issueId, runId, wakeupRequestId } = await queueStall();
+        if (change === "done" || change === "cancelled") {
+          await db.update(issues).set({ status: change }).where(eq(issues.id, fixture.stalled.id));
+        } else if (change === "detached") {
+          await db.update(issues).set({ parentId: null }).where(eq(issues.id, fixture.stalled.id));
+        } else {
+          // Supersede the fixture's stall with a newer recovery action.
+          // Resolve the fixture's action first so only one active action exists
+          // per source (unique constraint issue_recovery_actions_active_source_uq).
+          await db.update(issueRecoveryActions)
+            .set({ status: "resolved", outcome: "completed" })
+            .where(eq(issueRecoveryActions.id, fixture.action.id));
+          await db.insert(issueRecoveryActions).values({
+            companyId: fixture.companyId, sourceIssueId: fixture.stalled.id,
+            kind: "run_recovery", status: "escalated", ownerType: "board",
+            cause: "execution_recovery_budget_exhausted", fingerprint: `new-${fixture.stalled.id}`,
+            nextAction: "New recovery action", createdAt: new Date(fixture.action.createdAt.getTime() + 1_000),
+          });
+        }
+        await heartbeat.resumeQueuedRuns();
+        await heartbeat.drainActiveRunExecutions();
+        expect(await heartbeat.getRun(runId)).toMatchObject({
+          status: "cancelled", errorCode: "blocker_stall_no_longer_current",
+          resultJson: expect.objectContaining({ executionRecovery: { kind: "bootstrap", providerWorkStarted: false } }),
+        });
+        expect(countExecuteCallsForRun(runId)).toBe(0);
+        const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeupRequestId));
+        expect(wake?.status).toBe("skipped");
+        const [parent] = await db.select().from(issues).where(eq(issues.id, issueId));
+        expect(parent?.status).toBe("in_progress");
+      },
+    );
+
+    it("preserves a still-current system notification", async () => {
+      const { runId } = await queueStall();
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.drainActiveRunExecutions();
+      expect(countExecuteCallsForRun(runId)).toBe(1);
+    });
+
+    it("preserves an undelivered person's comment carried on a stale notification", async () => {
+      const { fixture, runId, comment } = await queueStall(true);
+      await db.update(issues).set({ status: "done" }).where(eq(issues.id, fixture.stalled.id));
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.drainActiveRunExecutions();
+      expect(countExecuteCallsForRun(runId)).toBe(1);
+      expect((await heartbeat.getRun(runId))?.contextSnapshot).toMatchObject({ wakeCommentIds: [comment!.id] });
+    });
   });
 
   describe("a queued system recovery run re-checks that its task still needs it when its turn comes", () => {
