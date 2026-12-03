@@ -4520,14 +4520,9 @@ export async function ensurePaperclipSkillSymlink(
     return "skipped";
   }
 
-  const linkedPathExists = await fs
-    .stat(resolvedLinkedPath)
-    .then(() => true)
-    .catch(() => false);
-  if (linkedPathExists) {
-    return "skipped";
-  }
-
+  // A stale symlink to a different, still-live location (for example another
+  // Paperclip checkout's skill directory) must be repointed to the current
+  // source; skipping it leaves the agent following outdated skill content.
   await fs.unlink(target);
   await linkSkill(source, target);
   return "repaired";
