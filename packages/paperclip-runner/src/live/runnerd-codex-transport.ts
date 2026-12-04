@@ -1,6 +1,6 @@
 import { providerTurnStartBefore, providerTurnToolCallSourceSeq } from "./provider-turn-tool-order.js";
 import type { RunnerAttachmentDownloadGrant } from "../contracts/harness-driver.js";
-import { readProviderFailure } from "../contracts/provider-failure.generated.js";
+import { readProviderFailure, type ProviderFailure } from "../contracts/provider-failure.generated.js";
 import { isSandboxDiskFullFailure } from "../contracts/sandbox-disk-full.js";
 import { confirmAntigravityProbeNativeRetirement } from "../drivers/acpx/antigravity-probe-retirement.js";
 import { resolveGrokDisableWebSearch, admittedGrokWebSearchPolicy } from "../drivers/acpx/grok-web-search.js";
@@ -10051,6 +10051,23 @@ export interface RunnerCommandFailure extends Error {
 
 // Runner composes this whole ACPX rejection from closed codes; provider text
 // travels only in providerFailure. Keep its classification in the reported error.
+/**
+ * The provider's own explanation stays private, but its schema-validated
+ * classification is closed vocabulary or pattern-restricted. Reporting it keeps
+ * a failed run diagnosable (rate limit vs. auth vs. outage) without the text.
+ */
+export function reportableProviderFailureMessage(failure: ProviderFailure): string {
+  const parts = [
+    `provider=${failure.provider}`,
+    `phase=${failure.phase}`,
+    `category=${failure.category}`,
+    `retryability=${failure.retryability}`,
+    ...(failure.httpStatus !== undefined ? [`httpStatus=${failure.httpStatus}`] : []),
+    ...(failure.requestId !== undefined ? [`requestId=${failure.requestId}`] : []),
+  ];
+  return `Provider request failed (${parts.join(", ")})`;
+}
+
 function closedAcpxRejection(message: unknown): string | null {
   return typeof message === "string"
     && /^failed to start ACPX provider: ACPX sidecar command [a-z.]+ was rejected \(retryable=(?:true|false), classification=[a-z0-9_]+\)$/.test(message)
@@ -10157,9 +10174,10 @@ export async function waitForRunnerCommand(input: {
     if (command?.status === "completed") return true;
     if (command !== undefined && command.status !== "pending") {
       const detail = record(record(command.result).result);
-      const reportedResult = readProviderFailure(detail.providerFailure)
+      const providerFailure = readProviderFailure(detail.providerFailure);
+      const reportedResult = providerFailure
         ? { ...record(command.result), result: { code: detail.code,
-          message: closedAcpxRejection(detail.message) ?? "Provider request failed" } } : command.result;
+          message: closedAcpxRejection(detail.message) ?? reportableProviderFailureMessage(providerFailure) } } : command.result;
       const error = new Error(`PRP command ${input.type} ${command.status}: ${JSON.stringify(reportedResult,
         (key, value) => key === "providerFailure" ? undefined : value)}`) as RunnerCommandFailure;
       Object.defineProperty(error, "runnerCommandResult", { value: structuredClone(command.result), enumerable: false });

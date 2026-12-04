@@ -5985,7 +5985,25 @@ it.each(["RPC failed: Private provider explanation.", "failed to start ACPX prov
   expect(JSON.stringify(failure)).not.toContain(providerFailure.message);
   // Runner composes the ACPX rejection from closed codes, so its classification stays reportable.
   if (message.startsWith("failed to start ACPX provider")) expect((failure as Error).message).toContain(message);
-  else expect((failure as Error).message).toContain('"message":"Provider request failed"');
+  else expect((failure as Error).message).toContain('"message":"Provider request failed (provider=anthropic, phase=startup, category=unknown, retryability=unknown)"');
+});
+
+it("reports a provider failure's closed classification while keeping its explanation private", async () => {
+  const providerFailure = { schema: "paperclip.provider-failure.v1", provider: "openai", phase: "turn",
+    category: "rate_limit", message: "Private provider explanation.", retryability: "transient",
+    httpStatus: 429, requestId: "req_abc123", providerCode: "rate_limit_exceeded" };
+  let failure: unknown;
+  try {
+    await waitForRunnerCommand({ type: "turn.start", deadline: Date.now() + 1000, abortOnClose: true,
+      isClosed: () => false, throwIfFailed: () => {},
+      command: () => ({ status: "failed", result: { result: { code: "command_execution_failed", message: "RPC failed: Private provider explanation.", providerFailure } } }),
+      runnerHasExited: async () => false, failureCode: () => "turn_failed" });
+  } catch (error) { failure = error; }
+  expect((failure as Error).message).toContain(
+    '"message":"Provider request failed (provider=openai, phase=turn, category=rate_limit, retryability=transient, httpStatus=429, requestId=req_abc123)"');
+  expect((failure as Error).message).not.toContain("Private provider explanation.");
+  expect((failure as Error).message).not.toContain("rate_limit_exceeded");
+  expect(failure).toHaveProperty("runnerCommandResult.result.providerFailure", providerFailure);
 });
 
 it("reports a generic failure when an ACPX rejection does not match Runner's closed text", async () => {
@@ -5999,7 +6017,7 @@ it("reports a generic failure when an ACPX rejection does not match Runner's clo
       command: () => ({ status: "failed", result: { result: { code: "command_execution_failed", message, providerFailure } } }),
       runnerHasExited: async () => false, failureCode: () => "startup_failed" });
   } catch (error) { failure = error; }
-  expect((failure as Error).message).toContain('"message":"Provider request failed"');
+  expect((failure as Error).message).toContain('"message":"Provider request failed (provider=anthropic, phase=startup, category=unknown, retryability=unknown)"');
   expect((failure as Error).message).not.toContain("Private provider explanation.");
 });
 
