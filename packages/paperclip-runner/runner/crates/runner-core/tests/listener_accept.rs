@@ -23,6 +23,11 @@ impl Drop for Runner {
 }
 
 const RUN_ID: &str = "run_accept";
+// Separate the integration test’s scheduling budget from the deliberately
+// long dial reconnect delay. The transport unit test independently pins the
+// listener poll interval to at most 25 ms.
+const RECONNECT_DELAY_MS: &str = "4000";
+const ACCEPT_BUDGET: Duration = Duration::from_secs(1);
 
 fn upgrade(stream: &mut TcpStream) -> Duration {
     let started = Instant::now();
@@ -96,6 +101,8 @@ fn spawn_listening_runner() -> (Runner, u16, TcpStream) {
                 "0.0.0",
                 "--runner-digest",
                 &format!("sha256:{}", "a".repeat(64)),
+                "--reconnect-delay-ms",
+                RECONNECT_DELAY_MS,
                 "--max-runtime-ms",
                 "20000",
             ])
@@ -132,7 +139,7 @@ fn listener_answers_the_next_connection_without_waiting_out_the_reconnect_delay(
     let mut current = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let waited = upgrade(&mut current);
     assert!(
-        waited < Duration::from_millis(120),
-        "listener answered after {waited:?}"
+        waited < ACCEPT_BUDGET,
+        "listener answered after {waited:?}; expected less than {ACCEPT_BUDGET:?} despite the {RECONNECT_DELAY_MS} ms dial reconnect delay"
     );
 }
