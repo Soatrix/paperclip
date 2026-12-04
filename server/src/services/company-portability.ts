@@ -9,6 +9,7 @@ import { resolveNewAgentRunnerForCompany } from "./agent-runner-selection.js";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { execFile } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { and, eq, inArray } from "drizzle-orm";
@@ -86,6 +87,7 @@ import type { StorageService } from "../storage/types.js";
 import { accessService } from "./access.js";
 import { agentService } from "./agents.js";
 import { agentInstructionsBundleMode, agentInstructionsService } from "./agent-instructions.js";
+import { agentFileStore, snapshotAgentFiles } from "./agent-file-store.js";
 import { assetService } from "./assets.js";
 import { isRunnerApiResponseAsset } from "./asset-content-access.js";
 import { generateReadme } from "./company-export-readme.js";
@@ -3586,6 +3588,56 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
   const agentsLifecycle = () => createAgentLifecycle(db);
   const assetRecords = assetService(db);
   const instructions = agentInstructionsService(db);
+  const agentFiles = agentFileStore(db);
+
+  /** The instruction bundle keys of an agent whose bundle is managed. */
+  function savedManagedBundleConfig(agent: { adapterConfig: unknown } | null | undefined) {
+    if (!agent || agentInstructionsBundleMode(agent as Parameters<typeof agentInstructionsBundleMode>[0]) !== "managed") return null;
+    const config = isPlainRecord(agent.adapterConfig) ? agent.adapterConfig : {};
+    return Object.fromEntries(
+      ["instructionsBundleMode", "instructionsRootPath", "instructionsEntryFile", "instructionsFilePath"]
+        .filter((key) => config[key] !== undefined)
+        .map((key) => [key, config[key]]),
+    );
+  }
+
+  /**
+   * Replaces an existing agent's saved instruction files with an imported
+   * bundle through the canonical agent-file sync (the path the editor and agent
+   * runs use), authorised and recorded as the importing board user. Files the
+   * bundle omits are removed. Returns false when the agent has no saved managed
+   * bundle yet, so the caller materializes one instead.
+   */
+  async function replaceSavedAgentInstructions(
+    agent: Parameters<typeof instructions.getBundleLocation>[0],
+    files: Record<string, string>,
+    actorUserId: string | null,
+  ): Promise<boolean> {
+    if (!actorUserId || agentInstructionsBundleMode(agent) !== "managed") return false;
+    const location = await instructions.getBundleLocation(agent);
+    if (!location.rootPath || files[location.entryFile] === undefined) return false;
+    await instructions.getBundle(agent);
+    const baseline = await snapshotAgentFiles(location.rootPath, false);
+    if (!baseline.entries.has(location.entryFile)) return false;
+    const sourceDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-import-instructions-")));
+    try {
+      for (const [relativePath, content] of Object.entries(files)) {
+        const target = path.resolve(sourceDir, ...normalizePortablePath(relativePath).split("/"));
+        if (!target.startsWith(`${sourceDir}${path.sep}`)) {
+          throw unprocessable(`Instruction file path escapes the agent bundle: ${relativePath}`);
+        }
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, content, "utf8");
+      }
+      await agentFiles.apply(
+        { companyId: agent.companyId, agentId: agent.id, sourceDir, baseline },
+        { type: "board", userId: actorUserId },
+      );
+    } finally {
+      await fs.rm(sourceDir, { recursive: true, force: true });
+    }
+    return true;
+  }
   const access = accessService(db);
   const projects = projectService(db);
   const issues = issueService(db);
@@ -5072,7 +5124,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         if (existingSkillKeys.has(skill.key) || existingSkillSlugs.has(skillSlug)) {
           if (mode === "agent_safe") {
             warnings.push(`Existing skill "${skill.slug}" matched during safe import and will ${collisionStrategy === "skip" ? "be skipped" : "be renamed"} instead of overwritten.`);
-          } else if (collisionStrategy === "replace") {
+          } else if (collisionStrategy === "replace" && !skill.key.startsWith("paperclipai/paperclip/")) {
             warnings.push(`Existing skill "${skill.slug}" (${skill.key}) will be overwritten by import.`);
           }
         }
@@ -5657,7 +5709,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       for (const importedSkill of importedSkills) {
         desiredSkillRefMap.set(importedSkill.originalKey, importedSkill.skill.key);
         desiredSkillRefMap.set(importedSkill.originalSlug, importedSkill.skill.key);
-        if (importedSkill.action === "skipped") {
+        if (importedSkill.action === "skipped" && !importedSkill.skill.key.startsWith("paperclipai/paperclip/")) {
           warnings.push(`Skipped skill ${importedSkill.originalSlug}; existing skill ${importedSkill.skill.slug} was kept.`);
         } else if (importedSkill.action === "renamed") {
           warnings.push(`Imported skill ${importedSkill.originalSlug} as ${importedSkill.skill.slug} to avoid overwriting an existing skill.`);
@@ -5796,11 +5848,21 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
               continue;
             }
             try {
-              const materialized = await instructions.materializeManagedBundle(updated, bundleFiles, {
-                clearLegacyPromptTemplate: true,
-                replaceExisting: true,
-              });
-              updated = await updateImportedAgent(updated.id, { adapterConfig: materialized.adapterConfig }) ?? updated;
+              // Import replaced adapterConfig without the instruction bundle
+              // keys. Keep a saved managed bundle where it is, then sync it.
+              const savedBundleConfig = savedManagedBundleConfig(existingImportAgent);
+              if (savedBundleConfig) {
+                updated = await updateImportedAgent(updated.id, {
+                  adapterConfig: { ...(isPlainRecord(updated.adapterConfig) ? updated.adapterConfig : {}), ...savedBundleConfig },
+                }) ?? updated;
+              }
+              if (!savedBundleConfig || !await replaceSavedAgentInstructions(updated, bundleFiles, actorUserId ?? null)) {
+                const materialized = await instructions.materializeManagedBundle(updated, bundleFiles, {
+                  clearLegacyPromptTemplate: true,
+                  replaceExisting: true,
+                });
+                updated = await updateImportedAgent(updated.id, { adapterConfig: materialized.adapterConfig }) ?? updated;
+              }
             } catch (err) {
               warnings.push(`Failed to materialize instructions bundle for ${manifestAgent.slug}: ${err instanceof Error ? err.message : String(err)}`);
             }
