@@ -265,13 +265,15 @@ const descriptors: readonly PaperclipSemanticActionDescriptor[] = [
         key: taskDocumentKeySchema,
         title: text("Document title.", 300),
         body: text("Markdown document body.", 200_000),
+        // Optional so tool wrappers that cannot emit JSON null can still
+        // create; Core rejects an update of an existing document without it.
         baseRevisionId: nullableText(
-          "Current revision id, or null when creating.",
+          "Current revision id when updating. Omit it, or pass null, when creating.",
           240,
         ),
         changeSummary: nullableText("Optional revision summary."),
       },
-      ["idempotencyKey", "key", "title", "body", "baseRevisionId"],
+      ["idempotencyKey", "key", "title", "body"],
     ),
     outputSchema: operationReceipt,
   }),

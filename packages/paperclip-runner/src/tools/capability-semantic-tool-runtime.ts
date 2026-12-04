@@ -1552,7 +1552,9 @@ function commandForOperation(
         key: requireString(input.key),
         title: requireString(input.title),
         body: requireString(input.body, true),
-        baseRevisionId: input.baseRevisionId === null ? null : requireString(input.baseRevisionId),
+        // Omitted means create, for tool wrappers that cannot emit JSON null.
+        baseRevisionId: input.baseRevisionId === null || input.baseRevisionId === undefined
+          ? null : requireString(input.baseRevisionId),
         changeSummary: typeof input.changeSummary === "string" ? input.changeSummary : undefined,
       };
     case "request_human_input":

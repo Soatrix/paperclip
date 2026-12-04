@@ -488,7 +488,7 @@ export function documentService(db: Db) {
           }
 
           if (input.baseRevisionId) {
-            throw conflict("Document does not exist yet. To create it, send JSON null for baseRevisionId. Strings such as \"none\" are not revision IDs.", { key });
+            throw conflict("Document does not exist yet. To create it, omit baseRevisionId or send JSON null for baseRevisionId. Strings such as \"none\" are not revision IDs.", { key });
           }
 
           await notifyIssueGraphRecovery(tx, { companyId: issue.companyId, issueId: issue.id });

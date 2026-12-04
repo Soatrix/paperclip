@@ -258,6 +258,15 @@ describe("semantic action catalog", () => {
         baseRevisionId: null,
       }),
     ).toBe(true);
+    // Agent tool wrappers that cannot emit JSON null omit the base to create.
+    expect(
+      validateWrite({
+        idempotencyKey: "write-2",
+        key: "plan",
+        title: "Plan",
+        body: "A bounded body",
+      }),
+    ).toBe(true);
     expect(
       validateWrite({
         key: "plan",

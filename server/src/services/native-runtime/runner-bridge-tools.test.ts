@@ -5,7 +5,7 @@ import { taskBridgeApiRequest } from "./paperclip-runner-tool-authority.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
-import { executeWorkspaceTool, readAssignedSkill, readWorkspaceUploadFile, runnerBridgeDefinitions, workspaceCommandSandboxAvailable, settleRunnerBridgeRead } from "./runner-bridge-tools.js";
+import { executeWorkspaceTool, readAssignedSkill, readWorkspaceUploadFile, runnerBridgeDefinitions, RUNNER_BRIDGE_SCHEMAS, workspaceCommandSandboxAvailable, settleRunnerBridgeRead } from "./runner-bridge-tools.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const root = async () => { const directory = await mkdtemp(join(tmpdir(), "dot-bridge-")); roots.push(directory); return directory; };
@@ -105,6 +105,19 @@ describe("Runner workspace bridge", () => {
       .toEqual({ body: "Set the headline to Launch sooner.", resume: true });
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "FYI only." }).body).toEqual({ body: "FYI only." });
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "FYI only.", resume: false }).body).toEqual({ body: "FYI only." });
+  });
+  it("lets write_task_document create a document when the caller omits baseRevisionId", () => {
+    // Some agent tool wrappers cannot emit JSON null. A required nullable base
+    // left them no valid way to create a task document at all.
+    const taskId = "8ba8b5a2-066a-4bb2-b591-e396942ecdf5";
+    const schema = RUNNER_BRIDGE_SCHEMAS.get("write_task_document")!;
+    const create = { taskId, key: "report", title: "Report", body: "Body" };
+    expect(schema.safeParse(create).success).toBe(true);
+    expect(schema.safeParse({ ...create, baseRevisionId: null }).success).toBe(true);
+    expect(schema.safeParse({ ...create, baseRevisionId: "none" }).success).toBe(false);
+    const write = runnerBridgeDefinitions({ workspace: false, skills: false, api: true, mode: "standard" }).find(tool => tool.name === "write_task_document");
+    expect((write?.inputSchema as { required?: string[] }).required).not.toContain("baseRevisionId");
+    expect(taskBridgeApiRequest("write_task_document", create).body).toEqual({ title: "Report", format: "markdown", body: "Body", baseRevisionId: undefined });
   });
 
   it.skipIf(process.platform === "linux")("does not expose or execute commands without descendant containment", async () => {
