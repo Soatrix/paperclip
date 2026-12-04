@@ -6379,9 +6379,12 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
       mkdirSync(codexHome, { recursive: true, mode: 0o700 });
     }
     if (provider === "codex" && this.options.homeMode !== "preconfigured") {
-      if (this.#core?.unclaimedBootstrapCheckpoint()) {
-        await releaseMaterializedNativeRuntimeSkills(resolve(localCodexHome, "skills"));
-      }
+      // The state directory is session-scoped, so an earlier run (or a retried
+      // bootstrap) can leave its sealed skills snapshot behind. No provider of
+      // this transport is running yet; release it before publishing this
+      // launch's snapshot, exactly as the resume path does.
+      await releaseMaterializedNativeRuntimeSkills(resolve(localCodexHome, "skills"));
+      this.#assertStartupOpen();
       await prepareIsolatedCodexHome({
         context: sourceRuntimeContext,
         codexHome: localCodexHome,
