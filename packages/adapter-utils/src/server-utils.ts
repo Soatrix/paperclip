@@ -4494,6 +4494,41 @@ export function writePaperclipSkillSyncPreference(
   return next;
 }
 
+async function isStalePaperclipCheckoutSkill(
+  linkedSource: string,
+  source: string,
+  target: string,
+): Promise<boolean> {
+  const skillName = path.basename(path.resolve(source));
+  const skillsRoot = path.dirname(linkedSource);
+  if (
+    path.basename(linkedSource) !== skillName ||
+    path.basename(target) !== skillName ||
+    path.basename(skillsRoot) !== "skills"
+  ) {
+    return false;
+  }
+
+  // Use the checkout layout markers used by Codex's existing managed-link
+  // detection. Require the direct skills directory so unrelated nested or
+  // custom installations are not mistaken for checkout-owned content.
+  const root = path.dirname(skillsRoot);
+  const [workspace, manifest, server, adapterUtils, skill] = await Promise.all([
+    fs.stat(path.join(root, "pnpm-workspace.yaml")).catch(() => null),
+    fs.stat(path.join(root, "package.json")).catch(() => null),
+    fs.stat(path.join(root, "server")).catch(() => null),
+    fs.stat(path.join(root, "packages", "adapter-utils")).catch(() => null),
+    fs.stat(path.join(linkedSource, "SKILL.md")).catch(() => null),
+  ]);
+  return Boolean(
+    workspace?.isFile() &&
+    manifest?.isFile() &&
+    server?.isDirectory() &&
+    adapterUtils?.isDirectory() &&
+    skill?.isFile(),
+  );
+}
+
 export async function ensurePaperclipSkillSymlink(
   source: string,
   target: string,
@@ -4516,15 +4551,26 @@ export async function ensurePaperclipSkillSymlink(
   if (!linkedPath) return "skipped";
 
   const resolvedLinkedPath = path.resolve(path.dirname(target), linkedPath);
-  if (resolvedLinkedPath === source) {
+  if (resolvedLinkedPath === path.resolve(source)) {
     return "skipped";
   }
 
-  const linkedPathExists = await fs
-    .stat(resolvedLinkedPath)
-    .then(() => true)
-    .catch(() => false);
-  if (linkedPathExists) {
+  // Keep existing custom links and installations intact. Only repair a live
+  // link when its old target is recognisably the same skill in a Paperclip
+  // checkout, rather than relying on the target being a symlink alone.
+  let linkedPathExists: boolean;
+  try {
+    await fs.stat(resolvedLinkedPath);
+    linkedPathExists = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    linkedPathExists = false;
+  }
+  if (
+    linkedPathExists &&
+    !(await isStalePaperclipCheckoutSkill(resolvedLinkedPath, source, target))
+  ) {
     return "skipped";
   }
 

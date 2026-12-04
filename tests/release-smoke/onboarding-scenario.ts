@@ -11,14 +11,29 @@ async function getJson<T>(page: Page, url: string): Promise<T> {
 const ONBOARDING_DRAFT_STORAGE_KEY = "paperclip-onboarding-state";
 
 async function openOnboarding(page: Page) {
-  await page.evaluate((key) => {
-    window.localStorage.removeItem(key);
+  // Reset the draft before the onboarding document mounts. Clearing it in
+  // the previous live document races that wizard's draft-persistence effect.
+  // The one-shot marker prevents subsequent navigation from clearing the
+  // draft that this scenario is creating and validating.
+  await page.addInitScript((key) => {
+    const marker = `${key}:release-smoke-reset`;
+    if (
+      window.location.pathname === "/onboarding" &&
+      !window.sessionStorage.getItem(marker)
+    ) {
+      window.localStorage.removeItem(key);
+      window.sessionStorage.setItem(marker, "1");
+    }
   }, ONBOARDING_DRAFT_STORAGE_KEY);
   await page.goto("/onboarding");
 
-  const orgNameField = page.getByRole("textbox");
+  const wizard = page.getByTestId("onboarding-wizard");
+  await expect(
+    wizard.getByRole("heading", { name: "What is the name of your organization?", exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
+  const orgNameField = wizard.getByRole("textbox", { name: "Name", exact: true });
   await expect(orgNameField).toBeVisible({ timeout: 20_000 });
-  return orgNameField;
+  return { wizard, orgNameField };
 }
 
 export async function completeOnboarding(page: Page, {
@@ -38,9 +53,13 @@ export async function completeOnboarding(page: Page, {
   if (companiesBeforeOnboarding.length === 0) {
     await expect(page).toHaveURL(/\/onboarding$/, { timeout: 20_000 });
   }
-  const orgNameField = await openOnboarding(page);
+  const { wizard, orgNameField } = await openOnboarding(page);
   await orgNameField.fill(companyName);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(orgNameField).toHaveValue(companyName);
+  const continueButton = wizard.getByRole("button", { name: /^Continue\b/ });
+  await expect(continueButton).toBeVisible({ timeout: 20_000 });
+  await expect(continueButton).toBeEnabled({ timeout: 20_000 });
+  await continueButton.click();
   const agentNameField = page.locator("#onboarding-agent-name");
   await expect(agentNameField).toBeVisible({ timeout: 20_000 });
   await agentNameField.fill(agentName);

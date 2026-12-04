@@ -44,6 +44,7 @@ import {
   UNMANAGED_BACKGROUND_TASK_LIVENESS_REASON,
   UNMANAGED_BACKGROUND_TASK_STOP_REASON,
   WATCHDOG_DEFAULT_MANDATE,
+  ensurePaperclipSkillSymlink,
 } from "./server-utils.js";
 import {
   createFollowUpAfterSwarmWake,
@@ -445,6 +446,143 @@ describe("materializePaperclipSkillCopy", () => {
       await expect(
         fs.readFile(path.join(target, "SKILL.md"), "utf8"),
       ).resolves.toBe("# skill\n");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ensurePaperclipSkillSymlink", () => {
+  it("creates a symlink when the target does not exist", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const source = path.join(root, "source");
+      const target = path.join(root, "skills", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(path.join(source, "SKILL.md"), "# skill\n", "utf8");
+
+      const result = await ensurePaperclipSkillSymlink(source, target);
+
+      expect(result).toBe("created");
+      expect(await fs.readlink(target)).toBe(source);
+      await expect(fs.readFile(path.join(target, "SKILL.md"), "utf8")).resolves.toBe("# skill\n");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a symlink that already points to the current source", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const source = path.join(root, "source");
+      const target = path.join(root, "skills", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.mkdir(source, { recursive: true });
+      await fs.symlink(source, target);
+
+      const result = await ensurePaperclipSkillSymlink(source, target);
+
+      expect(result).toBe("skipped");
+      expect(await fs.readlink(target)).toBe(source);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  async function createCheckoutSkill(root: string, skillName: string) {
+    const skill = path.join(root, "skills", skillName);
+    await fs.mkdir(path.join(root, "server"), { recursive: true });
+    await fs.mkdir(path.join(root, "packages", "adapter-utils"), { recursive: true });
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
+    await fs.writeFile(path.join(root, "package.json"), '{"name":"paperclip"}\n');
+    await fs.writeFile(path.join(skill, "SKILL.md"), "# managed skill\n");
+    return skill;
+  }
+
+  it("repoints a stale symlink to the same skill in another existing Paperclip checkout", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const oldSource = await createCheckoutSkill(path.join(root, "old-repo"), "paperclip");
+      const newSource = await createCheckoutSkill(path.join(root, "new-repo"), "paperclip");
+      const target = path.join(root, "installed", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.symlink(path.relative(path.dirname(target), oldSource), target);
+
+      expect(await ensurePaperclipSkillSymlink(newSource, target)).toBe("repaired");
+      expect(await fs.readlink(target)).toBe(newSource);
+      await expect(fs.readFile(path.join(oldSource, "SKILL.md"), "utf8")).resolves.toBe("# managed skill\n");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an existing custom skill even when its name and skills directory match", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const customSource = path.join(root, "custom", "skills", "paperclip");
+      const newSource = await createCheckoutSkill(path.join(root, "new-repo"), "paperclip");
+      const target = path.join(root, "installed", "paperclip");
+      await fs.mkdir(customSource, { recursive: true });
+      await fs.writeFile(path.join(customSource, "SKILL.md"), "# custom skill\n");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.symlink(customSource, target);
+
+      expect(await ensurePaperclipSkillSymlink(newSource, target)).toBe("skipped");
+      expect(await fs.readlink(target)).toBe(customSource);
+      await expect(fs.readFile(path.join(target, "SKILL.md"), "utf8")).resolves.toBe("# custom skill\n");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves a live link to a different skill in a Paperclip checkout", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const oldSource = await createCheckoutSkill(path.join(root, "old-repo"), "other-skill");
+      const newSource = await createCheckoutSkill(path.join(root, "new-repo"), "paperclip");
+      const target = path.join(root, "installed", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.symlink(oldSource, target);
+
+      expect(await ensurePaperclipSkillSymlink(newSource, target)).toBe("skipped");
+      expect(await fs.readlink(target)).toBe(oldSource);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("repairs a dangling symlink", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const source = path.join(root, "source");
+      const target = path.join(root, "skills", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.symlink(path.join(root, "does-not-exist"), target);
+
+      const result = await ensurePaperclipSkillSymlink(source, target);
+
+      expect(result).toBe("repaired");
+      expect(await fs.readlink(target)).toBe(source);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a non-symlink target without clobbering it", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const source = path.join(root, "source");
+      const target = path.join(root, "skills", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(target, "# not a symlink\n", "utf8");
+
+      const result = await ensurePaperclipSkillSymlink(source, target);
+
+      expect(result).toBe("skipped");
+      expect(await fs.readFile(target, "utf8")).toBe("# not a symlink\n");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
