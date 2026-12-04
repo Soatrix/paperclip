@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/sentry-contract.yml
+      - Dockerfile
       - server/package.json
       - server/src/sentry*.ts
       - server/src/peer-version-check.ts
@@ -12,6 +13,7 @@ on:
     branches: [master]
     paths:
       - .github/workflows/sentry-contract.yml
+      - Dockerfile
       - server/package.json
       - server/src/sentry*.ts
       - server/src/peer-version-check.ts
