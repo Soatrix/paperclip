@@ -370,7 +370,8 @@ export class CapabilitySemanticDispatcher {
           key: requiredString(input.key),
           title: requiredString(input.title),
           body: requiredString(input.body),
-          baseRevisionId: nullableString(input.baseRevisionId),
+          // Tool wrappers that cannot emit JSON null omit the field to create.
+          baseRevisionId: nullableOptionalString(input.baseRevisionId) ?? null,
           changeSummary: nullableOptionalString(input.changeSummary),
         };
         break;

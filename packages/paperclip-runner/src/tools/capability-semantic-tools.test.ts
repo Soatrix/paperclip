@@ -246,6 +246,18 @@ describe("Capability exposure and authorization", () => {
     )).toEqual([]);
   });
 
+  it("creates a document when the caller omits baseRevisionId instead of sending null", async () => {
+    const { runtime } = await runtimeFor();
+    const written = await runtime.invoke({
+      operationId: "write_document",
+      input: { key: "report", title: "Report", body: "# Created without an explicit null base" },
+      idempotencyKey: "write-report-omitted-base",
+    });
+    expect(written.ok).toBe(true);
+    const read = await runtime.invoke({ operationId: "read_document", input: { key: "report" } });
+    expect(read).toMatchObject({ ok: true, value: { key: "report" } });
+  });
+
   it("executes the minimum always-tool workflow through the mock command contract", async () => {
     const { adapter, runtime } = await runtimeFor();
     const written = await runtime.invoke({

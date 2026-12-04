@@ -733,7 +733,7 @@
       "additionalProperties": false,
       "properties": {
         "baseRevisionId": {
-          "description": "Current revision id, or null when creating.",
+          "description": "Current revision id when updating. Omit it, or pass null, when creating.",
           "maxLength": 240,
           "type": [
             "string",
@@ -778,8 +778,7 @@
         "idempotencyKey",
         "key",
         "title",
-        "body",
-        "baseRevisionId"
+        "body"
       ],
       "type": "object"
     },

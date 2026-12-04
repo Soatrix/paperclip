@@ -110,7 +110,7 @@ export const writeDocumentAction = {
               "string",
               "null"
             ],
-            "description": "Current revision id, or null when creating.",
+            "description": "Current revision id when updating. Omit it, or pass null, when creating.",
             "maxLength": 20000
           },
           "changeSummary": {
@@ -126,8 +126,7 @@ export const writeDocumentAction = {
           "idempotencyKey",
           "key",
           "title",
-          "body",
-          "baseRevisionId"
+          "body"
         ],
         "additionalProperties": false
       },
@@ -216,6 +215,7 @@ export const writeDocumentAction = {
             "type": "string"
           },
           "baseRevisionId": {
+            "description": "Current revision id when updating. Omit it, or pass null, when creating.",
             "oneOf": [
               {
                 "type": "string",
@@ -233,8 +233,7 @@ export const writeDocumentAction = {
         "required": [
           "key",
           "title",
-          "body",
-          "baseRevisionId"
+          "body"
         ],
         "additionalProperties": false
       },
