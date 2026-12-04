@@ -112,6 +112,35 @@ jobs:
           code=$(docker inspect --format '{{.State.ExitCode}}' server)
           [[ "$code" == 0 || "$code" == 143 ]]
 
+      - name: Verify DSN-enabled startup and graceful shutdown with unreachable ingestion
+        run: |
+          set -euo pipefail
+          # Synthetic loopback DSNs only. No production telemetry or secrets.
+          # Port 1 is deliberately unreachable inside this isolated container.
+          docker run --detach --network smoke --name server-sentry -p 127.0.0.1:3100:3100 \
+            -e DATABASE_URL=postgresql://postgres:fixture@db/smoke \
+            -e PAPERCLIP_DEPLOYMENT_MODE=authenticated -e PAPERCLIP_PUBLIC_URL=http://localhost:3100 \
+            -e PAPERCLIP_MIGRATION_AUTO_APPLY=true -e HOST=0.0.0.0 -e PORT=3100 \
+            -e BETTER_AUTH_SECRET="$(openssl rand -hex 32)" \
+            -e SENTRY_DSN_BACKEND=http://fixture@127.0.0.1:1/1 \
+            -e SENTRY_DSN_FRONTEND=http://fixture@127.0.0.1:1/2 \
+            -e SENTRY_ENVIRONMENT=ci -e SENTRY_NAME=soatrix-ci \
+            -e PAPERCLIP_SENTRY_RUN_FAILURES=all soatrix-server:test
+          for attempt in {1..120}; do
+            if curl -fsS --max-time 3 http://localhost:3100/api/health | jq -e '.status == "ok" and .deploymentMode == "authenticated"'; then break; fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' server-sentry)" != true ]]; then break; fi
+            sleep 2
+          done
+          curl -fsS --max-time 3 http://localhost:3100/api/health | jq -e '.status == "ok" and .deploymentMode == "authenticated"'
+          docker stop --time 45 server-sentry
+          code=$(docker inspect --format '{{.State.ExitCode}}' server-sentry)
+          [[ "$code" == 0 || "$code" == 143 ]]
+          docker logs server-sentry > "$RUNNER_TEMP/server-sentry.log" 2>&1
+          if grep -Fq '[paperclip] The backend Sentry DSN is set' "$RUNNER_TEMP/server-sentry.log"; then
+            echo "::error::Bundled Sentry SDK failed the configured startup contract"
+            exit 1
+          fi
+
       - name: Publish only the smoke-tested pair under unique commit-specific tags
         env:
           GH_TOKEN: ${{ github.token }}

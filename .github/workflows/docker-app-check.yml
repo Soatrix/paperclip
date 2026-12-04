@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/docker-app-check.yml
       - Dockerfile
+      - server/package.json
       - .dockerignore
       - server/scripts/prepare-runner-vendor.mjs
       - scripts/check-runner-image-expectation.mjs
@@ -20,7 +21,7 @@ jobs:
   runner_path:
     name: Build the Runner path of the application image
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 110
     permissions:
       contents: read
     steps:
@@ -69,11 +70,11 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
 
-      - name: Build the stages that make and package the Runner
-        timeout-minutes: 45
+      - name: Build the stages that make and package the Runner and verify the production SDK
+        timeout-minutes: 95
         run: |
           set -euo pipefail
-          for target in build runner-provider-pack; do
+          for target in build runner-provider-pack production; do
             docker buildx build \
               --target "$target" \
               --build-arg "PAPERCLIP_BUILD_COMMIT=$GITHUB_SHA" \

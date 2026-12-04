@@ -14,24 +14,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Drift guard for the explicit preview image's bundled Sentry server package
- * (Dockerfile `cloud` target).
- *
- * The self-hosted image, built from the `production` target, keeps
- * `@sentry/node` as a true optional peer dependency: the operator installs
- * it themselves. The explicit preview image installs the packages the
- * `CLOUD_BUNDLED_SERVER_DEPS` build argument names, so a managed tenant
- * gets server error reports with no separate install step. The stage
- * reads each package's version from the `peerDependencies` block of
- * `server/package.json` at build time, so the version has one committed
- * home. This test pins the invariants that nothing else ties together:
- * every Dockerfile instruction that installs `@sentry/node` sits strictly
- * after the `production` stage body ends; the Dockerfile and the docker
- * workflow carry no literal version pin (they read the version from
- * `server/package.json` at build time instead); the `cloud-server-deps`
- * stage declares the `CLOUD_BUNDLED_SERVER_DEPS` build argument with a
- * default that names `@sentry/node`; and no committed manifest re-declares the
- * version.
+ * Soatrix drift guard for the shared production/cloud Sentry packaging.
+ * Both images ship the audited optional peer, while the server still loads
+ * it only with an effective backend DSN. The isolated install must precede
+ * production, copy into the real server module tree exactly once, retain
+ * manifest-derived version selection and verify runtime resolution.
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -39,7 +26,7 @@ const dockerfile = readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
 const workflow = readFileSync(path.join(repoRoot, ".github", "retired-workflows", "release.yml"), "utf8");
 const serverPackageJson = JSON.parse(
   readFileSync(path.join(repoRoot, "server", "package.json"), "utf8"),
-) as { peerDependencies?: Record<string, string> };
+) as { peerDependencies?: Record<string, string>; peerDependenciesMeta?: Record<string, { optional?: boolean }> };
 
 const declaredVersion = serverPackageJson.peerDependencies?.["@sentry/node"];
 
@@ -85,48 +72,53 @@ function runProbe(probeCopy: string) {
   return spawnSync(process.execPath, [probeCopy], { encoding: "utf8" });
 }
 
-describe("cloud image Sentry install", () => {
+describe("production and cloud image Sentry install", () => {
   it("declares @sentry/node as an optional peer in server/package.json", () => {
     expect(
       declaredVersion,
       "server/package.json must declare @sentry/node as an optional peer",
     ).toBeTruthy();
+    expect(serverPackageJson.peerDependenciesMeta?.["@sentry/node"]?.optional).toBe(true);
+    expect(declaredVersion).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/);
   });
 
-  it("installs @sentry/node only after the production stage body ends", () => {
-    const stageHeaderPattern = /^FROM\s+\S+\s+AS\s+(\S+)/gim;
-    const stages = [...dockerfile.matchAll(stageHeaderPattern)].map((match) => ({
-      name: match[1],
-      index: match.index ?? 0,
-    }));
-
-    const productionIndex = stages.findIndex((stage) => stage.name.toLowerCase() === "production");
-    expect(productionIndex, "the Dockerfile must declare a production stage").toBeGreaterThanOrEqual(0);
-
-    // The next declared stage after `production` marks where its body ends.
-    const productionBodyEnd = stages[productionIndex + 1]?.index ?? dockerfile.length;
-
-    const sentryMentionOffsets = [...dockerfile.matchAll(/@sentry\/node/g)].map(
-      (match) => match.index ?? 0,
-    );
-    expect(
-      sentryMentionOffsets.length,
-      "the Dockerfile must install @sentry/node somewhere, for the cloud image variant",
-    ).toBeGreaterThan(0);
-
-    for (const offset of sentryMentionOffsets) {
-      expect(
-        offset,
-        "every @sentry/node mention must sit after the production stage body ends, " +
-          "so the self-hosted target never installs it",
-      ).toBeGreaterThanOrEqual(productionBodyEnd);
-    }
+  it("installs the audited SDK in a shared stage before production", () => {
+    const stages = [...dockerfile.matchAll(/^FROM\s+\S+\s+AS\s+(\S+)/gim)];
+    const installIndex = stages.findIndex((stage) => stage[1] === "cloud-server-deps");
+    const productionIndex = stages.findIndex((stage) => stage[1] === "production");
+    expect(installIndex).toBeGreaterThanOrEqual(0);
+    expect(productionIndex).toBeGreaterThan(installIndex);
+    const install = dockerfile.slice(stages[installIndex].index, stages[installIndex + 1]?.index ?? dockerfile.length);
+    expect(install).toContain("FROM base AS cloud-server-deps");
+    expect(install).toContain("COPY server/package.json /app/server/");
+    expect(install).toContain("for name in @sentry/node $CLOUD_BUNDLED_SERVER_DEPS");
+    expect(install).toContain("peerDependencies");
+    expect(install).toContain("peerDependenciesMeta");
+    expect(install).toContain("meta.optional!==true");
+    expect(install).toContain("pnpm add --ignore-workspace");
   });
 
-  it("copies the installed package into the cloud stage's server node_modules", () => {
-    expect(dockerfile).toMatch(
-      /^COPY --chown=node:node --from=[\w-]+ \S+ \S*server\/node_modules$/m,
-    );
+  it("copies the isolated SDK into production exactly once and lets cloud inherit it", () => {
+    const production = dockerfile.slice(dockerfile.indexOf("FROM base AS production\n"), dockerfile.indexOf("FROM build AS cloud-plugins\n"));
+    const cloud = dockerfile.slice(dockerfile.indexOf("FROM production AS cloud\n"));
+    const copy = "COPY --chown=node:node --from=cloud-server-deps /app/.cloud-server-deps/node_modules /app/server/node_modules";
+    expect(production).toContain(copy);
+    expect(production.indexOf(copy)).toBeGreaterThan(production.indexOf("COPY --chown=node:node --exclude=node_modules --from=build /app /app"));
+    expect(dockerfile.match(/^COPY .*--from=cloud-server-deps .*$/gm)).toEqual([copy]);
+    expect(cloud).toContain("FROM production AS cloud");
+    expect(cloud).not.toContain("--from=cloud-server-deps");
+  });
+
+  it("checks installed version and both runtime resolution modes as an unprivileged user", () => {
+    const production = dockerfile.slice(dockerfile.indexOf("FROM base AS production\n"), dockerfile.indexOf("FROM build AS cloud-plugins\n"));
+    expect(production).toContain("RUN cd /app/server/dist-runtime");
+    expect(production).toContain("gosu 65534:65534 node --input-type=module");
+    expect(production).toContain('createRequire("file:///app/server/dist-runtime/index.mjs")');
+    expect(production).toContain('require.resolve("@sentry/node")');
+    expect(production).toContain('peerDependencies["@sentry/node"]');
+    expect(production).toContain("assert.equal(pkg.version, expected)");
+    expect(production).toContain('await import("@sentry/node")');
+    expect(production).toContain('assert.equal(typeof sdk.init, "function")');
   });
 
   it("reads the installed version from server/package.json instead of a second hardcoded copy", () => {

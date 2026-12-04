@@ -185,34 +185,26 @@ component and leave the other inactive.
 
 ### Enabling Sentry
 
-#### 1. Install the Sentry peer dependency
+#### 1. Use the bundled audited SDK (Soatrix images)
 
-The supported server SDK version is **`@sentry/node@10.71.0`** — the exact
-version this feature is audited against (see "Server request data"
-below). Install it in the server, the same way you install the
-OpenTelemetry packages above. `@sentry/node` is an *optional peer
-dependency*: it is not in the default lockfile, and the server loads it
-dynamically only when the backend DSN resolves to a value.
-`server/package.json` declares this exact version; installing a different
-version defeats the audit, so the server checks the installed version
-against the declared one at startup and logs one diagnostic instead of
-enabling error monitoring on a mismatch (see "Server request data"
-below).
+Both the Soatrix `production` and `cloud` Docker targets include
+`@sentry/node` at the exact version declared in the server manifest
+(`server/package.json`, `peerDependencies`). The shared isolated install
+is independent of the Runner's workspace dependencies. The production
+build checks CommonJS resolution, the installed manifest version, and
+ESM import from the runtime directory as an unprivileged user. The
+direct dependency is pinned by the manifest; the isolated pnpm install
+currently follows upstream's non-frozen transitive resolution policy.
 
-```bash
-pnpm add @sentry/node@10.71.0
-```
+No operator package installation or additional environment variable is
+needed when using a qualified Soatrix image. The peer remains optional
+for source/package installations, and the server does not initialise
+the SDK unless the effective backend DSN is configured. The existing
+exact-version startup gate remains unchanged.
 
-**The hosted image variant ships this package pre-installed.** A managed
-tenant runs the image built from the Dockerfile's `cloud` target, and that
-target installs the declared version of `@sentry/node` at build time. A
-managed tenant needs only `SENTRY_DSN_BACKEND` set (or `SENTRY_DSN_FRONTEND`
-for the browser); no install step is needed.
-
-A self-hosted operator runs the image built from the `production` target.
-That image holds no Sentry package, the same as before this feature
-existed. A self-hosted operator who wants server error monitoring still
-completes the install step above.
+For a non-Soatrix source or package installation without the SDK, install
+the exact audited version declared in the matching server manifest.
+Do not install packages into a running Soatrix production container.
 
 The browser package, `@sentry/browser`, needs no install step. It is
 already a development dependency of the `ui` package, pinned to the same
@@ -672,3 +664,38 @@ Two controls belong to the operator. This feature ships neither one.
    events from the operator's network, not from the server's network, so
    an internal-only host name fails silently for the browser even when it
    works for the server.
+
+### Soatrix GlitchTip deployment verification
+
+Use the existing backend and frontend project DSNs. No DSN values should
+appear in logs, command output or release evidence. For Soatrix, retain
+`SENTRY_ENVIRONMENT=production`, `SENTRY_NAME=soatrix-paperclip` and
+`PAPERCLIP_SENTRY_RUN_FAILURES=all` where configured. The existing legacy
+DSN fallback and release override remain supported.
+
+After a qualified paired-image deployment, verify the running image's
+immutable digest and revision against the publication receipt. In the
+server container run:
+
+```sh
+cd /app/server
+node -e 'console.log(require.resolve("@sentry/node"))'
+```
+
+Check startup diagnostics for version/import/init failures. Verify a
+uniquely identified harmless backend event and an authenticated browser
+exception in their respective GlitchTip projects. Use synthetic data;
+never crash the live server or include credentials, prompts or task data.
+Check release/environment, run links, ordinary health and execution.
+If acceptance fails, stop promotion and follow the existing Soatrix
+paired-image rollback procedure using the prior qualified immutable pair.
+Do not alter DSNs or database volumes as a rollback mechanism.
+
+Structured log forwarding and new direct Runner diagnostics are not
+introduced by this packaging change; existing server error reporting
+remains in place. Before extending telemetry, verify the deployed
+GlitchTip version supports the envelope type, implement an allowlisted
+schema and test actual serialised payloads, rate limiting and outage
+behaviour. Keep stdout/stderr independent and do not expose DSNs to
+agent processes. Supervisor access should be a separately authorised,
+restricted read-only integration, not an administrator credential.
