@@ -326,6 +326,11 @@ function assertImportedSkillSourceAllowed(skill: ImportedSkill) {
   }
 }
 
+function isBundledSkillReference(skill: ImportedSkill) {
+  const metadata = isPlainRecord(skill.metadata) ? skill.metadata : null;
+  return isPaperclipBundledSkillKey(skill.key) && asString(metadata?.sourceKind) === "paperclip_bundled";
+}
+
 function assertImportedSkillKeyAllowed(skill: ImportedSkill) {
   if (!skill.key.startsWith("paperclipai/paperclip/")) return;
   const metadata = isPlainRecord(skill.metadata) ? skill.metadata : null;
@@ -6322,10 +6327,16 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     const importedSkills = readInlineSkillImports(companyId, normalizedFiles);
     if (importedSkills.length === 0) return [];
 
+    // Exports write built-in Paperclip skills as reference stubs. Their content
+    // ships with every instance, so the target's own copy is used: a stub is
+    // never validated as an external source and never overwrites that copy.
+    const bundledReferences = importedSkills.filter(isBundledSkillReference);
+    const packageSkills = importedSkills.filter((skill) => !isBundledSkillReference(skill));
+
     // Conflict handling must never bypass source and reserved-key checks. In
     // particular, the safe default "skip" path still validates the incoming
     // package before returning the existing skill.
-    for (const skill of importedSkills) {
+    for (const skill of packageSkills) {
       assertImportedSkillKeyAllowed(skill);
       assertImportedSkillSourceAllowed(skill);
     }
@@ -6349,7 +6360,25 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     }> = [];
     const out: ImportPackageSkillResult[] = [];
 
-    for (const importedSkill of importedSkills) {
+    for (const reference of bundledReferences) {
+      const existing = existingByKey.get(reference.key);
+      if (!existing) {
+        throw unprocessable(`Built-in Paperclip skill "${reference.slug}" is not available on this instance.`, {
+          skillKey: reference.key,
+          reason: "bundled_skill_unavailable",
+        });
+      }
+      out.push({
+        skill: existing,
+        action: "skipped",
+        originalKey: reference.key,
+        originalSlug: reference.slug,
+        requestedRefs: Array.from(new Set([reference.key, reference.slug])),
+        reason: "Built-in Paperclip skill; this instance's own copy is used.",
+      });
+    }
+
+    for (const importedSkill of packageSkills) {
       const originalKey = importedSkill.key;
       const originalSlug = importedSkill.slug;
       const normalizedSlug = normalizeSkillSlug(importedSkill.slug) ?? importedSkill.slug;
