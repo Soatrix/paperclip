@@ -4494,6 +4494,36 @@ export function writePaperclipSkillSyncPreference(
   return next;
 }
 
+async function isStalePaperclipCheckoutSkill(
+  linkedSource: string,
+  source: string,
+  target: string,
+): Promise<boolean> {
+  const skillName = path.basename(path.resolve(source));
+  const skillsRoot = path.dirname(linkedSource);
+  if (
+    path.basename(linkedSource) !== skillName ||
+    path.basename(target) !== skillName ||
+    path.basename(skillsRoot) !== "skills"
+  ) {
+    return false;
+  }
+
+  // Use the checkout layout markers used by Codex's existing managed-link
+  // detection. Require the direct skills directory so unrelated nested or
+  // custom installations are not mistaken for checkout-owned content.
+  const root = path.dirname(skillsRoot);
+  const markers = [
+    path.join(root, "pnpm-workspace.yaml"),
+    path.join(root, "package.json"),
+    path.join(root, "server"),
+    path.join(root, "packages", "adapter-utils"),
+    path.join(linkedSource, "SKILL.md"),
+  ];
+  const present = await Promise.all(markers.map(pathExists));
+  return present.every(Boolean);
+}
+
 export async function ensurePaperclipSkillSymlink(
   source: string,
   target: string,
@@ -4516,13 +4546,29 @@ export async function ensurePaperclipSkillSymlink(
   if (!linkedPath) return "skipped";
 
   const resolvedLinkedPath = path.resolve(path.dirname(target), linkedPath);
-  if (resolvedLinkedPath === source) {
+  if (resolvedLinkedPath === path.resolve(source)) {
     return "skipped";
   }
 
-  // A stale symlink to a different, still-live location (for example another
-  // Paperclip checkout's skill directory) must be repointed to the current
-  // source; skipping it leaves the agent following outdated skill content.
+  // Keep existing custom links and installations intact. Only repair a live
+  // link when its old target is recognisably the same skill in a Paperclip
+  // checkout, rather than relying on the target being a symlink alone.
+  let linkedPathExists: boolean;
+  try {
+    await fs.stat(resolvedLinkedPath);
+    linkedPathExists = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    linkedPathExists = false;
+  }
+  if (
+    linkedPathExists &&
+    !(await isStalePaperclipCheckoutSkill(resolvedLinkedPath, source, target))
+  ) {
+    return "skipped";
+  }
+
   await fs.unlink(target);
   await linkSkill(source, target);
   return "repaired";

@@ -490,23 +490,64 @@ describe("ensurePaperclipSkillSymlink", () => {
     }
   });
 
-  it("repoints a stale symlink to a different existing skill directory", async () => {
+  async function createCheckoutSkill(root: string, skillName: string) {
+    const skill = path.join(root, "skills", skillName);
+    await fs.mkdir(path.join(root, "server"), { recursive: true });
+    await fs.mkdir(path.join(root, "packages", "adapter-utils"), { recursive: true });
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
+    await fs.writeFile(path.join(root, "package.json"), '{"name":"paperclip"}\n');
+    await fs.writeFile(path.join(skill, "SKILL.md"), "# managed skill\n");
+    return skill;
+  }
+
+  it("repoints a stale symlink to the same skill in another existing Paperclip checkout", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
     try {
-      const oldSource = path.join(root, "old-source");
-      const newSource = path.join(root, "new-source");
-      const target = path.join(root, "skills", "paperclip");
+      const oldSource = await createCheckoutSkill(path.join(root, "old-repo"), "paperclip");
+      const newSource = await createCheckoutSkill(path.join(root, "new-repo"), "paperclip");
+      const target = path.join(root, "installed", "paperclip");
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.mkdir(oldSource, { recursive: true });
-      await fs.mkdir(newSource, { recursive: true });
+      await fs.symlink(path.relative(path.dirname(target), oldSource), target);
+
+      expect(await ensurePaperclipSkillSymlink(newSource, target)).toBe("repaired");
+      expect(await fs.readlink(target)).toBe(newSource);
+      await expect(fs.readFile(path.join(oldSource, "SKILL.md"), "utf8")).resolves.toBe("# managed skill\n");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an existing custom skill even when its name and skills directory match", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const customSource = path.join(root, "custom", "skills", "paperclip");
+      const newSource = await createCheckoutSkill(path.join(root, "new-repo"), "paperclip");
+      const target = path.join(root, "installed", "paperclip");
+      await fs.mkdir(customSource, { recursive: true });
+      await fs.writeFile(path.join(customSource, "SKILL.md"), "# custom skill\n");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.symlink(customSource, target);
+
+      expect(await ensurePaperclipSkillSymlink(newSource, target)).toBe("skipped");
+      expect(await fs.readlink(target)).toBe(customSource);
+      await expect(fs.readFile(path.join(target, "SKILL.md"), "utf8")).resolves.toBe("# custom skill\n");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves a live link to a different skill in a Paperclip checkout", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-skill-symlink-"));
+    try {
+      const oldSource = await createCheckoutSkill(path.join(root, "old-repo"), "other-skill");
+      const newSource = await createCheckoutSkill(path.join(root, "new-repo"), "paperclip");
+      const target = path.join(root, "installed", "paperclip");
+      await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.symlink(oldSource, target);
 
-      const result = await ensurePaperclipSkillSymlink(newSource, target);
-
-      expect(result).toBe("repaired");
-      expect(await fs.readlink(target)).toBe(newSource);
-      // The old checkout's skill directory is untouched; only the symlink moved.
-      expect(await fs.readdir(oldSource)).toEqual([]);
+      expect(await ensurePaperclipSkillSymlink(newSource, target)).toBe("skipped");
+      expect(await fs.readlink(target)).toBe(oldSource);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
