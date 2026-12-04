@@ -24,10 +24,14 @@ export function hoistModuleGraph<T>(
 ): { readonly value: T } {
   let graph: T | undefined;
 
+  // Cold transforms of the large route dependency graphs can exceed the
+  // general 30s hook budget on hosted CI, before any test body executes.
+  // Give only this one-time import a bounded setup budget; assertions and
+  // database boot/teardown retain their existing timeouts and retry policy.
   beforeAll(async () => {
     registerMocks();
     graph = await loadGraph();
-  });
+  }, 120_000);
 
   return {
     get value(): T {
