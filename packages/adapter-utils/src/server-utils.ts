@@ -4513,15 +4513,20 @@ async function isStalePaperclipCheckoutSkill(
   // detection. Require the direct skills directory so unrelated nested or
   // custom installations are not mistaken for checkout-owned content.
   const root = path.dirname(skillsRoot);
-  const markers = [
-    path.join(root, "pnpm-workspace.yaml"),
-    path.join(root, "package.json"),
-    path.join(root, "server"),
-    path.join(root, "packages", "adapter-utils"),
-    path.join(linkedSource, "SKILL.md"),
-  ];
-  const present = await Promise.all(markers.map(pathExists));
-  return present.every(Boolean);
+  const [workspace, manifest, server, adapterUtils, skill] = await Promise.all([
+    fs.stat(path.join(root, "pnpm-workspace.yaml")).catch(() => null),
+    fs.stat(path.join(root, "package.json")).catch(() => null),
+    fs.stat(path.join(root, "server")).catch(() => null),
+    fs.stat(path.join(root, "packages", "adapter-utils")).catch(() => null),
+    fs.stat(path.join(linkedSource, "SKILL.md")).catch(() => null),
+  ]);
+  return Boolean(
+    workspace?.isFile() &&
+    manifest?.isFile() &&
+    server?.isDirectory() &&
+    adapterUtils?.isDirectory() &&
+    skill?.isFile(),
+  );
 }
 
 export async function ensurePaperclipSkillSymlink(
