@@ -32,6 +32,7 @@ import { AgentIdentity } from "@/components/AgentIdentity";
 import { clearLegacyChatMessageRequests } from "@/lib/chat-message-request";
 import { isOnboardingWelcomeChoice, OnboardingWelcomeContext, type WelcomeAnimation } from "@/lib/onboarding-chat";
 import { agentChatDraft } from "@/lib/agent-chat-draft";
+import { AgentChatDraftTasksPanel } from "@/components/chat/AgentWorkPanels";
 import { useOnboardingReplyDisplay } from "@/hooks/useOnboardingReplyDisplay";
 import { captureAgentChatMessageSent } from "@/lib/analytics/onboarding-analytics";
 import { trackRecentProject } from "@/lib/recent-projects";
@@ -182,7 +183,6 @@ import {
   beginLocalInboxArchive,
   boundLocalInboxArchive,
   cancelInboxIssueQueries,
-  clearLocalInboxArchive,
   confirmLocalInboxArchive,
   invalidateInboxIssueQueries,
   getIssuePresenceInActiveInboxCaches,
@@ -220,7 +220,7 @@ import {
   upsertInterruptedRun,
 } from "../lib/optimistic-issue-runs";
 import { useProjectOrder } from "../hooks/useProjectOrder";
-import { recordRecentTask } from "../lib/recent-tasks";
+import { recordRecentTask, settleRecentTaskVisit } from "../lib/recent-tasks";
 import { modelStillUnavailableToast } from "../lib/model-retry-refusal";
 import {
   relativeTime,
@@ -3902,7 +3902,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     if (!(streamlinedUiEnabled || coordinatorWorkspaceEnabled) || !loadedIssue || !sessionResolved
       || conversation || loadedIssue.conversationAgentId || loadedIssue.hiddenAt) return;
     const visit = `${loadedIssue.companyId}:${currentUserId}:${loadedIssue.id}`;
-    recordRecentTask(loadedIssue, currentUserId, recentTaskVisit.current === visit ? undefined : Date.now());
+    const freshVisit = recentTaskVisit.current !== visit;
+    // A fresh visit waits for its read unless that read is already confirmed.
+    const readConfirmed = readReceiptRef.current?.issueId === loadedIssue.id && readReceiptRef.current.confirmed;
+    recordRecentTask(loadedIssue, currentUserId, freshVisit ? Date.now() : undefined,
+      freshVisit && !readConfirmed ? { awaitingRead: true } : undefined);
     recentTaskVisit.current = visit;
   }, [loadedIssue, currentUserId, sessionResolved, streamlinedUiEnabled, coordinatorWorkspaceEnabled, conversation]);
   const { data: boardAccess } = useQuery({
@@ -4596,43 +4600,6 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       });
     }
   }, [queryClient, selectedCompanyId]);
-  const undoInboxArchive = useCallback(
-    async (
-      id: string,
-      companyId: string | undefined,
-      previousData: InboxIssueCacheSnapshot,
-    ) => {
-      if (companyId) {
-        await cancelInboxIssueQueries(queryClient, companyId);
-        clearLocalInboxArchive(companyId, id);
-        restoreIssueToInboxCaches(queryClient, previousData, id);
-      }
-
-      try {
-        await issuesApi.unarchiveFromInbox(id);
-        pushToast({ title: "Task restored to inbox", tone: "success" });
-      } catch (error) {
-        if (companyId) {
-          beginLocalInboxArchive(companyId, id);
-          removeIssueFromInboxCaches(queryClient, companyId, id);
-          boundLocalInboxArchive(companyId, id);
-        }
-        pushToast({
-          title: "Undo failed",
-          body:
-            error instanceof Error
-              ? error.message
-              : "Unable to restore this task to the inbox",
-          tone: "error",
-        });
-      } finally {
-        if (companyId) {
-          await invalidateInboxIssueQueries(queryClient, companyId);
-        }
-      }
-    },
-    [pushToast, queryClient],
-  );
   const upsertInteractionInCache = useCallback(
     (interaction: IssueThreadInteraction) => {
       invalidateInteractionRecordViews(queryClient, interaction.companyId, interaction);
@@ -4686,6 +4653,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     },
     onSuccess: (_data, receipt) => {
       receipt.confirmed = true;
+      // Settle before the refresh below so the new summary judges this visit.
+      settleRecentTaskVisit(receipt.companyId, receipt.issueId, currentUserId);
       // A late receipt belongs to its original company, even after navigation.
       queryClient.invalidateQueries({ queryKey: queryKeys.issues.summaries(receipt.companyId) });
       if (selectedCompanyId) {
@@ -4705,6 +4674,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     },
     onFinished: (receipt) => {
       pendingReadReceiptsRef.current.delete(receipt.issueId);
+      // The saved read makes an opened automatic task eligible for Recents.
+      // Until now Recents kept the visit without judging it; after a failed
+      // read, the next summary prunes it unless the person qualifies otherwise.
+      settleRecentTaskVisit(receipt.companyId, receipt.issueId, currentUserId);
       // An older read can settle after navigation has changed the mutation observer.
       if (readReceiptRef.current === receipt) setReadReceiptRevision(revision => revision + 1);
     },
@@ -6002,10 +5975,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     },
   });
 
+  // issueLevel marks files attached to the task itself (picker, description,
+  // documents). Comment-composer uploads stay unmarked until sent.
   const uploadAttachment = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file, issueLevel = false }: { file: File; issueLevel?: boolean }) => {
       if (conversation) {
-        return issuesApi.uploadAttachment(conversation.agent.companyId, await resolveWritableIssueId(), file);
+        return issuesApi.uploadAttachment(conversation.agent.companyId, await resolveWritableIssueId(), file, null, { issueLevel });
       }
       if (!loadedIssue)
         throw new Error("Task details are still loading. Please try again.");
@@ -6013,6 +5988,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         loadedIssue.companyId,
         loadedIssue.id,
         file,
+        null,
+        { issueLevel },
       );
     },
     onSuccess: (result) => {
@@ -6098,7 +6075,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       removeIssueFromInboxCaches(queryClient, selectedCompanyId, id);
       return { companyId: selectedCompanyId, previousData, account, release };
     },
-    onSuccess: (_data, id, context) => {
+    onSuccess: (_data, id) => {
       if (selectedCompanyId) {
         removeIssueFromInboxCaches(queryClient, selectedCompanyId, id);
       }
@@ -6109,20 +6086,6 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           : "/inbox",
         { replace: true },
       );
-      pushToast({
-        title: "Task archived from inbox",
-        tone: "success",
-        action: {
-          label: "Undo",
-          onClick: () => {
-            void undoInboxArchive(
-              id,
-              context?.companyId,
-              context?.previousData ?? [],
-            );
-          },
-        },
-      });
     },
     onError: (err, id, context) => {
       context?.release?.();
@@ -6448,7 +6411,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     feedbackTermsUrl: FEEDBACK_TERMS_URL,
     mentions: mentionOptions,
     externalReferences: externalObjectsState.isEnabled ? externalObjectsState.markdownReferences : undefined,
-    imageUploadHandler: async (file) => (await uploadAttachment.mutateAsync(file)).contentPath,
+    imageUploadHandler: async (file) => (await uploadAttachment.mutateAsync({ file, issueLevel: true })).contentPath,
     onVote: async (revisionId, vote, options) => {
       await feedbackVoteMutation.mutateAsync({
         targetType: "issue_document_revision", targetId: revisionId, vote,
@@ -6462,6 +6425,17 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     externalObjectsState.markdownReferences, uploadAttachment.mutateAsync, feedbackVoteMutation.mutateAsync, agentMap, userProfileMap]);
 
   useLayoutEffect(() => {
+    // An unsaved chat has no issue to edit, so its panel lists tasks only.
+    if (taskInterfaceSettingsLoaded && conversation && !conversation.issue && taskChatShellEnabled && !isMobile) {
+      openPanel(
+        <AgentChatDraftTasksPanel
+          companyId={conversation.agent.companyId}
+          agentId={conversation.agent.id}
+          conversationScoped={coordinatorWorkspaceEnabled}
+        />,
+      );
+      return () => closePanel();
+    }
     if (!taskInterfaceSettingsLoaded || !panelIssue || suppressPanelUntilPlan || (conversation && !conversation.issue) || (taskChatShellEnabled && isMobile)) {
       closePanel();
       return;
@@ -6574,6 +6548,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     artifactsOpenRequest,
     handleArtifactsOpened,
     isMobile,
+    conversation?.issue,
+    conversation?.agent.companyId,
+    conversation?.agent.id,
   ]);
 
   const goToInboxShortcutArmedRef = useRef(false);
@@ -7141,14 +7118,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   );
   const handleCommentImageUpload = useCallback(
     async (file: File) => {
-      const attachment = await uploadAttachment.mutateAsync(file);
+      const attachment = await uploadAttachment.mutateAsync({ file });
       return attachment.contentPath;
     },
     [uploadAttachment],
   );
   const handleCommentAttachImage = useCallback(
     async (file: File) => {
-      return uploadAttachment.mutateAsync(file);
+      return uploadAttachment.mutateAsync({ file });
     },
     [uploadAttachment],
   );
@@ -7682,7 +7659,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       if (isMarkdownFile(file)) {
         await importMarkdownDocument.mutateAsync(file);
       } else {
-        await uploadAttachment.mutateAsync(file);
+        await uploadAttachment.mutateAsync({ file, issueLevel: true });
       }
     }
     if (fileInputRef.current) {
@@ -7699,7 +7676,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       if (isMarkdownFile(file)) {
         await importMarkdownDocument.mutateAsync(file);
       } else {
-        await uploadAttachment.mutateAsync(file);
+        await uploadAttachment.mutateAsync({ file, issueLevel: true });
       }
     }
   };
@@ -8346,11 +8323,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 : undefined
             }
             imageUploadHandler={async (file) => {
-              const attachment = await uploadAttachment.mutateAsync(file);
+              const attachment = await uploadAttachment.mutateAsync({ file, issueLevel: true });
               return attachment.contentPath;
             }}
             onDropFile={async (file) => {
-              await uploadAttachment.mutateAsync(file);
+              await uploadAttachment.mutateAsync({ file, issueLevel: true });
             }}
           />
           <StandaloneSchemaBlockList
@@ -8827,11 +8804,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                             : undefined,
                           imageUploadHandler: async (file) => {
                             const attachment =
-                              await uploadAttachment.mutateAsync(file);
+                              await uploadAttachment.mutateAsync({ file, issueLevel: true });
                             return attachment.contentPath;
                           },
                           onDropFile: async (file) => {
-                            await uploadAttachment.mutateAsync(file);
+                            await uploadAttachment.mutateAsync({ file, issueLevel: true });
                           },
                         }
                       : undefined

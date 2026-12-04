@@ -123,7 +123,10 @@ Sidebar Recents and Classic Recent Tasks show tasks from the viewer’s own
 recent activity as a flat list. A subtask has its own row and its own unread
 marker. Tasks archived from the viewer’s inbox leave Recents. Canceled and
 completed tasks remain eligible. Opening a recent task moves its row to the top
-of Recents.
+of Recents. Any task a person opens is eligible for their Recents, including
+routine, channel, and agent-created tasks. When a person runs a routine manually,
+the task that run creates goes to the top of their Recents at once, before they
+open it. Neither of these adds the task to Mine.
 
 Standard Recents also shows recent chats and projects.
 The Coordinator sidebar pins **Plugins** above **More** by default. Users can
@@ -595,9 +598,12 @@ order per person and company. Old `/inbox/*` links redirect to their Tasks view.
 
 Archive is personal. Use it from Mine, Unread, or a task-table row to
 remove a task from your Mine and Unread views. All tasks and its status views
-still include archived tasks. Use Undo after archiving, or open **Archived**
-from the Views menu and restore a task. New replies from other people, mentions,
-and other inbox activity such as a new decision request can bring a task back.
+still include archived tasks. If you archive a task directly from Mine or
+Unread, press **U** there to undo the most recent archive. To restore a task
+archived from any view, open **Archived** from the Views menu and select
+**Restore**.
+New replies from other people, mentions, and other inbox activity such as a new
+decision request can bring a task back.
 
 ### Combined Inbox + Task List
 
