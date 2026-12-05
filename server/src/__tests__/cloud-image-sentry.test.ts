@@ -98,6 +98,24 @@ describe("production and cloud image Sentry install", () => {
     expect(install).toContain("pnpm add --ignore-workspace");
   });
 
+  it("keeps the isolated store out of server/node_modules/.pnpm so ACPX providers stay admissible", () => {
+    // A server/node_modules/.pnpm makes the Runner treat the server as a self-rooted
+    // deployment and refuse Claude, Codex and Grok, whose packages live in the
+    // workspace store (production failure, 2026-12-05).
+    const stages = [...dockerfile.matchAll(/^FROM\s+\S+\s+AS\s+(\S+)/gim)];
+    const installIndex = stages.findIndex((stage) => stage[1] === "cloud-server-deps");
+    const install = dockerfile.slice(stages[installIndex].index, stages[installIndex + 1]?.index ?? dockerfile.length);
+    const add = install.match(/pnpm add [^\n]*/)?.[0] ?? "";
+    const store = /--config\.virtual-store-dir=(\S+)/.exec(add)?.[1];
+    expect(store, "the isolated install must name its own virtual store").toBeTruthy();
+    expect(store!.split("/").at(-1)).not.toBe(".pnpm");
+    expect(install).toContain("test ! -e node_modules/.pnpm");
+    const production = dockerfile.slice(dockerfile.indexOf("FROM base AS production\n"), dockerfile.indexOf("FROM build AS cloud-plugins\n"));
+    const copy = production.indexOf("--from=cloud-server-deps");
+    const guard = production.indexOf("RUN test ! -e /app/server/node_modules/.pnpm");
+    expect(guard).toBeGreaterThan(copy);
+  });
+
   it("copies the isolated SDK into production exactly once and lets cloud inherit it", () => {
     const production = dockerfile.slice(dockerfile.indexOf("FROM base AS production\n"), dockerfile.indexOf("FROM build AS cloud-plugins\n"));
     const cloud = dockerfile.slice(dockerfile.indexOf("FROM production AS cloud\n"));
