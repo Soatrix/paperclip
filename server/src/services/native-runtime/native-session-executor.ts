@@ -9518,6 +9518,13 @@ function classifyNativeSessionFailure(
     if (/classification=(?:sidecar_request_invalid|candidate_admission_invalid)\)/.test(message)) {
       return NATIVE_PROVIDER_STARTUP_REJECTED;
     }
+    // The provider installation itself failed admission (for example its
+    // package resolves outside the provider root the controller selected). The
+    // installation is part of the deployed image, so no retry or fresh run can
+    // change it; only a fixed deployment can.
+    if (/\(retryable=false, classification=(?:admission_installation|agent_installation_invalid)\)/.test(message)) {
+      return NATIVE_PROVIDER_STARTUP_REJECTED;
+    }
     if (deterministicProviderStartupFailure(error)) return NATIVE_PROVIDER_STARTUP_REJECTED;
     return "provider_session_open_rejected";
   }

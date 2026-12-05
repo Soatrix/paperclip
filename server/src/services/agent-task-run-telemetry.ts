@@ -76,6 +76,8 @@ const FAILURE_CAUSE_BY_ERROR_CODE: Record<string, AgentRunFailureCause> = {
   github_rate_limited: "provider_limit",
   ai_connection_busy: "provider_limit",
   native_provider_model_rejected: "provider_error",
+  native_provider_startup_rejected: "provider_error",
+  native_provider_runtime_missing: "provider_error",
   provider_tool_definition_invalid: "provider_error",
   provider_transport_failed: "provider_error",
   codex_transient_upstream: "provider_error",

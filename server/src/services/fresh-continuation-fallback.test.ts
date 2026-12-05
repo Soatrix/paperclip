@@ -1153,6 +1153,9 @@ suite("fresh-continuation fallback", () => {
     { title: "a pending approval", setup: "approval" as const, errorCode: "native_continuation_requires_reconciliation" },
     { title: "a credential the person has not shared", setup: "none" as const, errorCode: "configuration_incomplete" },
     { title: "a budget stop", setup: "none" as const, errorCode: "budget_blocked" },
+    // A fresh run would be refused the same way, about once a minute, until the deployment is fixed.
+    { title: "a provider that refuses to start", setup: "none" as const, errorCode: "native_provider_startup_rejected" },
+    { title: "a provider runtime missing from the image", setup: "none" as const, errorCode: "native_provider_runtime_missing" },
   ])("leaves a task waiting on $title for the person", async ({ setup, errorCode }) => {
     expect(PERSON_OWNED_FAILURE_CODES).toContain("configuration_incomplete");
     const f = await unfinishedRun({ runtime: "native", errorCode });

@@ -16795,6 +16795,21 @@ describe("native session bounded recovery", () => {
       expect(nativeSessionFailureSourceCode(rejected("unclassified"))).toBe("provider_session_open_rejected");
     });
 
+    it("ends a run at once when the provider installation fails admission, without same-run retries", () => {
+      // The production failure (2026-12-05): the image's provider package resolved outside the
+      // provider root the controller selected, so every session.open was refused the same way.
+      const installation = new Error(`PRP command session.open failed: {"commandId":"command_prp_00000002","commandType":"session.open","controllerSeq":2,"result":{"code":"command_execution_failed","message":"failed to start ACPX provider: ACPX sidecar command session.open was rejected (retryable=false, classification=admission_installation)","sidecarRejection":{"code":"ACPX_ADMISSION_INSTALLATION","command":"session.open","message":"ACPX provider package @agentclientprotocol/claude-agent-acp resolves outside the selected provider root"}},"status":"failed"}`);
+      expect(nativeSessionFailureSourceCode(installation)).toBe(NATIVE_PROVIDER_STARTUP_REJECTED);
+      expect(nativeSessionFailureDisposition(1, new Date(), NATIVE_PROVIDER_STARTUP_REJECTED)).toEqual({
+        phase: "terminal_failure", failureCode: NATIVE_PROVIDER_STARTUP_REJECTED, nextAttemptAt: null });
+      const rejected = (retryable: boolean, classification: string) => new Error(`PRP command session.open failed: {"commandId":"c","commandType":"session.open","controllerSeq":2,"result":{"code":"command_execution_failed","message":"failed to start ACPX provider: ACPX sidecar command session.open was rejected (retryable=${retryable}, classification=${classification})"},"status":"failed"}`);
+      expect(nativeSessionFailureSourceCode(rejected(false, "agent_installation_invalid"))).toBe(NATIVE_PROVIDER_STARTUP_REJECTED);
+      // A missing runtime package keeps its own, already terminal, code.
+      expect(nativeSessionFailureSourceCode(rejected(false, "runtime_package_missing"))).toBe("native_provider_runtime_missing");
+      // A rejection the sidecar marks retryable keeps the bounded same-run retry.
+      expect(nativeSessionFailureSourceCode(rejected(true, "admission_installation"))).toBe("provider_session_open_rejected");
+    });
+
     it("gives a refused /swarm one plain sentence as its run error, never the Runner's command JSON", () => {
       // The live Neon refusal (2026-11-24): the PRP failure text with the typed provider failure inside.
       const plain = "Swarm is not available with Gemini 4 Neon (Low) yet, so nothing was changed: choose another model for this agent, such as Gemini 4 Argon, and send /swarm again.";

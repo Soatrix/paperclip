@@ -174,8 +174,14 @@ test.describe("native chat adapter UI", () => {
     const retryButton = page.getByRole("button", { name: "Retry", exact: true });
     await expect(retryButton).toBeEnabled();
     available = true;
-    await retryButton.click();
-    await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
+    // Once setup is available, a background refetch can finish the retry
+    // before the click lands, detaching the Retry button mid-click. Either way
+    // the page must recover in place.
+    const ready = page.getByRole("heading", { name: "Send a message to your agent", exact: true });
+    await expect(async () => {
+      if (await retryButton.isVisible()) await retryButton.click({ timeout: 2_000 }).catch(() => undefined);
+      await expect(ready).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
   });
   test("Slack: own-app selection persists before provisioning", async ({ page }) => {
     const slack = PROVIDERS.find(provider => provider.provider === "slack")!;

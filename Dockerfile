@@ -392,7 +392,13 @@ RUN set -eu; \
     specifiers="$specifiers ${name}@${version}"; \
   done; \
   test -n "$specifiers" || { echo "ERROR: CLOUD_BUNDLED_SERVER_DEPS names no package" >&2; exit 1; }; \
-  pnpm add --ignore-workspace --no-lockfile $specifiers
+  pnpm add --ignore-workspace --no-lockfile --config.virtual-store-dir=node_modules/.cloud-server-deps-store $specifiers; \
+  test ! -e node_modules/.pnpm || { echo "ERROR: the isolated install created node_modules/.pnpm" >&2; exit 1; }
+# The store must not be named .pnpm. This tree is copied to
+# /app/server/node_modules, and the Runner reads a server/node_modules/.pnpm as
+# a self-rooted pnpm deployment: it then admits ACPX provider packages (Claude,
+# Codex, Grok) only from server/node_modules and refuses every session.open,
+# because those packages live in the workspace store at /app/node_modules.
 
 FROM base AS production
 ARG USER_UID=1000
@@ -432,6 +438,9 @@ COPY --chown=node:node --exclude=node_modules --from=build /app /app
 # Both variants inherit this isolated install. NODE_PATH alone would not
 # satisfy ESM imports from the bundled server.
 COPY --chown=node:node --from=cloud-server-deps /app/.cloud-server-deps/node_modules /app/server/node_modules
+# Keep the Runner's ACPX provider root on the workspace store (see cloud-server-deps).
+RUN test ! -e /app/server/node_modules/.pnpm && test -d /app/node_modules/.pnpm \
+  || { echo "ERROR: /app/server/node_modules/.pnpm would make the Runner refuse ACPX providers from the workspace store" >&2; exit 1; }
 # Check the image's real runtime resolution, as an unrelated unprivileged
 # UID (managed deployments may remap the node user). Do not initialise the SDK
 # or send any telemetry during image builds.
