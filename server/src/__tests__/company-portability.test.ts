@@ -85,6 +85,9 @@ const routineSvc = {
   getDetail: vi.fn(),
   create: vi.fn(),
   createTrigger: vi.fn(),
+  findImportTarget: vi.fn(),
+  adoptOrigin: vi.fn(),
+  update: vi.fn(),
 };
 
 const companySkillSvc = {
@@ -365,6 +368,7 @@ describe("company portability", () => {
     workProductSvc.listForIssue.mockResolvedValue([]);
     workProductSvc.createForIssue.mockResolvedValue({ id: "work-product-imported" });
     routineSvc.list.mockResolvedValue([]);
+    routineSvc.findImportTarget.mockResolvedValue(null);
     routineSvc.getDetail.mockImplementation(async (id: string) => {
       const rows = await routineSvc.list();
       return rows.find((row: { id: string }) => row.id === id) ?? null;
@@ -2839,7 +2843,7 @@ describe("company portability", () => {
       status: "paused",
       concurrencyPolicy: "always_enqueue",
       catchUpPolicy: "enqueue_missed_with_cap",
-    }), expect.any(Object));
+    }), expect.any(Object), { origin: { kind: "company_import", id: expect.any(String) } });
     expect(result.warnings).not.toContain(
       "Task monday-review assignee claudecoder is pending_approval; imported work was left unassigned.",
     );
@@ -3014,7 +3018,7 @@ describe("company portability", () => {
     expect(routineSvc.create).toHaveBeenCalledWith("company-imported", expect.objectContaining({
       title: "Monday Review",
       status: "paused",
-    }), expect.any(Object));
+    }), expect.any(Object), { origin: { kind: "company_import", id: expect.any(String) } });
     expect(result.routines).toEqual([
       { slug: "monday-review", id: "routine-created", action: "created", title: "Monday Review", status: "paused" },
     ]);
@@ -3083,7 +3087,7 @@ describe("company portability", () => {
     expect(routineSvc.create).toHaveBeenCalledWith("company-imported", expect.objectContaining({
       title: "Monday Review",
       status: "active",
-    }), expect.any(Object));
+    }), expect.any(Object), { origin: { kind: "company_import", id: expect.any(String) } });
     expect(result.routines).toEqual([
       { slug: "monday-review", id: "routine-created", action: "created", title: "Monday Review", status: "active" },
     ]);
@@ -3204,7 +3208,7 @@ describe("company portability", () => {
       projectId: null,
       assigneeAgentId: null,
       title: "Monday Review",
-    }), expect.any(Object));
+    }), expect.any(Object), { origin: { kind: "company_import", id: expect.any(String) } });
     expect(result.warnings).toContain(
       "Routine monday-review was imported without an assignee and will stay paused until one is set.",
     );

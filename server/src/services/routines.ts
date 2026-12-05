@@ -2466,6 +2466,67 @@ export function routineService(
     },
 
     /**
+     * The live routine a company import should update for one packaged
+     * recurring task: the routine carrying that task's import origin, else
+     * the single live routine with exactly this title and no origin (one an
+     * earlier import created before routines carried an origin). Several
+     * title matches are ambiguous, so none is chosen.
+     */
+    findImportTarget: async (
+      companyId: string,
+      origin: { kind: string; id: string },
+      title: string,
+    ): Promise<{ id: string; status: string; matchedBy: "origin" | "title" } | null> => {
+      const [byOrigin] = await db.select({ id: routines.id, status: routines.status }).from(routines)
+        .where(and(
+          eq(routines.companyId, companyId),
+          eq(routines.originKind, origin.kind),
+          eq(routines.originId, origin.id),
+          ne(routines.status, "archived"),
+        ))
+        .limit(1);
+      if (byOrigin) return { ...byOrigin, matchedBy: "origin" };
+      const byTitle = await db.select({ id: routines.id, status: routines.status }).from(routines)
+        .where(and(
+          eq(routines.companyId, companyId),
+          eq(routines.title, title),
+          isNull(routines.originId),
+          ne(routines.status, "archived"),
+        ))
+        .limit(2);
+      return byTitle.length === 1 ? { ...byTitle[0]!, matchedBy: "title" } : null;
+    },
+
+    /**
+     * Record `origin` on a routine that has none, under the same lock and
+     * uniqueness rule as `create`: refused with 409 `routine_origin_exists`
+     * when another live routine already carries it.
+     */
+    adoptOrigin: async (id: string, origin: { kind: string; id: string }): Promise<void> => {
+      await db.transaction(async (tx) => {
+        const txDb = tx as unknown as Db;
+        const [routine] = await txDb.select({ companyId: routines.companyId, originId: routines.originId })
+          .from(routines).where(eq(routines.id, id)).limit(1);
+        if (!routine) throw notFound("Routine not found");
+        if (routine.originId !== null) return;
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`routine-origin:${routine.companyId}:${origin.kind}:${origin.id}`}, 0))`);
+        const [existing] = await txDb.select({ id: routines.id }).from(routines)
+          .where(and(
+            eq(routines.companyId, routine.companyId),
+            eq(routines.originKind, origin.kind),
+            eq(routines.originId, origin.id),
+            ne(routines.status, "archived"),
+            ne(routines.id, id),
+          ))
+          .limit(1);
+        if (existing) {
+          throw conflict("A routine already repeats this", { code: "routine_origin_exists", routineId: existing.id });
+        }
+        await txDb.update(routines).set({ originKind: origin.kind, originId: origin.id }).where(eq(routines.id, id));
+      });
+    },
+
+    /**
      * `options.origin` records where the routine came from (`origin_kind` /
      * `origin_id`). With an origin, at most one routine that is not archived
      * may carry it: a second create for the same origin, concurrent or later,

@@ -270,6 +270,65 @@ export function dedupeImportedCompanyName(baseName: string, existingNames: strin
   return baseName;
 }
 
+/**
+ * Origin kind of a routine created by a company import; its origin id is the
+ * packaged recurring task's slug. It is how a later import of the same
+ * package finds the routine to update instead of creating a duplicate.
+ */
+export const COMPANY_IMPORT_ROUTINE_ORIGIN_KIND = "company_import";
+
+/**
+ * What an import does with a packaged routine. With no existing match it is
+ * created. A match follows the collision strategy the way agents and
+ * projects do: replace (board imports only) updates it, skip leaves it, and
+ * rename creates a separate copy.
+ */
+export function resolveRoutineImportAction(
+  mode: ImportMode,
+  collisionStrategy: CompanyPortabilityCollisionStrategy,
+  matched: boolean,
+): "create" | "update" | "skip" {
+  if (!matched) return "create";
+  if (collisionStrategy === "skip") return "skip";
+  return mode === "board_full" && collisionStrategy === "replace" ? "update" : "create";
+}
+
+async function createPortableRoutineTrigger(
+  routines: ReturnType<typeof routineService>,
+  routineId: string,
+  trigger: CompanyPortabilityIssueRoutineTriggerManifestEntry,
+  actor: { agentId: string | null; agentCompanyId?: string; userId: string | null },
+) {
+  if (trigger.kind === "schedule") {
+    await routines.createTrigger(routineId, {
+      kind: "schedule",
+      label: trigger.label,
+      enabled: trigger.enabled,
+      cronExpression: trigger.cronExpression!,
+      timezone: trigger.timezone!,
+    }, actor);
+    return;
+  }
+  if (trigger.kind === "webhook") {
+    await routines.createTrigger(routineId, {
+      kind: "webhook",
+      label: trigger.label,
+      enabled: trigger.enabled,
+      signingMode:
+        trigger.signingMode && ROUTINE_TRIGGER_SIGNING_MODES.includes(trigger.signingMode as any)
+          ? trigger.signingMode as typeof ROUTINE_TRIGGER_SIGNING_MODES[number]
+          : "bearer",
+      replayWindowSec: trigger.replayWindowSec ?? 300,
+    }, actor);
+    return;
+  }
+  await routines.createTrigger(routineId, {
+    kind: "api",
+    label: trigger.label,
+    enabled: trigger.enabled,
+  }, actor);
+}
+
 function resolveSkillConflictStrategy(mode: ImportMode, collisionStrategy: CompanyPortabilityCollisionStrategy) {
   if (mode === "board_full") return collisionStrategy;
   return collisionStrategy === "skip" ? "skip" as const : "rename" as const;
@@ -5275,12 +5334,32 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     }
 
     if (include.issues) {
+      const routinesSvc = routineService(db);
       for (const manifestIssue of manifest.issues) {
+        const importTarget = manifestIssue.recurring && targetCompanyId && input.target.mode === "existing_company"
+          ? await routinesSvc.findImportTarget(
+            targetCompanyId,
+            { kind: COMPANY_IMPORT_ROUTINE_ORIGIN_KIND, id: manifestIssue.slug },
+            manifestIssue.title,
+          )
+          : null;
+        const routineAction = resolveRoutineImportAction(mode, collisionStrategy, importTarget !== null);
+        if (importTarget && routineAction === "update") {
+          warnings.push(`Existing routine "${manifestIssue.title}" (${manifestIssue.slug}) will be updated by import.`);
+        }
         issuePlans.push({
           slug: manifestIssue.slug,
-          action: "create",
+          action: importTarget ? routineAction : "create",
           plannedTitle: manifestIssue.title,
-          reason: manifestIssue.recurring ? "Recurring task will be imported as a routine." : null,
+          reason: !manifestIssue.recurring
+            ? null
+            : !importTarget
+              ? "Recurring task will be imported as a routine."
+              : routineAction === "update"
+                ? "Existing routine matched; replace strategy updates it."
+                : routineAction === "skip"
+                  ? "Existing routine matched; skip strategy leaves it."
+                  : "Existing routine matched; rename strategy creates another.",
         });
       }
     }
@@ -6209,35 +6288,92 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
               variables: null,
               triggers: [],
             };
-            const createdRoutine = await routines.create(targetCompany.id, {
-              projectId,
-              goalId: null,
-              parentIssueId: null,
+            const routineActor = {
+              agentId: actorAgentId ?? null,
+              agentCompanyId: actorAgentCompanyId ?? undefined,
+              userId: actorUserId ?? null,
+            };
+            const routineFields = {
               title: manifestIssue.title,
               description,
               assigneeAgentId,
               priority: manifestIssue.priority && ISSUE_PRIORITIES.includes(manifestIssue.priority as any)
                 ? manifestIssue.priority as typeof ISSUE_PRIORITIES[number]
-                : "medium",
+                : "medium" as const,
+              concurrencyPolicy:
+                routineDefinition.concurrencyPolicy && ROUTINE_CONCURRENCY_POLICIES.includes(routineDefinition.concurrencyPolicy as any)
+                  ? routineDefinition.concurrencyPolicy as typeof ROUTINE_CONCURRENCY_POLICIES[number]
+                  : "coalesce_if_active" as const,
+              catchUpPolicy:
+                routineDefinition.catchUpPolicy && ROUTINE_CATCH_UP_POLICIES.includes(routineDefinition.catchUpPolicy as any)
+                  ? routineDefinition.catchUpPolicy as typeof ROUTINE_CATCH_UP_POLICIES[number]
+                  : "skip_missed" as const,
+              variables: routineDefinition.variables ?? [],
+            };
+            // A routine an earlier import created is updated in place rather
+            // than duplicated (see resolveRoutineImportAction).
+            const routineOrigin = { kind: COMPANY_IMPORT_ROUTINE_ORIGIN_KIND, id: manifestIssue.slug };
+            const importTarget = input.target.mode === "existing_company"
+              ? await routines.findImportTarget(targetCompany.id, routineOrigin, manifestIssue.title)
+              : null;
+            const routineAction = resolveRoutineImportAction(mode, plan.collisionStrategy, importTarget !== null);
+            if (importTarget && routineAction === "skip") {
+              resultRoutines.push({
+                slug: manifestIssue.slug,
+                id: importTarget.id,
+                action: "skipped",
+                title: manifestIssue.title,
+                status: importTarget.status,
+              });
+              continue;
+            }
+            if (importTarget && routineAction === "update") {
+              if (importTarget.matchedBy === "title") await routines.adoptOrigin(importTarget.id, routineOrigin);
+              const current = await routines.getDetail(importTarget.id);
+              const packagedSchedules = routineDefinition.triggers.filter((trigger) => trigger.kind === "schedule");
+              const schedule = packagedSchedules.find((trigger) => trigger.enabled) ?? null;
+              if (packagedSchedules.length > 1) {
+                warnings.push(`Routine ${manifestIssue.slug} has ${packagedSchedules.length} schedules; the existing routine was updated to the first enabled one only.`);
+              }
+              const updatedRoutine = await routines.update(importTarget.id, {
+                ...routineFields,
+                ...(manifestIssue.projectSlug ? { projectId } : {}),
+                // Keep the routine's own active/paused state; only a paused
+                // import changes it.
+                ...(pauseAutomations ? { status: "paused" as const } : {}),
+                schedule: schedule ? { cronExpression: schedule.cronExpression!, timezone: schedule.timezone! } : null,
+              }, routineActor);
+              // Webhook and API triggers carry secrets and public URLs, so an
+              // existing one is kept; a packaged one is added only if missing.
+              const liveKinds = new Set((current?.triggers ?? []).map((trigger) => trigger.kind));
+              for (const trigger of routineDefinition.triggers) {
+                if (trigger.kind === "schedule" || liveKinds.has(trigger.kind)) continue;
+                liveKinds.add(trigger.kind);
+                await createPortableRoutineTrigger(routines, importTarget.id, trigger, routineActor);
+              }
+              resultRoutines.push({
+                slug: manifestIssue.slug,
+                id: importTarget.id,
+                action: "updated",
+                title: updatedRoutine?.title ?? manifestIssue.title,
+                status: updatedRoutine?.status ?? importTarget.status,
+              });
+              if (!assigneeAgentId) {
+                warnings.push(`Routine ${manifestIssue.slug} was imported without an assignee and will stay paused until one is set.`);
+              }
+              continue;
+            }
+            const createdRoutine = await routines.create(targetCompany.id, {
+              projectId,
+              goalId: null,
+              parentIssueId: null,
+              ...routineFields,
               status: pauseAutomations
                 ? "paused"
                 : manifestIssue.status && ROUTINE_STATUSES.includes(manifestIssue.status as any)
                 ? manifestIssue.status as typeof ROUTINE_STATUSES[number]
                 : "active",
-              concurrencyPolicy:
-                routineDefinition.concurrencyPolicy && ROUTINE_CONCURRENCY_POLICIES.includes(routineDefinition.concurrencyPolicy as any)
-                  ? routineDefinition.concurrencyPolicy as typeof ROUTINE_CONCURRENCY_POLICIES[number]
-                  : "coalesce_if_active",
-              catchUpPolicy:
-                routineDefinition.catchUpPolicy && ROUTINE_CATCH_UP_POLICIES.includes(routineDefinition.catchUpPolicy as any)
-                  ? routineDefinition.catchUpPolicy as typeof ROUTINE_CATCH_UP_POLICIES[number]
-                  : "skip_missed",
-              variables: routineDefinition.variables ?? [],
-            }, {
-              agentId: actorAgentId ?? null,
-              agentCompanyId: actorAgentCompanyId ?? undefined,
-              userId: actorUserId ?? null,
-            });
+            }, routineActor, importTarget ? {} : { origin: routineOrigin });
             resultRoutines.push({
               slug: manifestIssue.slug,
               id: createdRoutine.id,
@@ -6249,46 +6385,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
               warnings.push(`Routine ${manifestIssue.slug} was imported without an assignee and will stay paused until one is set.`);
             }
             for (const trigger of routineDefinition.triggers) {
-              if (trigger.kind === "schedule") {
-                await routines.createTrigger(createdRoutine.id, {
-                  kind: "schedule",
-                  label: trigger.label,
-                  enabled: trigger.enabled,
-                  cronExpression: trigger.cronExpression!,
-                  timezone: trigger.timezone!,
-                }, {
-                  agentId: actorAgentId ?? null,
-                  agentCompanyId: actorAgentCompanyId ?? undefined,
-                  userId: actorUserId ?? null,
-                });
-                continue;
-              }
-              if (trigger.kind === "webhook") {
-                await routines.createTrigger(createdRoutine.id, {
-                  kind: "webhook",
-                  label: trigger.label,
-                  enabled: trigger.enabled,
-                  signingMode:
-                    trigger.signingMode && ROUTINE_TRIGGER_SIGNING_MODES.includes(trigger.signingMode as any)
-                      ? trigger.signingMode as typeof ROUTINE_TRIGGER_SIGNING_MODES[number]
-                      : "bearer",
-                  replayWindowSec: trigger.replayWindowSec ?? 300,
-                }, {
-                  agentId: actorAgentId ?? null,
-                  agentCompanyId: actorAgentCompanyId ?? undefined,
-                  userId: actorUserId ?? null,
-                });
-                continue;
-              }
-              await routines.createTrigger(createdRoutine.id, {
-                kind: "api",
-                label: trigger.label,
-                enabled: trigger.enabled,
-              }, {
-                agentId: actorAgentId ?? null,
-                agentCompanyId: actorAgentCompanyId ?? undefined,
-                userId: actorUserId ?? null,
-              });
+              await createPortableRoutineTrigger(routines, createdRoutine.id, trigger, routineActor);
             }
             continue;
           }

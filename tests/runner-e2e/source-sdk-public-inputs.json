@@ -436,7 +436,7 @@
     "packages/shared/src/types/budget.ts": "7b3fe924d571008d67093c051a13d2c7e67f3ebe",
     "packages/shared/src/types/chat-channels.ts": "103eb76c5c517102e999b49b4bb726e0ea228902",
     "packages/shared/src/types/chat-github.ts": "be6e7c951620ee6d107af651fba440938f973ddc",
-    "packages/shared/src/types/company-portability.ts": "76ce2cd19c05d788f57cde743c83b663a584648b",
+    "packages/shared/src/types/company-portability.ts": "6564d6eeddf620a142b72641283adaecd7515dcf",
     "packages/shared/src/types/company-skill.ts": "259ee322e01e0c97532a6d5ff2e9753e3c1de460",
     "packages/shared/src/types/company.ts": "9e0f7e2741900235149f196cc5b17e90b49d929c",
     "packages/shared/src/types/connection-intent.ts": "883a9ea5d509780422a668906be058acf8c0eaeb",
