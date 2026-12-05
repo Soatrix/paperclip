@@ -865,6 +865,11 @@ Preview/install options:
   catalog root agents under an existing manager.
 - `--agent <slug>` and `--selected-file <path>` narrow the import.
 - `--collision-strategy rename|skip|replace` controls name/key collisions.
+  A recurring task matches a routine that an earlier import of the same task
+  slug created (or, for routines from before imports recorded that, the one
+  live routine with the same title). `replace` updates that routine in place
+  and keeps its active or paused state, `skip` leaves it, and `rename` creates
+  another.
 - `--allow-external-sources`, `--allow-unpinned-optional-sources`, and
   `--allow-local-path-sources` explicitly opt into higher-trust source policy.
   Local-path sources are development-only and stay blocked unless that flag is

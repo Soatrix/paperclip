@@ -364,7 +364,8 @@ export interface CompanyPortabilityPreviewProjectPlan {
 
 export interface CompanyPortabilityPreviewIssuePlan {
   slug: string;
-  action: "create" | "skip";
+  /** "update" only for a recurring task whose routine already exists in the target company. */
+  action: "create" | "update" | "skip";
   plannedTitle: string;
   reason: string | null;
 }
@@ -432,7 +433,8 @@ export interface CompanyPortabilityImportResult {
   routines: {
     slug: string;
     id: string | null;
-    action: "created";
+    /** "updated" when an existing routine from an earlier import matched (replace), "skipped" with skip. */
+    action: "created" | "updated" | "skipped";
     title: string;
     status: string;
   }[];
