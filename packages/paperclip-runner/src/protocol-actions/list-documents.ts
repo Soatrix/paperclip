@@ -27,7 +27,7 @@ export const listDocumentsAction = {
   },
   "documentation": {
     "title": "List task documents",
-    "description": "List revisioned documents on the active task.",
+    "description": "List revisioned documents on the active task, or on another task in the company when taskId is provided.",
     "note": null
   },
   "examples": {
@@ -48,7 +48,7 @@ export const listDocumentsAction = {
       "operationId": "list_documents",
       "version": 1,
       "title": "List task documents",
-      "description": "List revisioned documents on the active task.",
+      "description": "List revisioned documents on the active task, or on another task in the company when taskId is provided.",
       "exposure": "always",
       "requiredClaims": [],
       "allowedModes": [
@@ -59,7 +59,13 @@ export const listDocumentsAction = {
       ],
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "description": "Optional stable task identifier. When provided, lists documents belonging to that task instead of the active task.",
+            "minLength": 1
+          }
+        },
         "required": [],
         "additionalProperties": false
       },
@@ -84,10 +90,16 @@ export const listDocumentsAction = {
       "operationId": "list_documents",
       "version": 1,
       "title": "List task documents",
-      "description": "List document metadata attached to the active task.",
+      "description": "List document metadata attached to the active task, or to another task in the company when taskId is provided.",
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "description": "Optional stable task identifier. When provided, lists documents belonging to that task instead of the active task.",
+            "minLength": 1
+          }
+        },
         "required": [],
         "additionalProperties": false
       },

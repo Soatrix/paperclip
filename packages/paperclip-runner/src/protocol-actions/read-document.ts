@@ -29,7 +29,7 @@ export const readDocumentAction = {
   },
   "documentation": {
     "title": "Read task document",
-    "description": "Read the current revision of one active-task document.",
+    "description": "Read the current revision of one task document.",
     "note": null
   },
   "examples": {
@@ -52,7 +52,7 @@ export const readDocumentAction = {
       "operationId": "read_document",
       "version": 1,
       "title": "Read task document",
-      "description": "Read the current revision of one active-task document.",
+      "description": "Read the current revision of one task document, or of a document on another task in the company when taskId is provided.",
       "exposure": "always",
       "requiredClaims": [],
       "allowedModes": [
@@ -64,7 +64,12 @@ export const readDocumentAction = {
       "inputSchema": {
         "type": "object",
         "properties": {
-          "key": taskDocumentKeySchema
+          "key": taskDocumentKeySchema,
+          "taskId": {
+            "type": "string",
+            "description": "Optional stable task identifier. When provided, reads a document belonging to that task instead of the active task.",
+            "minLength": 1
+          }
         },
         "required": [
           "key"
@@ -92,11 +97,16 @@ export const readDocumentAction = {
       "operationId": "read_document",
       "version": 1,
       "title": "Read task document",
-      "description": "Read one document on the active task by stable key.",
+      "description": "Read one task document by stable key, or a document on another task in the company when taskId is provided.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "key": taskDocumentKeySchema
+          "key": taskDocumentKeySchema,
+          "taskId": {
+            "type": "string",
+            "description": "Optional stable task identifier. When provided, reads a document belonging to that task instead of the active task.",
+            "minLength": 1
+          }
         },
         "required": [
           "key"

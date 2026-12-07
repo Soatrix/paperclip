@@ -52,7 +52,7 @@ export const listDocumentRevisionsAction = {
       "operationId": "list_document_revisions",
       "version": 1,
       "title": "List document revisions",
-      "description": "Read bounded revision history for one active-task document.",
+      "description": "Read bounded revision history for one task document, or of a document on another task in the company when taskId is provided.",
       "exposure": "always",
       "requiredClaims": [],
       "allowedModes": [
@@ -65,6 +65,11 @@ export const listDocumentRevisionsAction = {
         "type": "object",
         "properties": {
           "key": taskDocumentKeySchema,
+          "taskId": {
+            "type": "string",
+            "description": "Optional stable task identifier. When provided, reads revisions of a document belonging to that task instead of the active task.",
+            "minLength": 1
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -98,11 +103,16 @@ export const listDocumentRevisionsAction = {
       "operationId": "list_document_revisions",
       "version": 1,
       "title": "List document revisions",
-      "description": "Inspect revision history for one active-task document.",
+      "description": "Inspect revision history for one task document, or for a document on another task in the company when taskId is provided.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "key": taskDocumentKeySchema
+          "key": taskDocumentKeySchema,
+          "taskId": {
+            "type": "string",
+            "description": "Optional stable task identifier. When provided, reads revisions of a document belonging to that task instead of the active task.",
+            "minLength": 1
+          }
         },
         "required": [
           "key"

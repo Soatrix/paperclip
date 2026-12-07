@@ -164,23 +164,40 @@ const descriptors: readonly PaperclipSemanticActionDescriptor[] = [
   descriptor({
     operationId: "list_documents",
     title: "List task documents",
-    description: "List revisioned documents on the active task.",
+    description: "List revisioned documents on the active task, or on another task in the company when taskId is provided.",
+    inputSchema: object({
+      taskId: {
+        type: "string",
+        description: "Optional stable task identifier. When provided, lists documents belonging to that task instead of the active task.",
+        minLength: 1,
+      },
+    }),
   }),
   descriptor({
     operationId: "read_document",
     title: "Read task document",
-    description: "Read the current revision of one active-task document.",
-    inputSchema: object({ key: taskDocumentKeySchema }, [
-      "key",
-    ]),
+    description: "Read the current revision of one task document.",
+    inputSchema: object({
+      key: taskDocumentKeySchema,
+      taskId: {
+        type: "string",
+        description: "Optional stable task identifier. When provided, reads a document belonging to that task instead of the active task.",
+        minLength: 1,
+      },
+    }, ["key"]),
   }),
   descriptor({
     operationId: "list_document_revisions",
     title: "List document revisions",
-    description: "Read bounded revision history for one active-task document.",
+    description: "Read bounded revision history for one task document.",
     inputSchema: object(
       {
         key: taskDocumentKeySchema,
+        taskId: {
+          type: "string",
+          description: "Optional stable task identifier. When provided, reads revisions of a document belonging to that task instead of the active task.",
+          minLength: 1,
+        },
         limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
       },
       ["key"],

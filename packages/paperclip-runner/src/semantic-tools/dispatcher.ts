@@ -245,10 +245,11 @@ export class CapabilitySemanticDispatcher {
             .slice(-limit),
         });
       }
-      case "list_documents":
+      case "list_documents": {
+        const targetTaskId = resolveReadTaskId(state, context, optionalString(input.taskId));
         return readSuccess(state.revision, {
           documents: state.documents
-            .filter((document) => document.taskId === context.activeTask.id)
+            .filter((document) => document.taskId === targetTaskId)
             .map((document) => ({
               id: document.id,
               key: document.key,
@@ -258,8 +259,10 @@ export class CapabilitySemanticDispatcher {
               revisionCount: document.revisions.length,
             })),
         });
+      }
       case "read_document": {
-        const document = activeDocument(state.documents, context, requiredString(input.key));
+        const targetTaskId = resolveReadTaskId(state, context, optionalString(input.taskId));
+        const document = documentByKey(state.documents, targetTaskId, requiredString(input.key));
         const revision = document.revisions.find(
           (candidate) => candidate.id === document.latestRevisionId,
         );
@@ -269,7 +272,8 @@ export class CapabilitySemanticDispatcher {
         return readSuccess(state.revision, { document, revision });
       }
       case "list_document_revisions": {
-        const document = activeDocument(state.documents, context, requiredString(input.key));
+        const targetTaskId = resolveReadTaskId(state, context, optionalString(input.taskId));
+        const document = documentByKey(state.documents, targetTaskId, requiredString(input.key));
         const limit = optionalNumber(input.limit, 50);
         return readSuccess(state.revision, {
           documentId: document.id,
@@ -585,16 +589,39 @@ function formatValidationError(validator: ValidateFunction | undefined): string 
   return `Semantic tool input ${issue.instancePath || "/"} ${issue.message ?? "is invalid"}.`;
 }
 
+function resolveReadTaskId(
+  state: ReturnType<CapabilitySemanticControlPlane["snapshot"]>,
+  context: CapabilityRunContext,
+  taskId: string | undefined,
+): string {
+  const targetTaskId = taskId ?? context.activeTask.id;
+  if (targetTaskId !== context.activeTask.id) {
+    const target = state.tasks.find((candidate) => candidate.id === targetTaskId);
+    if (target === undefined || target.companyId !== context.activeTask.companyId) {
+      throw new SemanticDispatchFailure("operation_unavailable", "Document not found.");
+    }
+  }
+  return targetTaskId;
+}
+
+function documentByKey(
+  documents: ReturnType<CapabilitySemanticControlPlane["snapshot"]>["documents"],
+  taskId: string,
+  key: string,
+) {
+  const document = documents.find(
+    (candidate) => candidate.taskId === taskId && candidate.key === key,
+  );
+  if (document === undefined) throw new SemanticDispatchFailure("operation_unavailable", "Document not found.");
+  return document;
+}
+
 function activeDocument(
   documents: ReturnType<CapabilitySemanticControlPlane["snapshot"]>["documents"],
   context: CapabilityRunContext,
   key: string,
 ) {
-  const document = documents.find(
-    (candidate) => candidate.taskId === context.activeTask.id && candidate.key === key,
-  );
-  if (document === undefined) throw new SemanticDispatchFailure("operation_unavailable", "Document not found.");
-  return document;
+  return documentByKey(documents, context.activeTask.id, key);
 }
 
 function approvalById(

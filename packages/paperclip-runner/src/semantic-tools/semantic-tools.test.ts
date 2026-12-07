@@ -401,4 +401,37 @@ describe("Capability semantic catalog and authorization", () => {
       CAPABILITY_SEMANTIC_TOOL_CATALOG.map((tool) => tool.operationId),
     );
   });
+
+  it("reads documents on another task in the same company via taskId, and rejects unknown keys", async () => {
+    const adapter = await running([], {
+      tasks: [
+        { id: "task-1", companyId: "company-1", identifier: "MCK-1", title: "Active task", description: null, status: "todo", priority: "medium", workMode: "standard", assigneeActorId: "actor-1", parentId: null, checkoutRunId: null, executionRunId: null, startedAt: null, completedAt: null },
+        { id: "task-2", companyId: "company-1", identifier: "MCK-2", title: "Other task", description: null, status: "todo", priority: "medium", workMode: "standard", assigneeActorId: null, parentId: null, checkoutRunId: null, executionRunId: null, startedAt: null, completedAt: null },
+      ],
+      documents: [
+        { id: "doc-active", taskId: "task-1", key: "active-doc", title: "Active doc", format: "markdown", latestRevisionId: "rev-active", revisions: [{ id: "rev-active", documentId: "doc-active", revision: 1, body: "active", changeSummary: null, createdAt: "2026-01-01T00:00:00.000Z" }] },
+        { id: "doc-other", taskId: "task-2", key: "other-doc", title: "Other doc", format: "markdown", latestRevisionId: "rev-other", revisions: [{ id: "rev-other", documentId: "doc-other", revision: 1, body: "other", changeSummary: null, createdAt: "2026-01-01T00:00:00.000Z" }] },
+      ],
+    });
+    const dispatcher = new CapabilitySemanticDispatcher(adapter);
+
+    const call = (operationId: string, input: Record<string, unknown>, callId: string) =>
+      dispatcher.dispatch({ runId: OPEN.identity.runId, callId, operationId: operationId as any, input });
+
+    // No taskId defaults to the active task.
+    const active = await call("list_documents", {}, "a");
+    expect(active).toMatchObject({ ok: true, result: { documents: [{ key: "active-doc" }] } });
+
+    // Cross-task read within the same company lists that task's documents.
+    const cross = await call("list_documents", { taskId: "task-2" }, "b");
+    expect(cross).toMatchObject({ ok: true, result: { documents: [{ key: "other-doc" }] } });
+
+    // Reading a specific cross-task document returns it.
+    const read = await call("read_document", { taskId: "task-2", key: "other-doc" }, "c");
+    expect(read).toMatchObject({ ok: true, result: { document: { key: "other-doc", taskId: "task-2" } } });
+
+    // Unknown key on another task is "not found".
+    const missing = await call("read_document", { taskId: "task-2", key: "nope" }, "d");
+    expect(missing).toMatchObject({ ok: false });
+  });
 });
