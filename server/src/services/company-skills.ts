@@ -3119,9 +3119,24 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         })))
         .catch(() => [] as ImportedSkill[]);
       if (bundledSkills.length === 0) continue;
-      return upsertImportedSkills(companyId, [...bundledSkills, firstTaskSkill], db, { includeFolderPath: false });
+      return upsertBundledSkills(companyId, [...bundledSkills, firstTaskSkill]);
     }
-    return upsertImportedSkills(companyId, [firstTaskSkill], db, { includeFolderPath: false });
+    return upsertBundledSkills(companyId, [firstTaskSkill]);
+  }
+
+  /** Installed bundled skills need no write, so one query finds all of them. */
+  async function upsertBundledSkills(companyId: string, imported: ImportedSkill[]) {
+    const installed = await db
+      .select(selectCompanySkillColumns())
+      .from(companySkills)
+      .where(and(
+        eq(companySkills.companyId, companyId),
+        inArray(companySkills.key, imported.map((skill) => skill.key)),
+        isNotNull(companySkills.currentVersionId),
+        await visibility().condition(companyId),
+      ));
+    const bases = new Map(installed.map((row) => [row.key, toCompanySkill(row)]));
+    return upsertImportedSkills(companyId, imported, db, { includeFolderPath: false, bases });
   }
 
   async function readBundledSkillReleaseRegistry() {
