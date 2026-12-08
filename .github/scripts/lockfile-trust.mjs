@@ -4,11 +4,13 @@
  *
  * Decides who may change the dependency locks (LOCKFILES). Only trusted environments write them:
  * - the lockfile refresh workflow (`chore/refresh-lockfile`, opened by github-actions[bot]),
- * - Dependabot, when the exact bytes of each lockfile it changes come from a verified Dependabot commit.
+ * - Dependabot, when the exact bytes of each lockfile it changes come from a verified Dependabot commit,
+ * - in a fork, a same-repository pull request that merges upstream master, when every lock content file it
+ *   changes has the exact bytes of the upstream commit it merges.
  *
  * The reporting-lock proof (`tests/runner-e2e/report-lock.json` and `.patch`) can rewrite the
  * lock that paid evaluation jobs install, so it counts as lock content too. Only the refresh
- * workflow writes it. After a verified Dependabot lockfile merges, the refresh workflow renews
+ * workflow and an upstream merge write it. After a verified Dependabot lockfile merges, the refresh workflow renews
  * the proof for it.
  *
  * Keep this file free of imports outside node:*. The PR policy job runs the copy from the current
@@ -36,6 +38,9 @@ export const PROVIDER_LOCKFILES = [
 export const LOCKFILES = [LOCKFILE, ...PROVIDER_LOCKFILES];
 export const REPORT_LOCK_FILES = ['tests/runner-e2e/report-lock.json', 'tests/runner-e2e/report-lock.patch'];
 export const DEPENDABOT_LOGIN = 'dependabot[bot]';
+// The repository that a fork merges from. A pull request in this repository itself is never an upstream merge.
+export const UPSTREAM_REPOSITORY = 'paperclipai/paperclip';
+const UPSTREAM_REF = 'refs/lockfile-trust/upstream-master';
 export const REFRESH_BRANCH = 'chore/refresh-lockfile';
 export const REFRESH_PR_AUTHOR = 'github-actions[bot]';
 // GitHub commits and signs Dependabot commits as web-flow. A verified signature proves only who
@@ -71,10 +76,11 @@ export function findDependabotLockCommit({ lockBlob, commits, lockBlobAt }) {
 /**
  * Classify the lock-content change in a pull request.
  * `dependabotLockCommits` maps each changed lockfile to the verified Dependabot commit that holds
- * its exact bytes, or to null.
- * @returns {{ allowed: boolean, writer: 'none' | 'dependabot' | 'refresh-bot', reason: string }}
+ * its exact bytes, or to null. `upstreamLockCommit` is the upstream commit that holds the exact bytes
+ * of every changed lock content file, or null.
+ * @returns {{ allowed: boolean, writer: 'none' | 'dependabot' | 'refresh-bot' | 'upstream', reason: string }}
  */
-export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, headRef, dependabotLockCommits = {} }) {
+export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, headRef, dependabotLockCommits = {}, upstreamLockCommit = null }) {
   const changedLockfiles = LOCKFILES.filter((file) => changedPaths.includes(file));
   const proofChanged = changedPaths.some((file) => REPORT_LOCK_FILES.includes(file));
   if (changedLockfiles.length === 0 && !proofChanged) {
@@ -98,6 +104,11 @@ export function classifyPullRequest({ changedPaths, author, headRepo, baseRepo, 
     }
     return { allowed: true, writer: 'dependabot',
       reason: changedLockfiles.map((file) => `${file} matches verified Dependabot commit ${dependabotLockCommits[file]}.`).join(' ') };
+  }
+
+  if (sameRepo && baseRepo !== UPSTREAM_REPOSITORY && upstreamLockCommit) {
+    return { allowed: true, writer: 'upstream',
+      reason: `Every changed lock content file matches ${UPSTREAM_REPOSITORY} commit ${upstreamLockCommit}, which this pull request merges.` };
   }
 
   const files = [...changedLockfiles, ...REPORT_LOCK_FILES.filter((file) => changedPaths.includes(file))];
@@ -140,6 +151,29 @@ function pullCommits(repository, number) {
     '.[] | {sha, login: .author.login, committer: .committer.login, verified: .commit.verification.verified}');
 }
 
+/**
+ * Find the newest upstream master commit that the pull request merges, when every changed lock
+ * content file has exactly that commit's bytes. The commit comes from a fresh fetch of upstream
+ * master, so a pull request cannot name a commit that upstream did not publish there.
+ * Returns null when the pull request merges nothing new, or when a file differs or is deleted.
+ */
+function findUpstreamLockCommit(baseSha, headSha, files) {
+  const fetched = tryRun('git', ['fetch', '--quiet', '--no-tags', `https://github.com/${UPSTREAM_REPOSITORY}.git`,
+    `+refs/heads/master:${UPSTREAM_REF}`]);
+  if (fetched === null) {
+    console.log(`::warning title=Upstream fetch failed::Could not fetch ${UPSTREAM_REPOSITORY} master.`);
+    return null;
+  }
+  const commit = tryRun('git', ['merge-base', headSha, UPSTREAM_REF]);
+  // `merge-base --is-ancestor` succeeds when the base branch already has the commit.
+  if (!commit || tryRun('git', ['merge-base', '--is-ancestor', commit, baseSha]) !== null) return null;
+  const matches = files.every((file) => {
+    const blob = tryRun('git', ['rev-parse', '--verify', '--quiet', `${headSha}:${file}`]);
+    return blob && blob === tryRun('git', ['rev-parse', '--verify', '--quiet', `${commit}:${file}`]);
+  });
+  return matches ? commit : null;
+}
+
 function writeOutputs(values) {
   const lines = Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join('');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, lines);
@@ -172,9 +206,15 @@ function checkPullRequest() {
     }
   }
 
+  const lockContent = [...LOCKFILES, ...REPORT_LOCK_FILES].filter((file) => changedPaths.includes(file));
+  const upstreamLockCommit = lockContent.length > 0 && author !== DEPENDABOT_LOGIN &&
+    repository !== UPSTREAM_REPOSITORY && process.env.HEAD_REPO === repository
+    ? findUpstreamLockCommit(baseSha, headSha, lockContent)
+    : null;
+
   const result = classifyPullRequest({
     changedPaths, author, headRepo: process.env.HEAD_REPO ?? '', baseRepo: repository,
-    headRef: process.env.HEAD_REF ?? '', dependabotLockCommits,
+    headRef: process.env.HEAD_REF ?? '', dependabotLockCommits, upstreamLockCommit,
   });
   console.log(result.reason);
   writeOutputs({ writer: result.writer });

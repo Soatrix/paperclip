@@ -13,7 +13,8 @@ GitHub Actions owns every managed pnpm lockfile:
 `LOCKFILES` in `.github/scripts/lockfile-trust.mjs` lists them.
 
 - Do not commit any of them in pull requests. Only the lockfile refresh workflow
-  and verified Dependabot commits may change them.
+  and verified Dependabot commits may change them. In a fork, a pull request that
+  merges upstream `master` may also change them, but only to the exact upstream bytes.
 - Pull request CI validates dependency resolution when manifests change. A stale
   lockfile is resolved in place for that run.
 - Pushes to `master` run `.github/workflows/refresh-lockfile.yml`. It regenerates
