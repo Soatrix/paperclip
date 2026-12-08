@@ -195,6 +195,87 @@ function runPrCheck(build) {
   }
 }
 
+// Run the `pr` command in a fork that merges upstream master. Git config redirects the upstream
+// URL to a local repository, so the test needs no network.
+function runUpstreamMerge({ files = {}, merge = true, published = true, remove = [], env = {} } = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), 'lockfile-upstream-'));
+  try {
+    const upstream = path.join(root, 'upstream');
+    const fork = path.join(root, 'fork');
+    const at = (cwd) => (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+      '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const write = (cwd, contents) => {
+      for (const [file, text] of Object.entries(contents)) {
+        mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+        writeFileSync(path.join(cwd, file), text);
+      }
+    };
+    mkdirSync(upstream);
+    const up = at(upstream);
+    up('init', '-q', '-b', 'master');
+    write(upstream, { 'pnpm-lock.yaml': 'lock: old\n', 'tests/runner-e2e/report-lock.json': 'old\n' });
+    up('add', '.');
+    up('commit', '-qm', 'old');
+    const old = up('rev-parse', 'HEAD');
+    const git = (...args) => at(fork)(...args);
+    at(root)('clone', '-q', upstream, fork);
+    write(fork, { 'fork.md': 'fork\n' });
+    git('add', '.');
+    git('commit', '-qm', 'fork change');
+    const baseSha = git('rev-parse', 'HEAD');
+    write(upstream, { 'pnpm-lock.yaml': 'lock: upstream\n', 'tests/runner-e2e/report-lock.json': 'upstream\n' });
+    up('add', '.');
+    up('commit', '-qm', 'refresh');
+    git('fetch', '-q', 'origin', 'master');
+    const upstreamSha = git('rev-parse', 'FETCH_HEAD');
+    // An unpublished commit is one that upstream master does not contain.
+    if (!published) up('reset', '-q', '--hard', old);
+    if (merge) git('merge', '-q', '--no-edit', upstreamSha);
+    write(fork, files);
+    for (const file of remove) rmSync(path.join(fork, file));
+    git('add', '-A');
+    git('commit', '-q', '--allow-empty', '-m', 'pull request');
+    const output = path.join(root, 'output');
+    writeFileSync(output, '');
+    const result = spawnSync(process.execPath, [path.resolve('.github/scripts/lockfile-trust.mjs'), 'pr'], {
+      cwd: fork, encoding: 'utf8',
+      env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'someone/paperclip', PR_NUMBER: '7',
+        BASE_SHA: baseSha, HEAD_SHA: git('rev-parse', 'HEAD'), PR_AUTHOR: 'someone', HEAD_REPO: 'someone/paperclip',
+        HEAD_REF: 'sync', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${upstream.replaceAll('\\', '/')}.insteadOf`,
+        GIT_CONFIG_VALUE_0: 'https://github.com/paperclipai/paperclip.git', ...env },
+    });
+    return { status: result.status, stdout: result.stdout + result.stderr, output: readFileSync(output, 'utf8'), upstreamSha };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('pr command admits the exact lock content of a merged upstream commit', () => {
+  const result = runUpstreamMerge({ files: { 'notes.md': 'resolved\n' } });
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.output, /^writer=upstream$/m);
+  assert.ok(result.stdout.includes(result.upstreamSha), result.stdout);
+});
+
+for (const [name, options] of Object.entries({
+  'a lockfile edited after the upstream merge': { files: { 'pnpm-lock.yaml': 'lock: edited\n' } },
+  'a proof edited after the upstream merge': { files: { 'tests/runner-e2e/report-lock.json': 'edited\n' } },
+  'a lockfile that upstream does not have': { files: { [PROVIDER_LOCKFILES[0]]: 'lock: added\n' } },
+  'a lockfile deleted after the upstream merge': { remove: ['pnpm-lock.yaml'] },
+  'upstream lockfile bytes without the upstream merge': { merge: false, files: { 'pnpm-lock.yaml': 'lock: upstream\n' } },
+  'a merged commit that upstream master does not contain': { published: false },
+  'an upstream merge from another repository': { env: { HEAD_REPO: 'stranger/paperclip' } },
+  'an upstream merge that claims to be in upstream': { env: { GITHUB_REPOSITORY: 'paperclipai/paperclip', HEAD_REPO: 'paperclipai/paperclip' } },
+  'an upstream merge when the fetch fails': { env: { GIT_CONFIG_KEY_0: 'url./nonexistent-lockfile-trust.insteadOf' } },
+})) {
+  test(`pr command blocks ${name}`, () => {
+    const result = runUpstreamMerge(options);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.output, /^writer=none$/m);
+    assert.match(result.stdout, /Untrusted lockfile change/);
+  });
+}
+
 test('pr command admits a Dependabot lockfile after a later non-lockfile commit', () => {
   const result = runPrCheck((commit) => {
     const sha = commit('dependabot', { 'pnpm-lock.yaml': 'lock: dependabot\n', 'package.json': '{"zod":"4.6.6"}\n' });
