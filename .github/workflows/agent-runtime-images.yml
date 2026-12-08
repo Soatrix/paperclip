@@ -25,6 +25,8 @@ env:
 
 jobs:
   build-and-sign:
+    # The registry belongs to the upstream project, so a fork cannot publish to it.
+    if: github.repository == 'paperclipai/paperclip'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7.0.1
