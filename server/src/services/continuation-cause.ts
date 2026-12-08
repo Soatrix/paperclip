@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { heartbeatRuns } from "@paperclipai/db";
+import { CLAUDE_CODE_VERSION_FAILURE } from "./claude-code-version-failure.js";
 
 /**
  * Run failure codes that only a person can resolve (the test for each: did a
@@ -20,7 +21,7 @@ export const PERSON_OWNED_FAILURE_CODES = [
   "permission_denied", "responsible_user_unauthorized", "oauth_access_projection_disabled",
   "acpx_auth_required", "codex_auth_required", "claude_auth_required", "provider_auth_failed", "hermes_gateway_auth_failed",
   // A configuration choice the person must change.
-  "native_provider_model_rejected", "provider_tool_definition_invalid", "turn_limit_exhausted",
+  "native_provider_model_rejected", "provider_tool_definition_invalid", "turn_limit_exhausted", CLAUDE_CODE_VERSION_FAILURE,
   // A deterministic refusal to start the provider (its installation, the
   // request contract or an action-required credential). A fresh run opens the
   // same session and is refused the same way, so it waits for the fix.
