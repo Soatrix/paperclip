@@ -325,16 +325,34 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
   }
 }
 
+/**
+ * Any process on the host can read another process's arguments, so a client
+ * gets the password through its environment instead.
+ */
+export function postgresClientConnection(connectionString: string): { dbname: string; env: NodeJS.ProcessEnv } {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    return { dbname: connectionString, env: {} };
+  }
+  if (!url.password) return { dbname: connectionString, env: {} };
+  const password = decodeURIComponent(url.password);
+  url.password = "";
+  return { dbname: url.toString(), env: { PGPASSWORD: password } };
+}
+
 async function runPgDumpBackup(opts: {
   connectionString: string;
   backupFile: string;
   connectTimeout: number;
 }): Promise<void> {
   const pgDumpBin = process.env.PAPERCLIP_PG_DUMP_PATH || "pg_dump";
+  const connection = postgresClientConnection(opts.connectionString);
   const child = spawn(
     pgDumpBin,
     [
-      `--dbname=${opts.connectionString}`,
+      `--dbname=${connection.dbname}`,
       "--format=plain",
       "--clean",
       "--if-exists",
@@ -345,6 +363,7 @@ async function runPgDumpBackup(opts: {
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
+        ...connection.env,
         PGCONNECT_TIMEOUT: String(opts.connectTimeout),
       },
     },
@@ -362,10 +381,11 @@ async function runPgDumpBackup(opts: {
 
 async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: number): Promise<void> {
   const psqlBin = process.env.PAPERCLIP_PSQL_PATH || "psql";
+  const connection = postgresClientConnection(opts.connectionString);
   const child = spawn(
     psqlBin,
     [
-      `--dbname=${opts.connectionString}`,
+      `--dbname=${connection.dbname}`,
       "--set=ON_ERROR_STOP=1",
       "--quiet",
       "--no-psqlrc",
@@ -374,6 +394,7 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
       stdio: ["pipe", "ignore", "pipe"],
       env: {
         ...process.env,
+        ...connection.env,
         PGCONNECT_TIMEOUT: String(connectTimeout),
       },
     },
@@ -575,6 +596,8 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         if (backupEngine === "pg_dump") {
           throw error;
         }
+        console.warn(`Database backup could not use pg_dump and copies every row through this process instead, which is slower: ${
+          error instanceof Error ? error.message : String(error)}`);
         effectiveBackupEngine = "javascript";
         sql = connectPostgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
         sqlClosed = false;
