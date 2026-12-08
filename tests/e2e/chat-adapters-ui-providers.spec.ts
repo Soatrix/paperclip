@@ -80,6 +80,8 @@ test.describe("native chat adapter UI", () => {
     await page.goto(`/${seed.prefix}/apps/chat/connect?provider=slack&purpose=chat`);
     await selectMaya(page);
     await expect(page.getByRole("navigation", { name: "Connection setup progress" }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Pick another workspace", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
     await expect(page.getByLabel("App configuration access token", { exact: true })).toHaveCount(0);
     await expect(page.getByLabel("Signing Secret", { exact: true })).toHaveCount(0);
@@ -113,6 +115,7 @@ test.describe("native chat adapter UI", () => {
     });
     await page.context().route("https://slack.test/manager-consent", route => route.fulfill({ contentType: "text/html", body: "Slack authorization fixture" }));
     await page.goto(`/${seed.prefix}/apps/chat/connect?provider=slack&purpose=chat&resume=endpoint-slack`);
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("alert")).toBeVisible();
     const authorizationOpened = page.context().waitForEvent("page");
     await page.getByRole("button", { name: "Reconnect Slack workspace", exact: true }).click();
@@ -177,11 +180,13 @@ test.describe("native chat adapter UI", () => {
     // Once setup is available, a background refetch can finish the retry
     // before the click lands, detaching the Retry button mid-click. Either way
     // the page must recover in place.
-    const ready = page.getByRole("heading", { name: "Send a message to your agent", exact: true });
+    const ready = page.getByRole("button", { name: "Pick another workspace", exact: true });
     await expect(async () => {
       if (await retryButton.isVisible()) await retryButton.click({ timeout: 2_000 }).catch(() => undefined);
       await expect(ready).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
   });
   test("Slack: own-app selection persists before provisioning", async ({ page }) => {
     const slack = PROVIDERS.find(provider => provider.provider === "slack")!;
@@ -196,6 +201,8 @@ test.describe("native chat adapter UI", () => {
     await expect(page.getByRole("heading", { name: "App configuration access token", exact: true })).toBeVisible();
     await page.getByText("Advanced", { exact: true }).click();
     await page.getByRole("button", { name: "Use managed setup" }).click();
+    await expect(page.getByRole("button", { name: "Pick another workspace", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
   });
   test("Slack: automatic creation survives refresh, consent, and connection evidence without copying durable secrets", async ({ page }) => {
