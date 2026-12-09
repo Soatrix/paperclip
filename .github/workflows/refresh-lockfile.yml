@@ -129,10 +129,10 @@ jobs:
             exit 1
           fi
 
-      # Only the upstream repository has the lockfile bot that can merge this PR.
-      # In a fork this job only checks that the lockfiles resolve.
       - name: Create or update pull request
         id: upsert-pr
+        # Only the upstream repository has the lockfile bot that can merge this PR.
+        # In a fork this job only checks that the lockfiles resolve.
         if: github.repository == 'paperclipai/paperclip'
         env:
           GH_TOKEN: ${{ github.token }}
