@@ -1677,12 +1677,13 @@ export const GATEWAY_TOKEN_LAST_USED_REFRESH_INTERVAL_MS = 60_000;
  * Future-dated or otherwise negative deltas never count as "recent".
  */
 export function isUnchangedRecentHealthyState(
-  row: { healthStatus: string | null; healthMessage: string | null; healthCheckedAt: Date | null },
+  row: { healthStatus: string | null; healthMessage: string | null; lastError: string | null; healthCheckedAt: Date | null },
   status: string,
   message: string | null,
   now: Date,
 ): boolean {
-  if (row.healthStatus !== status || row.healthMessage !== message) return false;
+  const expectedLastError = status === "ok" ? null : message;
+  if (row.healthStatus !== status || row.healthMessage !== message || row.lastError !== expectedLastError) return false;
   if (!row.healthCheckedAt) return false;
   const delta = now.getTime() - row.healthCheckedAt.getTime();
   return delta >= 0 && delta < HEALTHY_CONNECTION_REFRESH_INTERVAL_MS;
