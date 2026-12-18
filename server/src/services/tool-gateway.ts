@@ -4083,7 +4083,17 @@ export function createToolGatewayService(
     session: ToolGatewaySession,
     signal?: AbortSignal,
     candidateToolNames?: ReadonlySet<string>,
+    candidateConnectionIds?: ReadonlySet<string>,
   ): Promise<ToolGatewayDescriptor[]> {
+    if (candidateToolNames && candidateToolNames.size > 0 && candidateConnectionIds && candidateConnectionIds.size > 0) {
+      const narrowed = await measureRunPhase("connectors.discovery.candidates", () =>
+        candidateConnectionToolsForContext(session, candidateToolNames, candidateConnectionIds));
+      if (narrowed) {
+        // Only the candidates' own connections are read, so this is not a whole
+        // listing and does not wait behind them in the discovery scheduler.
+        return buildToolsForContext(session, signal, candidateToolNames, narrowed);
+      }
+    }
     try {
       return await measureToolDiscovery(work => toolDiscoveryScheduler.run(work, signal), () => buildToolsForContext(session, signal, candidateToolNames));
     } catch (error) {
@@ -4092,6 +4102,29 @@ export function createToolGatewayService(
       }
       throw error;
     }
+  }
+
+  /**
+   * Connection descriptors for an exact-name candidate listing (a pinned
+   * assigned-tool search), read only from the connections the caller names as
+   * the candidates' own. The connection ids are an untrusted narrowing hint:
+   * reads stay company scoped and every tool is still policy checked, and this
+   * returns null, so the caller performs the whole listing, unless the narrowed
+   * read contains every candidate. Narrowing therefore never hides a tool.
+   */
+  async function candidateConnectionToolsForContext(
+    session: ToolGatewaySession,
+    candidateToolNames: ReadonlySet<string>,
+    candidateConnectionIds: ReadonlySet<string>,
+  ): Promise<ToolGatewayDescriptor[] | null> {
+    const connectionIds = new Set([...candidateConnectionIds].filter((id) => uuidPattern.test(id)));
+    if (connectionIds.size === 0) return null;
+    const tools = await connectionToolsForContext(session, connectionIds);
+    const names = new Set(tools.map((tool) => tool.name));
+    for (const name of candidateToolNames) {
+      if (!names.has(name)) return null;
+    }
+    return tools;
   }
 
   /** Shared connection descriptors and task restrictions; no provider calls. */
@@ -4197,13 +4230,14 @@ export function createToolGatewayService(
     session: ToolGatewaySession,
     signal?: AbortSignal,
     candidateToolNames?: ReadonlySet<string>,
+    preloadedConnectionTools?: ToolGatewayDescriptor[],
   ): Promise<ToolGatewayDescriptor[]> {
     signal?.throwIfAborted();
     if (session.agentId) {
       await measureRunPhase("connectors.discovery.agent", () => assertAgentInCompany(session.companyId, session.agentId!, session.runId));
     }
     const [connectionTools, agentTools] = await Promise.all([
-      connectionToolsForContext(session),
+      preloadedConnectionTools ?? connectionToolsForContext(session),
       toolsForAgent(session.companyId, session.agentId, session.runId),
     ]);
     const virtualTools = VIRTUAL_TOOLS.filter((tool) => !candidateToolNames || candidateToolNames.has(tool.name));
@@ -7237,6 +7271,11 @@ export function createToolGatewayService(
     signal?: AbortSignal;
     /** Exact gateway operation names from a pinned assigned-tool search. */
     candidateToolNames?: readonly string[];
+    /**
+     * The candidates' own connection ids, from the pinned catalog. A hint
+     * that narrows catalog reads; it never widens what the listing returns.
+     */
+    candidateConnectionIds?: readonly string[];
   }): Promise<{ tools: ToolGatewayDescriptor[]; allowedActions: ToolMcpGatewayTokenAction[] | null }> {
     input.signal?.throwIfAborted();
     const session = await measureRunPhase("connectors.discovery.auth", async () => {
@@ -7251,7 +7290,8 @@ export function createToolGatewayService(
       return resolved;
     });
     const candidateToolNames = input.candidateToolNames && new Set(input.candidateToolNames);
-    const tools = candidateToolNames?.size === 0 ? [] : await listToolsForContext(session, input.signal, candidateToolNames);
+    const tools = candidateToolNames?.size === 0 ? [] : await listToolsForContext(session, input.signal, candidateToolNames,
+      input.candidateConnectionIds && new Set(input.candidateConnectionIds));
     await measureRunPhase("connectors.discovery.audit", () => writeAudit({
       session,
       companyId: session.companyId,
@@ -12652,6 +12692,11 @@ export function createToolGatewayService(
       signal?: AbortSignal;
       /** Exact gateway operation names from a pinned assigned-tool search. */
       candidateToolNames?: readonly string[];
+      /**
+       * The candidates' own connection ids, from the pinned catalog. A hint
+       * that narrows catalog reads; it never widens what the listing returns.
+       */
+      candidateConnectionIds?: readonly string[];
     }): Promise<ToolGatewayDescriptor[]> {
       return (await listNamedGatewayToolsWithActions(input)).tools;
     },
@@ -12668,8 +12713,48 @@ export function createToolGatewayService(
       signal?: AbortSignal;
       /** Exact gateway operation names from a pinned assigned-tool search. */
       candidateToolNames?: readonly string[];
+      /**
+       * The candidates' own connection ids, from the pinned catalog. A hint
+       * that narrows catalog reads; it never widens what the listing returns.
+       */
+      candidateConnectionIds?: readonly string[];
     }) {
       return listNamedGatewayToolsWithActions(input);
+    },
+
+    async validateNamedGatewayToken(input: {
+      gatewayId?: string | null;
+      gatewayPublicId?: string | null;
+      bearerToken: string;
+      expectedAssignmentDigest: string;
+      callerHeaders?: Record<string, string | string[] | undefined>;
+      signal?: AbortSignal;
+    }): Promise<boolean> {
+      input.signal?.throwIfAborted();
+      const session = await measureRunPhase("connectors.discovery.auth", async () => {
+        const resolved = await namedGatewaySessionFromBearer({
+          gatewayId: input.gatewayId ?? null,
+          gatewayPublicId: input.gatewayPublicId ?? null,
+          bearerToken: input.bearerToken,
+          protocolMethod: "tools/list",
+          callerHeaders: input.callerHeaders,
+        });
+        await assertGatewayTokenAction(resolved, "tools/list");
+        return resolved;
+      });
+      const expectedDigest = input.expectedAssignmentDigest?.trim();
+      if (!expectedDigest || !input.gatewayPublicId) {
+        return false;
+      }
+      const [gw] = await db
+        .select({ metadata: toolMcpGateways.metadata })
+        .from(toolMcpGateways)
+        .where(and(
+          eq(toolMcpGateways.companyId, session.companyId),
+          eq(toolMcpGateways.gatewayPublicId, input.gatewayPublicId),
+        ))
+        .limit(1);
+      return gw?.metadata?.nativeRuntimeAssignmentDigest === expectedDigest;
     },
 
     async executeContextForNamedGateway(input: {
