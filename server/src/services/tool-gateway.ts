@@ -4930,9 +4930,16 @@ export function createToolGatewayService(
     message: string | null,
   ) {
     const now = new Date();
+    // Re-read the live row so a concurrent sibling's status change is not
+    // masked by the snapshot loaded when this call started: if a sibling
+    // recorded a failure after our connection was read, we must see it and
+    // not skip the rewrite. The hot path still avoids writing when the live
+    // row is unchanged and recent.
+    const [current] = await db.select().from(toolConnections).where(eq(toolConnections.id, connection.id));
+    if (!current) return;
     // An unchanged healthy row checked within the refresh interval is not
     // rewritten on every call: the hot path keeps its lock-free read.
-    if (status === "ok" && isUnchangedRecentHealthyState(connection, status, message, now)) {
+    if (status === "ok" && isUnchangedRecentHealthyState(current, status, message, now)) {
       return;
     }
     await writeToolConnectionHealthChange(db, connection, tx => tx
