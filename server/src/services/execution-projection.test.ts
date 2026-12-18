@@ -298,7 +298,6 @@ describe("execution truth projection", () => {
       runtimeMode: "legacy",
       processPid: spawnSync("true").pid!,
       errorCode: "process_detached",
-      error: "Lost in-memory process handle, and cannot prove child pid 123 stopped (different_process_space); stop the run to release it",
     });
     expect(projectExecution(detached, undefined, [], undefined, now)).toMatchObject({
       phase: "recovery_needed",
