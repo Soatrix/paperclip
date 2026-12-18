@@ -1657,6 +1657,37 @@ function sessionDiscoveryKey(session: ToolGatewaySession): string {
   ].join("\0");
 }
 
+/**
+ * How long a healthy, unchanged connection health row can be trusted before a
+ * new call is allowed to rewrite it. Keeps the hot path from locking and
+ * rewriting the same row on every successful call.
+ */
+export const HEALTHY_CONNECTION_REFRESH_INTERVAL_MS = 60_000;
+
+/**
+ * How long a gateway token's last-used timestamp can be trusted before a new
+ * auth is allowed to rewrite it.
+ */
+export const GATEWAY_TOKEN_LAST_USED_REFRESH_INTERVAL_MS = 60_000;
+
+/**
+ * Returns true only when the connection's health row already matches the
+ * observed state and was checked within the refresh interval, so a caller can
+ * skip the rewrite. Never hides a real status or message change.
+ * Future-dated or otherwise negative deltas never count as "recent".
+ */
+export function isUnchangedRecentHealthyState(
+  row: { healthStatus: string | null; healthMessage: string | null; healthCheckedAt: Date | null },
+  status: string,
+  message: string | null,
+  now: Date,
+): boolean {
+  if (row.healthStatus !== status || row.healthMessage !== message) return false;
+  if (!row.healthCheckedAt) return false;
+  const delta = now.getTime() - row.healthCheckedAt.getTime();
+  return delta >= 0 && delta < HEALTHY_CONNECTION_REFRESH_INTERVAL_MS;
+}
+
 export function createToolGatewayService(
   db: Db,
   options: {
@@ -4890,35 +4921,6 @@ export function createToolGatewayService(
     ].sort();
     summary.metadataHeaderNames.sort();
     return { headers, summary };
-  }
-
-  /**
-   * How long a healthy, unchanged connection health row can be trusted before a
-   * new call is allowed to rewrite it. Keeps the hot path from locking and
-   * rewriting the same row on every successful call.
-   */
-  export const HEALTHY_CONNECTION_REFRESH_INTERVAL_MS = 60_000;
-
-  /**
-   * How long a gateway token's last-used timestamp can be trusted before a new
-   * auth is allowed to rewrite it.
-   */
-  export const GATEWAY_TOKEN_LAST_USED_REFRESH_INTERVAL_MS = 60_000;
-
-  /**
-   * Returns true only when the connection's health row already matches the
-   * observed state and was checked within the refresh interval, so a caller can
-   * skip the rewrite. Never hides a real status or message change.
-   */
-  export function isUnchangedRecentHealthyState(
-    row: { healthStatus: string | null; healthMessage: string | null; healthCheckedAt: Date | null },
-    status: string,
-    message: string | null,
-    now: Date,
-  ): boolean {
-    if (row.healthStatus !== status || row.healthMessage !== message) return false;
-    if (!row.healthCheckedAt) return false;
-    return now.getTime() - row.healthCheckedAt.getTime() <= HEALTHY_CONNECTION_REFRESH_INTERVAL_MS;
   }
 
   async function markRemoteConnectionHealth(
