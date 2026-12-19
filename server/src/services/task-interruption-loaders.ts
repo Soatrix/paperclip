@@ -297,6 +297,7 @@ export async function loadLatestInterruptionRuns(
         else null end`,
       resultJson: sql<Record<string, unknown>>`case when ${needsResultJson} then ${runStopPresentationFieldsJson(rjCol("cancellation"), rjCol("executionCancellation"))} || jsonb_build_object(
         'configurationIncomplete', ${rjCol("configurationIncomplete")},
+        'errorFamily', ${heartbeatRuns.resultJson}->>'errorFamily',
         'claudeCodeEngine', ${boundedJsonString(rjCol("claudeCodeEngine"), 3)},
         'requiredClaudeCodeVersion', ${boundedJsonString(rjCol("requiredClaudeCodeVersion"), 32)},
         'detectedClaudeCodeVersion', ${boundedJsonString(rjCol("detectedClaudeCodeVersion"), 32)},
