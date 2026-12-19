@@ -2014,6 +2014,33 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
     });
   });
 
+  it("hides fixture tools from agents unless explicitly enabled", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const { run } = await createIssueAndRun(db, company.id, agent.id);
+    vi.stubEnv("PAPERCLIP_ENABLE_TOOL_FIXTURES", "");
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const gateway = createTestToolGatewayService(db, { runtimeSupervisor: { idleTtlMs: 25 } });
+      const session = await gateway.createSession({
+        companyId: company.id,
+        agentId: agent.id,
+        runId: run.id,
+      });
+      const toolNames = (await gateway.listToolsForSession(session.token)).map((tool) => tool.name);
+      expect(toolNames).not.toContain("mcp-remote-fixture:echo");
+      expect(toolNames).not.toContain("mcp-stdio-fixture:runtime_status");
+      expect(toolNames).toContain("paperclip-self:list_my_issues");
+      await expect(gateway.executeTool({
+        sessionToken: session.token,
+        tool: "mcp-remote-fixture:add",
+        parameters: { a: 1, b: 2 },
+      })).rejects.toMatchObject({ status: 404, reasonCode: "tool_not_found" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("lists connected remote MCP catalog tools only for the scoped company and agent policy", async () => {
     const company = await createCompany(db);
     const agent = await createAgent(db, company.id);
