@@ -892,6 +892,53 @@ describe("Codex ACPX harness driver", () => {
     await session.close({ reason: "stall settlement verified" });
   });
 
+  it("reads turn stall/start bounds from env vars when none are provided", async () => {
+    const origStall = process.env.PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS;
+    const origStart = process.env.PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS;
+    process.env.PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS = "30";
+    process.env.PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS = "30";
+    try {
+      const cancellationGate = deferred<void>();
+      const fixture = driverFixture(
+        {},
+        {
+          turnStallTimeoutMs: undefined,
+          turnStartTimeoutMs: undefined,
+          runtimeEventFailure: new Promise<never>(() => undefined),
+          cancel: () => cancellationGate.promise,
+        },
+      );
+      const session = await fixture.driver.openSession({
+        runId: "run-env-timeout-fallback",
+        normalizedSessionId: "session-1",
+        workingDirectory: "/workspace",
+      });
+      const { turnId } = await session.startTurn({
+        message: { role: "user", text: "Complete the task." },
+      });
+
+      // With no timeout provided via dependencies or options, the driver must
+      // fall back to PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS (here 30 ms).
+      await vi.waitFor(() =>
+        expect(fixture.lastTurn?.cancel).toHaveBeenCalledOnce(),
+      );
+      cancellationGate.resolve();
+      const failure = await collectUntil(session.events(), "turn.failed");
+      expect(failure.at(-1)).toMatchObject({
+        eventType: "turn.failed",
+        payload: expect.objectContaining({
+          error: expect.objectContaining({ code: "acpx_turn_stalled" }),
+        }),
+      });
+      await session.close({ reason: "env timeout fallback verified" });
+    } finally {
+      if (origStall === undefined) delete process.env.PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS;
+      else process.env.PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS = origStall;
+      if (origStart === undefined) delete process.env.PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS;
+      else process.env.PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS = origStart;
+    }
+  });
+
   it("keeps the checkpoint when a stalled provider's termination cannot be proven", async () => {
     const fixture = driverFixture(
       {},
