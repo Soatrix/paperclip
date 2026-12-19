@@ -2018,6 +2018,14 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
     const company = await createCompany(db);
     const agent = await createAgent(db, company.id);
     const { run } = await createIssueAndRun(db, company.id, agent.id);
+    // Listings are default-deny without a tool profile, so grant one that
+    // allows a real builtin and the fixture tools: the assertions then prove
+    // the gateway itself hides the fixtures (flag off), not the profile.
+    await allowToolsForAgent(db, company.id, agent.id, [
+      "paperclip-self:list_my_issues",
+      "mcp-remote-fixture:add",
+      "mcp-stdio-fixture:runtime_status",
+    ]);
     vi.stubEnv("PAPERCLIP_ENABLE_TOOL_FIXTURES", "");
     vi.stubEnv("NODE_ENV", "production");
     try {
@@ -2028,9 +2036,9 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
         runId: run.id,
       });
       const toolNames = (await gateway.listToolsForSession(session.token)).map((tool) => tool.name);
-      expect(toolNames).not.toContain("mcp-remote-fixture:echo");
-      expect(toolNames).not.toContain("mcp-stdio-fixture:runtime_status");
       expect(toolNames).toContain("paperclip-self:list_my_issues");
+      expect(toolNames).not.toContain("mcp-remote-fixture:add");
+      expect(toolNames).not.toContain("mcp-stdio-fixture:runtime_status");
       await expect(gateway.executeTool({
         sessionToken: session.token,
         tool: "mcp-remote-fixture:add",
