@@ -8699,6 +8699,14 @@ export function issueService(db: Db) {
             eq(issues.status, "in_progress"),
             eq(issues.assigneeAgentId, input.actorAgentId),
             eq(issues.checkoutRunId, input.expectedCheckoutRunId),
+            // Only take the execution lock when it is free or already held by
+            // the stale checkout run being replaced. Taking it away from a
+            // different live run would surface as issue_execution_lock_changed
+            // for that run's task attempt.
+            or(
+              isNull(issues.executionRunId),
+              eq(issues.executionRunId, input.expectedCheckoutRunId),
+            ),
           ),
         )
         .returning({
