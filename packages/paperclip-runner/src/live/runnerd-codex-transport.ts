@@ -5542,6 +5542,7 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
       this.options.measureOperation ? this.options.measureOperation(name, fn) : fn();
     if (this.#releaseEpisode) await this.#resumeReleasedRunner(input.runId);
     await measureAttachStep("runner.attach.readiness", () => this.#awaitWarmRunAttachmentReady());
+    if (retainingSource && !core.semanticToolResultsSettled()) await this.#settleOrphanedSourceToolInputs(core);
     if (retainingSource && !core.semanticToolResultsSettled()) {
       throw new NativeRunnerSourceReconciliationRequiredError("semantic");
     }
@@ -8284,6 +8285,7 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
     }
     if (sourceAttachmentTarget) {
       await this.#awaitWarmRunAttachmentReady();
+      if (!core.semanticToolResultsSettled()) await this.#settleOrphanedSourceToolInputs(core);
       if (!core.semanticToolResultsSettled()) throw new NativeRunnerSourceReconciliationRequiredError("semantic");
       if (runtimeContext !== null) writeFileSync(localRuntimeContextPath, `${JSON.stringify(runtimeContext)}\n`, { mode: 0o600 });
       await this.#attachRunWork(sourceAttachmentTarget);
@@ -8917,6 +8919,19 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
     throw new Error("runnerd did not report its provider identity");
 
     }
+
+  /**
+   * Settle source tool inputs that a restart orphaned before a follow-up run
+   * attaches (see `DurablePrpControlPlane.settleOrphanedSourceToolInputs`),
+   * and wait until the Runner records each settlement.
+   */
+  async #settleOrphanedSourceToolInputs(core: DurablePrpControlPlane): Promise<void> {
+    const commandIds = await core.settleOrphanedSourceToolInputs();
+    if (commandIds.length === 0) return;
+    this.#diagnostic(`settled ${commandIds.length} source tool input(s) a restart orphaned after their turn closed`);
+    const deadline = this.#waitNow() + 30_000;
+    for (const commandId of commandIds) await this.#waitCommand("semantic_tool.result", commandId, deadline, true);
+  }
 
   async #waitCommand(
     type: string,

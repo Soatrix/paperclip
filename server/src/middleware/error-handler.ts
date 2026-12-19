@@ -23,6 +23,7 @@ import { isObjectJournalBusyError } from "../services/object-byte-journal.js";
 import { isExpectedMcpConnectionFailure } from "../services/mcp-connection-failure.js";
 import { isExpectedOAuthProviderFailure } from "../services/tool-access/oauth/provider-failure-diagnostics.js";
 import { isOpenRouterCatalogUnavailable } from "../services/openrouter-models.js";
+import { isBoundlessCatalogUnavailable } from "../services/boundless-models.js";
 import { readAwsSecretsManagerOutage } from "../secrets/aws-secrets-manager-provider.js";
 import { isTransientUpgradeReadinessCensusMiss } from "../services/heartbeat/upgrade-readiness-census-miss.js";
 import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE, readTransientSandboxCreationRefusal } from "../services/environment-provider-unavailable-error.js";
@@ -257,6 +258,7 @@ export function errorHandler(
         req,
         !isExpectedMcpConnectionFailure(err)
           && !isOpenRouterCatalogUnavailable(err)
+          && !isBoundlessCatalogUnavailable(err)
           && !isRemoteSecretProviderOutage(err)
           && !isExpectedOAuthProviderFailure(err)
           && !isTransientUpgradeReadinessCensusMiss(err),
