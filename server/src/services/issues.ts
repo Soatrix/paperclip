@@ -8676,6 +8676,17 @@ export function issueService(db: Db) {
           { companyId: lockedIssue.companyId, runId: lockedIssue.executionRunId, issueId: input.issueId })) {
           return { adopted: null, latest: lockedIssue };
         }
+        // A run that is actively executing holds the lock for a reason: taking
+        // it away surfaces as issue_execution_lock_changed for that run's
+        // attempt. A queued holder has not started and may be superseded by
+        // this adoption (the re-lock helper path relies on that).
+        if (
+          executionRun &&
+          !TERMINAL_HEARTBEAT_RUN_STATUSES.has(executionRun.status) &&
+          executionRun.status !== "queued"
+        ) {
+          return { adopted: null, latest: lockedIssue };
+        }
       }
       const actorLive =
         actorRun && !TERMINAL_HEARTBEAT_RUN_STATUSES.has(actorRun.status);
@@ -8699,14 +8710,6 @@ export function issueService(db: Db) {
             eq(issues.status, "in_progress"),
             eq(issues.assigneeAgentId, input.actorAgentId),
             eq(issues.checkoutRunId, input.expectedCheckoutRunId),
-            // Only take the execution lock when it is free or already held by
-            // the stale checkout run being replaced. Taking it away from a
-            // different live run would surface as issue_execution_lock_changed
-            // for that run's task attempt.
-            or(
-              isNull(issues.executionRunId),
-              eq(issues.executionRunId, input.expectedCheckoutRunId),
-            ),
           ),
         )
         .returning({
