@@ -263,6 +263,12 @@ process.once("SIGINT", () => {
 function requestShutdown(reason: string): void {
   if (shutdownRequested) return;
   shutdownRequested = true;
+  // Release any turn.start still waiting on a prompt acknowledgement that will
+  // never arrive (e.g. startup stall modes where promptStarted never settles).
+  // Abort here rather than inside shutdown(): shutdown() is queued on the serial
+  // input queue behind the very turn.start handler that needs this abort to
+  // complete, so aborting inside shutdown() would deadlock.
+  shutdownAcknowledgement.abort();
   if (!recordSidecarShutdownThenQueue(
     () => diagnostic("sidecar_shutdown_requested", JSON.stringify(sidecarShutdownSnapshot(
       reason, tools, inputs.size, permissions.size, normalizingTools.size,
