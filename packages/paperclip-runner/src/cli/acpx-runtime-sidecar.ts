@@ -633,10 +633,12 @@ async function dispatch(
     const expectedTurnId = boundedIdentity(request.params.turnId, "turnId");
     const pending = tools.get(callId);
     if (!pending) {
-      if (
-        turnId === expectedTurnId &&
-        abortedTools.get(callId) === expectedTurnId
-      ) {
+      // A tool call aborted during an earlier turn leaves an abortedTools
+      // record. A late tool.resolve for it must be absorbed (resolved: true)
+      // so the Runner does not fail closed on a retired provider tool call,
+      // even once that turn has ended (or subsequent turns have started).
+      // The record is consumed here when its matching late resolve arrives.
+      if (abortedTools.get(callId) === expectedTurnId) {
         abortedTools.delete(callId);
         return { resolved: true };
       }
@@ -1366,13 +1368,13 @@ async function waitForTool(call: RunnerToolCall, internal = false): Promise<unkn
       const pending = tools.get(callId);
       if (!pending || !tools.delete(callId)) return;
       pending.cleanup();
-      if (turnId === activeTurnId) {
-        if (abortedTools.size >= MAX_PENDING_TOOLS) {
-          const oldest = abortedTools.keys().next().value;
-          if (oldest !== undefined) abortedTools.delete(oldest);
-        }
-        abortedTools.set(callId, activeTurnId);
+      // Always record the abortedTools tombstone for this callId/turn so a late
+      // tool.resolve can resolve it even once this turn has ended.
+      if (abortedTools.size >= MAX_PENDING_TOOLS) {
+        const oldest = abortedTools.keys().next().value;
+        if (oldest !== undefined) abortedTools.delete(oldest);
       }
+      abortedTools.set(callId, activeTurnId);
       reject(new Error("ACPX tool call was cancelled"));
     };
     call.signal.addEventListener("abort", abort, { once: true });
@@ -1533,10 +1535,14 @@ function rejectTurnWaiters(terminalTurnId: string, message: string): void {
   for (const [callId, pending] of tools) {
     if (pending.turnId !== terminalTurnId || !tools.delete(callId)) continue;
     pending.cleanup();
+    // Record an abortedTools tombstone so a late tool.resolve for this call
+    // resolves cleanly instead of being rejected as stale once the turn ends.
+    if (abortedTools.size >= MAX_PENDING_TOOLS) {
+      const oldest = abortedTools.keys().next().value;
+      if (oldest !== undefined) abortedTools.delete(oldest);
+    }
+    abortedTools.set(callId, terminalTurnId);
     pending.reject(new Error(message));
-  }
-  for (const [callId, abortedTurnId] of abortedTools) {
-    if (abortedTurnId === terminalTurnId) abortedTools.delete(callId);
   }
   for (const [requestId, pending] of inputs) {
     if (pending.turnId !== terminalTurnId || !inputs.delete(requestId))
