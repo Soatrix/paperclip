@@ -4,6 +4,7 @@ import {
   parseClaudeStreamJson,
   detectClaudeLoginRequired,
   extractClaudeRetryNotBefore,
+  isClaudeContextWindowExhaustedText,
   isClaudeProviderQuotaError,
   isClaudeTransientUpstreamError,
   isClaudePoisonedPreviousMessageIdError,
@@ -663,4 +664,27 @@ describe("interrupted Claude accounting", () => {
     expect(parsed.usageBasis).toBe("per_run");
     expect(parsed.costUsd).toBeNull();
   });
+});
+
+describe("isClaudeContextWindowExhaustedText", () => {
+  it.each([
+    "Prompt is too long",
+    "Input is too long",
+    "context length exceeded",
+    "context_length_exceeded",
+    "maximum context length",
+    "context window is full",
+    "context window exceeded",
+    "conversation is too long",
+    "Compacting failed: context too long",
+  ])("detects context window exhaustion: %s", (text) => {
+    expect(isClaudeContextWindowExhaustedText(text)).toBe(true);
+  });
+
+  it.each([null, undefined, "", "Compacting...", "Here is your answer.", "rate limit error", "overloaded"])(
+    "does not treat unrelated text as exhausted: %j",
+    (text) => {
+      expect(isClaudeContextWindowExhaustedText(text)).toBe(false);
+    },
+  );
 });
