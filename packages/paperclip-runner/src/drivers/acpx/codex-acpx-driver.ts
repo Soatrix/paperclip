@@ -1,7 +1,11 @@
-import { AcpxTurnStallWatchdog, AcpxTurnStalledError, ACPX_TURN_STALL_TIMEOUT_MS, ACPX_TURN_START_TIMEOUT_MS, TURN_STALL_TIMEOUT_ENV, TURN_START_TIMEOUT_ENV, positiveTimeoutMs, environmentTimeoutMs } from "./turn-stall-watchdog.js";
 import { type CopilotToolEvidence } from "./copilot-tool-evidence.js";
 import { RUNNER_TOOL_BRIDGE_DIAGNOSTIC_CODE } from "../tool-input-coercion.js";
-import { classifyClaudeStatusBanner } from "./claude-status-banners.js";
+import {
+  classifyClaudeStatusBanner,
+  CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE,
+  createClaudeCompactionLoopGuard,
+  isClaudeContextWindowExhaustedText,
+} from "./claude-status-banners.js";
 import { resolveCompletionContinuation } from "../completion-continuation.js";
 import { isProviderMode } from "../../contracts/provider-mode.js";
 import { acpxProfileActivity, type AcpxActivityAdapter, type AcpxToolEvidence } from "./profile-activity.js";
@@ -180,13 +184,6 @@ export interface CodexAcpxDriverOptions {
   dynamicToolHandler?: (call: CodexAcpxDynamicToolCall) => Promise<unknown>;
   /** Server-owned task completion validation, shared with Codex tool calls. */
   completionFeedback?: (result: PrpStructuredRunResult) => Promise<string>;
-  /** Provider generation idle bound. Defaults to 15 minutes; overridable with
-   * `PAPERCLIP_ACPX_TURN_STALL_TIMEOUT_MS`. */
-  turnStallTimeoutMs?: number;
-  /** Bound for a turn the provider has not accepted yet (queueing).
-   * Defaults to 30 minutes; overridable with
-   * `PAPERCLIP_ACPX_TURN_START_TIMEOUT_MS`. */
-  turnStartTimeoutMs?: number;
   now?: () => Date;
 }
 
@@ -221,10 +218,6 @@ export interface CodexAcpxDriverDependencies {
   maxBufferedEvents?: number;
   /** Internal test seam; production reserves fixed terminal-event capacity. */
   terminalEventReserve?: number;
-  /** Internal test seam; production uses the configured stall bound. */
-  turnStallTimeoutMs?: number;
-  /** Internal test seam; production uses the configured start bound. */
-  turnStartTimeoutMs?: number;
   readRecoveryWorkspace?: (input: {
     runtimeDirectory: string;
     normalizedSessionId: string;
@@ -307,8 +300,6 @@ export class CodexAcpxDriver implements HarnessDriver {
   readonly #closeSettlementTimeoutMs: number;
   readonly #maxBufferedEvents: number;
   readonly #terminalEventReserve: number;
-  readonly #turnStallTimeoutMs: number;
-  readonly #turnStartTimeoutMs: number;
   readonly #cleanupOwners = new Set<Promise<void>>();
   readonly #quarantinedHostCleanups = new Set<QuarantinedHostCleanup>();
   readonly #readRecoveryWorkspace: NonNullable<
@@ -344,19 +335,6 @@ export class CodexAcpxDriver implements HarnessDriver {
     this.#maxBufferedEvents = Math.max(
       this.#terminalEventReserve + TURN_START_EVENT_COUNT,
       Math.floor(dependencies.maxBufferedEvents ?? MAX_BUFFERED_EVENTS),
-    );
-    const environment = options.environment ?? process.env;
-    this.#turnStallTimeoutMs = positiveTimeoutMs(
-      dependencies.turnStallTimeoutMs ??
-        options.turnStallTimeoutMs ??
-        environmentTimeoutMs(environment, TURN_STALL_TIMEOUT_ENV) ??
-        ACPX_TURN_STALL_TIMEOUT_MS,
-    );
-    this.#turnStartTimeoutMs = positiveTimeoutMs(
-      dependencies.turnStartTimeoutMs ??
-        options.turnStartTimeoutMs ??
-        environmentTimeoutMs(environment, TURN_START_TIMEOUT_ENV) ??
-        ACPX_TURN_START_TIMEOUT_MS,
     );
     this.#readRecoveryWorkspace =
       dependencies.readRecoveryWorkspace ?? readAcpxRecoveryWorkspace;
@@ -567,8 +545,6 @@ export class CodexAcpxDriver implements HarnessDriver {
         closeSettlementTimeoutMs: this.#closeSettlementTimeoutMs,
         maxBufferedEvents: this.#maxBufferedEvents,
         terminalEventReserve: this.#terminalEventReserve,
-        turnStallTimeoutMs: this.#turnStallTimeoutMs,
-        turnStartTimeoutMs: this.#turnStartTimeoutMs,
         retainCleanup: (cleanup) => this.#retainCleanup(cleanup),
         quarantineCleanup: (hostToRetain, reason) =>
           this.#quarantineHostCleanup(hostToRetain, reason),
@@ -814,8 +790,6 @@ class CodexAcpxSession implements HarnessSession {
   readonly #closeSettlementTimeoutMs: number;
   readonly #maxBufferedEvents: number;
   readonly #terminalEventReserve: number;
-  readonly #turnStallTimeoutMs: number;
-  readonly #turnStartTimeoutMs: number;
   readonly #events: AsyncQueue<PrpEvent>;
   readonly #retainCleanup: (cleanup: Promise<void>) => void;
   readonly #quarantineCleanup: (host: CodexAcpxHost, reason: string) => void;
@@ -852,6 +826,7 @@ class CodexAcpxSession implements HarnessSession {
   #lastFlushedMessageId: string | null = null;
   /** Claude compaction banners in this session; pairs start and end notices. */
   #compactionCount = 0;
+  #compactionGuard: ReturnType<typeof createClaudeCompactionLoopGuard> | null = null;
   #assistantMessageId: string | null = null;
   #workspaceRoots: string[] | null = null;
   #closed = false;
@@ -887,8 +862,6 @@ class CodexAcpxSession implements HarnessSession {
     closeSettlementTimeoutMs: number;
     maxBufferedEvents: number;
     terminalEventReserve: number;
-    turnStallTimeoutMs: number;
-    turnStartTimeoutMs: number;
     retainCleanup: (cleanup: Promise<void>) => void;
     quarantineCleanup: (host: CodexAcpxHost, reason: string) => void;
     snapshot: PersistedHarnessSession | null;
@@ -911,8 +884,6 @@ class CodexAcpxSession implements HarnessSession {
     this.#closeSettlementTimeoutMs = input.closeSettlementTimeoutMs;
     this.#maxBufferedEvents = input.maxBufferedEvents;
     this.#terminalEventReserve = input.terminalEventReserve;
-    this.#turnStallTimeoutMs = input.turnStallTimeoutMs;
-    this.#turnStartTimeoutMs = input.turnStartTimeoutMs;
     this.#retainCleanup = input.retainCleanup;
     this.#quarantineCleanup = input.quarantineCleanup;
     this.#events = new AsyncQueue<PrpEvent>(input.maxBufferedEvents);
@@ -1028,6 +999,7 @@ class CodexAcpxSession implements HarnessSession {
     this.#copilotToolEvidence = toolEvidence && "captureSemanticReceipt" in toolEvidence ? toolEvidence as CopilotToolEvidence : undefined;
     let turn: AcpxRuntimeTurn;
     const usageBefore = await readUsageStatus(this.#host);
+    const sessionFailure: { value?: { title?: string; details?: string } } = {};
     try {
       this.#assertOpen();
       if (this.#activeTurnId !== turnId) throw new HarnessStaleTurnError(turnId);
@@ -1037,6 +1009,7 @@ class CodexAcpxSession implements HarnessSession {
         onExtensionRequest: extensions.onExtensionRequest,
         onExtensionNotification: extensions.onExtensionNotification,
         onPlanProposal: (proposal) => this.#recordPlanProposal(turnId, proposal),
+        onTerminalSessionFailure: (failure) => { sessionFailure.value = failure; },
         onPermissionRequest: (request, context) =>
           this.#handlePermission(turnId, request, context, toolEvidence),
         onElicitation: (request, context) =>
@@ -1051,7 +1024,7 @@ class CodexAcpxSession implements HarnessSession {
       );
       throw error;
     }
-    const pump = this.#pumpTurn(turnId, turn, extensions.drain, usageBefore, activity, toolEvidence);
+    const pump = this.#pumpTurn(turnId, turn, extensions.drain, usageBefore, activity, toolEvidence, sessionFailure);
     this.#activePump = pump;
     void pump
       .finally(() => {
@@ -1585,23 +1558,16 @@ class CodexAcpxSession implements HarnessSession {
       .catch(() => undefined);
   }
 
-  async #pumpTurn(turnId: string, turn: AcpxRuntimeTurn, drainExtensions: () => Promise<void>, usageBefore: unknown, activity: AcpxActivityAdapter, toolEvidence?: AcpxToolEvidence): Promise<void> {
-    // A provider that keeps its process alive while emitting nothing is a
-    // stalled generation, not progress. The clock only fails a turn that has
-    // produced no events within the configured bounds, and it always defers
-    // while a permission/elicitation/extension answer is durably pending
-    // because that turn is legitimately input-blocked. Provider queueing uses a
-    // wider start bound until the provider accepts the prompt.
-    const stall = new AcpxTurnStallWatchdog(
-      this.#turnStallTimeoutMs,
-      this.#turnStartTimeoutMs,
-      () => this.#pendingRuntimeRequests.size > 0,
-    );
-    const iterator = turn.events[Symbol.asyncIterator]();
-    void Promise.resolve(turn.promptStarted).then(
-      () => stall.markStarted(),
-      () => stall.markStarted(),
-    );
+  async #pumpTurn(
+    turnId: string,
+    turn: AcpxRuntimeTurn,
+    drainExtensions: () => Promise<void>,
+    usageBefore: unknown,
+    activity: AcpxActivityAdapter,
+    toolEvidence?: AcpxToolEvidence,
+    sessionFailure?: { value?: { title?: string; details?: string } },
+  ): Promise<void> {
+    this.#compactionGuard = this.#agent === "claude" ? createClaudeCompactionLoopGuard() : null;
     try {
       let index = 0;
       const normalizeToolEvent =
@@ -1623,11 +1589,7 @@ class CodexAcpxSession implements HarnessSession {
         ? createCursorTaskSubagentTracker()
         : null;
       const projectToolEvent = activity.createToolEventProjection?.() ?? ((event: AcpRuntimeEvent) => event);
-      while (true) {
-        const next = await stall.race(iterator.next());
-        if (next.done) break;
-        const raw = next.value;
-        stall.feed();
+      for await (const raw of turn.events) {
         toolEvidence?.tool(raw);
         const event = projectToolEvent(raw);
         if (!event) continue;
@@ -1645,7 +1607,7 @@ class CodexAcpxSession implements HarnessSession {
           ? { ...event, toolCallId: activity.toolExecutionId(event.toolCallId) } : event;
         this.#mapRuntimeEvent(normalizeMessage(trackSubagents(normalizeToolEvent(projected))), turnId, ++index);
       }
-      const result = await stall.race(turn.result);
+      const result = await turn.result;
       if (result.status === "completed") {
         piMessages?.settle();
         kimiMessages?.settle();
@@ -1655,7 +1617,7 @@ class CodexAcpxSession implements HarnessSession {
           }
         }
       }
-      await stall.race(drainExtensions());
+      await drainExtensions();
       const usageAfter = await readUsageStatus(this.#host);
       // Diagnostic projection failures cannot replace the provider's terminal result.
       try {
@@ -1670,7 +1632,44 @@ class CodexAcpxSession implements HarnessSession {
       }
       this.#cancelPendingRuntimeRequests("provider turn settled", turnId);
       if (this.#terminalTurns.has(turnId)) return;
-      if (result.status === "completed") {
+      const compactionExhausted = this.#compactionGuard?.tripped ?? null;
+      if (compactionExhausted) {
+        const reaffirmedSemanticResult =
+          this.#pendingSemanticTransfer?.turnId === turnId
+            ? this.#pendingSemanticTransfer.fingerprint
+            : null;
+        this.#emit(
+          "provider.notice.recorded",
+          {
+            schema: "paperclip.provider.notice.v1",
+            noticeId: `${turnId}:context-exhausted`,
+            severity: "error",
+            category: compactionExhausted.code,
+            scope: "session",
+            recoverable: false,
+            userActionable: true,
+            summary: compactionExhausted.message,
+          },
+          { turnId, itemId: `${turnId}:context-exhausted` },
+        );
+        this.#publishTerminal(
+          turnId,
+          canonicalJson({
+            status: "failed",
+            ...(reaffirmedSemanticResult === null
+              ? {}
+              : { reaffirmedSemanticResult }),
+          }),
+          "turn.failed",
+          {
+            status: "failed",
+            error: {
+              code: compactionExhausted.code,
+              message: compactionExhausted.message,
+            },
+          },
+        );
+      } else if (result.status === "completed") {
         const completedSemanticFingerprint =
           this.#pendingSemanticTransfer?.turnId === turnId
             ? this.#pendingSemanticTransfer.fingerprint
@@ -1727,17 +1726,24 @@ class CodexAcpxSession implements HarnessSession {
           this.#pendingSemanticTransfer?.turnId === turnId
             ? this.#pendingSemanticTransfer.fingerprint
             : null;
+        const failedMessage = safeMessage(result.error.message);
+        const contextHaystack = [failedMessage, sessionFailure?.value?.title, sessionFailure?.value?.details]
+          .filter((part): part is string => typeof part === "string" && part.length > 0)
+          .join("\n");
+        const failedCode = this.#agent === "claude" && isClaudeContextWindowExhaustedText(contextHaystack)
+          ? CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE
+          : result.error.code ?? null;
         this.#emit(
           "provider.notice.recorded",
           {
             schema: "paperclip.provider.notice.v1",
             noticeId: `${turnId}:failure`,
             severity: "error",
-            category: "acpx_turn_failed",
-            scope: "turn",
-            recoverable: result.error.retryable ?? false,
+            category: failedCode === CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE ? CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE : "acpx_turn_failed",
+            scope: failedCode === CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE ? "session" : "turn",
+            recoverable: failedCode === CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE ? false : (result.error.retryable ?? false),
             userActionable: true,
-            summary: safeMessage(result.error.message),
+            summary: failedMessage,
           },
           { turnId, itemId: `${turnId}:failure` },
         );
@@ -1753,8 +1759,8 @@ class CodexAcpxSession implements HarnessSession {
           {
             status: "failed",
             error: {
-              code: result.error.code ?? null,
-              message: safeMessage(result.error.message),
+              code: failedCode,
+              message: failedMessage,
             },
           },
         );
@@ -1762,10 +1768,6 @@ class CodexAcpxSession implements HarnessSession {
     } catch (error) {
       if (this.#terminalTurns.has(turnId)) return;
       if (error instanceof TerminalEventCapacityError) throw error;
-      if (error instanceof AcpxTurnStalledError) {
-        await this.#settleStalledTurn(turnId, turn, error);
-        return;
-      }
       this.#cancelPendingRuntimeRequests(error instanceof AcpxProviderProcessLostError ? error : "provider turn failed", turnId);
       if (this.#closed || this.#closingStarted) {
         const reaffirmedSemanticResult =
@@ -1800,82 +1802,7 @@ class CodexAcpxSession implements HarnessSession {
           { status: "failed", error: { ...(error instanceof AcpxProviderProcessLostError ? { code: error.code } : {}), message: safeMessage(error) } },
         );
       }
-    } finally {
-      stall.dispose();
-      // Some provider iterators await a stuck RPC after retirement; the
-      // optional return() must not become another unbounded shutdown wait.
-      void iterator.return?.().catch(() => undefined);
     }
-  }
-
-  /**
-   * Contains a stalled provider generation without releasing execution
-   * ownership early. A stall proves only that the provider stopped reporting,
-   * not that it performed no work, so the turn is cancelled and its
-   * cancellation must settle before any terminal is published. If that
-   * settlement cannot be proven the active turn stays checkpointed and no
-   * replacement can start; the outer recovery path reports the blocker.
-   */
-  async #settleStalledTurn(
-    turnId: string,
-    turn: AcpxRuntimeTurn,
-    error: AcpxTurnStalledError,
-  ): Promise<void> {
-    const reason = safeMessage(error);
-    this.#emit(
-      "provider.notice.recorded",
-      {
-        schema: "paperclip.provider.notice.v1",
-        noticeId: `${turnId}:failure`,
-        severity: "error",
-        category: "acpx_turn_failed",
-        scope: "turn",
-        recoverable: false,
-        userActionable: true,
-        summary: reason,
-      },
-      { turnId, itemId: `${turnId}:failure` },
-    );
-    this.#emit(
-      "harness.diagnostic",
-      {
-        code: "acpx_turn_stall_detected",
-        message:
-          "The provider turn produced no stream events within its bound; Paperclip is cancelling the generation before settling the turn.",
-      },
-      { turnId },
-      0,
-    );
-    this.#cancelPendingRuntimeRequests(error, turnId);
-    try {
-      // `cancel` resolves only after the provider reported its terminal or the
-      // owned runtime was retired. It therefore proves termination; a rejected
-      // or bounded-out cancellation leaves the outcome unknown.
-      await turn.cancel({ reason });
-    } catch (cancellationError) {
-      this.#emit(
-        "harness.diagnostic",
-        {
-          code: "acpx_turn_stall_cleanup_unproven",
-          message:
-            `The stalled provider's termination could not be proven: ${safeMessage(cancellationError)}. ` +
-            "The turn stays checkpointed and no replacement may start until reconciliation.",
-        },
-        { turnId },
-        0,
-      );
-      return;
-    }
-    if (this.#closed || this.#closingStarted || this.#terminalTurns.has(turnId)) {
-      // Shutdown or the provider itself already owns this turn's terminal.
-      return;
-    }
-    this.#publishTerminal(
-      turnId,
-      canonicalJson({ status: "failed" }),
-      "turn.failed",
-      { status: "failed", error: { code: "acpx_turn_stalled", message: reason } },
-    );
   }
 
   #publishTerminal(
@@ -2001,7 +1928,14 @@ class CodexAcpxSession implements HarnessSession {
           },
           { turnId, itemId: noticeId },
         );
+        const trip = this.#compactionGuard?.observeBanner(banner) ?? null;
+        if (trip) {
+          void this.#host.interruptActiveTurn(trip.code).catch(() => undefined);
+        }
         return;
+      }
+      if (!isReasoning && output.trim().length > 0) {
+        this.#compactionGuard?.observeProgress();
       }
       let kimiCommentary: { text: string; itemId: string } | undefined;
       // The pinned Copilot mapper supplies actual native identity, including
@@ -2060,6 +1994,9 @@ class CodexAcpxSession implements HarnessSession {
       (event as { paperclipSuppressToolExecution?: unknown }).paperclipSuppressToolExecution !== true
     ) {
       this.#flushProgress(turnId);
+    }
+    if (event.type === "tool_call") {
+      this.#compactionGuard?.observeProgress();
     }
     if (event.type === "status" && event.tag === "usage_update") {
       this.#usage = boundedRecord({
@@ -2329,7 +2266,7 @@ class CodexAcpxSession implements HarnessSession {
     }, { turnId: request.turnId, itemId: request.itemId });
   }
 
-  #cancelPendingRuntimeRequests(reason: string | Error, turnId?: string): void {
+  #cancelPendingRuntimeRequests(reason: string | AcpxProviderProcessLostError, turnId?: string): void {
     for (const [requestId, pending] of this.#pendingRuntimeRequests) {
       if (turnId && pending.request.turnId !== turnId) continue;
       if (!this.#pendingRuntimeRequests.delete(requestId)) continue;
