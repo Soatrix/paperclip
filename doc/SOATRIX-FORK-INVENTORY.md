@@ -100,6 +100,16 @@ remove its entries here in the same commit and say why in the PR.
   resolves like any other unknown tool (`e892a8a8f4`). Tests:
   `server/src/__tests__/tool-gateway.test.ts`.
 
+### Claude adapter (claude_local)
+- Output-idle watchdog: if the Claude CLI writes nothing to stdout/stderr for
+  `outputIdleTimeoutSec` (default 300s; 0 disables) while no tool is running
+  (`tool_progress` heartbeats count as output), the process is stopped with
+  SIGTERM then SIGKILL after grace, and the attempt finishes as a transient,
+  retryable provider stall (`claude_output_idle`, `transient_upstream`) so the
+  existing transient retry lane resumes the session instead of holding the run
+  slot until the wall-clock timeout. Tests:
+  `packages/adapters/claude-local/src/server/execute.output-idle-watchdog.test.ts`.
+
 ### Import, export and skills
 - Re-importing a company updates routines from the earlier import instead of
   duplicating them (`66eceff1e`). Tests: `company-import-routines-update.test.ts`.

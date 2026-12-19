@@ -68,6 +68,13 @@ export function getConfigSchema(): AdapterConfigSchema {
         hint: "Defaults to 0, which closes the ACP process after each run while retaining persistent session state.",
         meta: acpVisible,
       },
+      {
+        key: "outputIdleTimeoutSec",
+        label: "Claude CLI output idle timeout (seconds)",
+        type: "number",
+        default: 300,
+        hint: "Stop the CLI as a transient, retryable provider stall when it writes nothing to stdout/stderr for this many seconds while no tool is running. A tool_progress heartbeat counts as output. 0 disables the watchdog. Defaults to 300.",
+      },
     ],
   };
 }

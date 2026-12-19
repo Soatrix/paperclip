@@ -9,7 +9,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import type { RunProcessResult } from "@paperclipai/adapter-utils/server-utils";
+import { runningProcesses, signalRunningProcess, type RunProcessResult } from "@paperclipai/adapter-utils/server-utils";
 import {
   managedRemoteHomeEnvironment,
   adapterExecutionTargetIsRemote,
@@ -114,6 +114,45 @@ import {
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const executeClaudeAcp = createClaudeAcpExecutor();
+
+// Output-idle watchdog: a stalled model stream holds the agent's run slot until
+// the wall-clock timeout. If the Claude CLI writes nothing to stdout/stderr for
+// outputIdleTimeoutSec while no tool is running, the process is stopped and the
+// attempt finishes as a transient, retryable provider stall so the existing
+// transient retry lane resumes the session.
+const DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC = 300;
+// Poll granularity for the idle check. A tool_progress heartbeat or any CLI
+// output resets the idle clock.
+const OUTPUT_IDLE_WATCHDOG_INTERVAL_MS = 1_000;
+
+interface OutputIdleTracker {
+  noteOutput(): void;
+  noteToolUse(): void;
+  noteToolResult(): void;
+  idleExceeded(): boolean;
+}
+
+function createOutputIdleTracker(idleMs: number): OutputIdleTracker {
+  let lastOutputAt = Date.now();
+  let toolsRunning = 0;
+  return {
+    noteOutput() {
+      lastOutputAt = Date.now();
+    },
+    noteToolUse() {
+      toolsRunning += 1;
+    },
+    noteToolResult() {
+      if (toolsRunning > 0) toolsRunning -= 1;
+    },
+    idleExceeded() {
+      // A tool in flight may be silent for a long time; only count silence
+      // while no tool is running.
+      if (toolsRunning > 0) return false;
+      return Date.now() - lastOutputAt >= idleMs;
+    },
+  };
+}
 
 interface ClaudeExecutionInput {
   agentIdentity?: AdapterExecutionContext["agentIdentity"];
@@ -497,6 +536,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     graceSec,
     extraArgs,
   } = runtimeConfig;
+  const outputIdleTimeoutSec = asNumber(config.outputIdleTimeoutSec, DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC);
   Object.assign(env, claudeSandboxPermissionEnv({ dangerouslySkipPermissions, targetIsSandbox: executionTargetIsSandbox }));
   if (ctx.observability) applyObservabilityEnvironment(env, ctx.observability);
   let loggedEnv = buildInvocationEnvForLogs(env, {
@@ -1031,29 +1071,99 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           billingType, model: Object.keys(parseObject(parsed.resultJson?.modelUsage)).length > 1 ? "mixed" : parsed.model || model,
             usageByModel: claudeModelReceipts(parsed.resultJson?.modelUsage), complete: parsed.resultJson !== null };
       });
-      const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, command, args, {
-        onProcessStopped: providerStop.beginInvocation(),
-        cwd,
-        env,
-        stdin: prompt,
-        timeoutSec,
-        graceSec,
-        onSpawn,
-        onRuntimeProgress: ctx.onRuntimeProgress,
-        onLog: accountingLog,
-        runLogTail: paperclipBridge?.runLogTail,
-        settleRunDisposition: paperclipBridge?.settleRunDisposition,
-        terminalResultCleanup: {
-          graceMs: terminalResultCleanupGraceMs,
-          hasTerminalResult: ({ stdout }) => parseClaudeStreamJson(stdout).resultJson !== null,
-        },
-        localProcessSandbox,
-      });
-      await accountingLog.flush();
 
-      const parsedStream = parseClaudeStreamJson(proc.stdout);
-      const parsed = parsedStream.resultJson ?? parseJson(proc.stdout);
-      return { proc, parsedStream, parsed };
+      // Output-idle watchdog: a stalled model stream holds the agent's run slot
+      // until the wall-clock timeout. If the CLI writes nothing to stdout/stderr
+      // for outputIdleTimeoutSec while no tool is running, stop the process and
+      // finish the attempt as a transient, retryable provider stall so the
+      // existing transient retry lane resumes the session.
+      let outputIdleStopped = false;
+      let outputIdleInterval: NodeJS.Timeout | null = null;
+      let idleOnLog: ((stream: "stdout" | "stderr", chunk: string) => Promise<void>) | null = null;
+      if (outputIdleTimeoutSec > 0) {
+        const tracker = createOutputIdleTracker(outputIdleTimeoutSec * 1000);
+        let lineBuffer = "";
+        const observeLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          const event = parseJson(trimmed);
+          if (!event || typeof event !== "object") return;
+          const type = asString(event.type, "");
+          // A tool_progress heartbeat counts as output.
+          if (type === "tool_progress") {
+            tracker.noteOutput();
+            return;
+          }
+          const countBlocks = (want: string): number => {
+            const message = parseObject(event.message);
+            const content = Array.isArray(message.content) ? message.content : [];
+            let n = 0;
+            for (const block of content) {
+              const parsedBlock = parseObject(block);
+              if (parsedBlock && typeof parsedBlock.type === "string" && parsedBlock.type === want) n += 1;
+            }
+            return n;
+          };
+          if (type === "assistant") {
+            for (let i = 0; i < countBlocks("tool_use"); i += 1) tracker.noteToolUse();
+          } else if (type === "user") {
+            for (let i = 0; i < countBlocks("tool_result"); i += 1) tracker.noteToolResult();
+          }
+        };
+        idleOnLog = async (stream: "stdout" | "stderr", chunk: string) => {
+          tracker.noteOutput();
+          lineBuffer += chunk;
+          let index: number;
+          while ((index = lineBuffer.indexOf("\n")) >= 0) {
+            observeLine(lineBuffer.slice(0, index));
+            lineBuffer = lineBuffer.slice(index + 1);
+          }
+          return accountingLog(stream, chunk);
+        };
+        outputIdleInterval = setInterval(() => {
+          if (!tracker.idleExceeded()) return;
+          const running = runningProcesses.get(runId);
+          if (!running) return;
+          const { child, processGroupId } = running;
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          outputIdleStopped = true;
+          signalRunningProcess({ child, processGroupId }, "SIGTERM");
+          setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              signalRunningProcess({ child, processGroupId }, "SIGKILL");
+            }
+          }, Math.max(1, running.graceSec) * 1000);
+        }, OUTPUT_IDLE_WATCHDOG_INTERVAL_MS);
+        void outputIdleInterval.unref?.();
+      }
+
+      try {
+        const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, command, args, {
+          onProcessStopped: providerStop.beginInvocation(),
+          cwd,
+          env,
+          stdin: prompt,
+          timeoutSec,
+          graceSec,
+          onSpawn,
+          onRuntimeProgress: ctx.onRuntimeProgress,
+          onLog: idleOnLog ?? accountingLog,
+          runLogTail: paperclipBridge?.runLogTail,
+          settleRunDisposition: paperclipBridge?.settleRunDisposition,
+          terminalResultCleanup: {
+            graceMs: terminalResultCleanupGraceMs,
+            hasTerminalResult: ({ stdout }) => parseClaudeStreamJson(stdout).resultJson !== null,
+          },
+          localProcessSandbox,
+        });
+        await accountingLog.flush();
+
+        const parsedStream = parseClaudeStreamJson(proc.stdout);
+        const parsed = parsedStream.resultJson ?? parseJson(proc.stdout);
+        return { proc, parsedStream, parsed, outputIdleStopped };
+      } finally {
+        if (outputIdleInterval) clearInterval(outputIdleInterval);
+      }
     };
 
     const toAdapterResult = (
@@ -1061,10 +1171,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         proc: RunProcessResult;
         parsedStream: ReturnType<typeof parseClaudeStreamJson>;
         parsed: Record<string, unknown> | null;
+        outputIdleStopped?: boolean;
       },
       opts: { fallbackSessionId: string | null; clearSessionOnMissingSession?: boolean },
     ): AdapterExecutionResult => {
-      const { proc, parsedStream, parsed } = attempt;
+      const { proc, parsedStream, parsed, outputIdleStopped = false } = attempt;
       const loginMeta = detectClaudeLoginRequired({
         parsed,
         stdout: proc.stdout,
@@ -1146,8 +1257,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           ? "provider_quota"
           : transientUpstream
           ? "claude_transient_upstream"
+          : outputIdleStopped
+          ? "claude_output_idle"
           : null;
-        const errorFamily = providerQuota ? "provider_quota" : transientUpstream ? "transient_upstream" : null;
+        const errorFamily = providerQuota ? "provider_quota" : transientUpstream || outputIdleStopped ? "transient_upstream" : null;
         return {
           exitCode: proc.exitCode,
           signal: proc.signal,
@@ -1161,7 +1274,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
           billingType,
           costUsd: parsedStream.costUsd,
-          errorMessage: fallbackErrorMessage,
+          errorMessage: outputIdleStopped
+            ? `Claude CLI stopped: no stdout/stderr output for ${outputIdleTimeoutSec}s while no tool was running`
+            : fallbackErrorMessage,
           errorCode,
           errorFamily,
           retryNotBefore: transientRetryNotBefore ? transientRetryNotBefore.toISOString() : null,
