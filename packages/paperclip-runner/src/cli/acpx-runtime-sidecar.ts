@@ -2,7 +2,12 @@
 import { awaitSidecarPromptAcknowledgement, recordSidecarShutdownThenQueue, sidecarShutdownSnapshot } from "./acpx-sidecar-shutdown.js";
 import { AcpxTurnStallWatchdog, AcpxTurnStalledError, ACPX_TURN_STALL_TIMEOUT_MS, ACPX_TURN_START_TIMEOUT_MS, TURN_STALL_TIMEOUT_ENV, TURN_START_TIMEOUT_ENV, environmentTimeoutMs } from "../drivers/acpx/turn-stall-watchdog.js";
 import { RUNNER_TOOL_BRIDGE_DIAGNOSTIC_CODE } from "../drivers/tool-input-coercion.js";
-import { classifyClaudeStatusBanner } from "../drivers/acpx/claude-status-banners.js";
+import {
+  classifyClaudeStatusBanner,
+  CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE,
+  createClaudeCompactionLoopGuard,
+  isClaudeContextWindowExhaustedText,
+} from "../drivers/acpx/claude-status-banners.js";
 import { resolveGrokDisableWebSearch } from "../drivers/acpx/grok-web-search.js";
 import { toolFileChangesFromAcpContent, workspaceRootsFor, type ToolFileChange } from "../tool-file-changes.js";
 import { redactObservabilityDiagnostic } from "../drivers/agent-observability.js";
@@ -258,16 +263,18 @@ process.once("SIGINT", () => {
 function requestShutdown(reason: string): void {
   if (shutdownRequested) return;
   shutdownRequested = true;
+  // Release any turn.start still waiting on a prompt acknowledgement that will
+  // never arrive (e.g. startup stall modes where promptStarted never settles).
+  // Abort here rather than inside shutdown(): shutdown() is queued on the serial
+  // input queue behind the very turn.start handler that needs this abort to
+  // complete, so aborting inside shutdown() would deadlock.
+  shutdownAcknowledgement.abort();
   if (!recordSidecarShutdownThenQueue(
     () => diagnostic("sidecar_shutdown_requested", JSON.stringify(sidecarShutdownSnapshot(
       reason, tools, inputs.size, permissions.size, normalizingTools.size,
     ))),
     () => {
       if (!inputClosed) lines.pause();
-      // turn.start owns a serialized command until prompt acknowledgement.
-      // Release that wait first so the queued shutdown can actually run;
-      // the turn and host remain owned by the normal cleanup path.
-      shutdownAcknowledgement.abort(new Error("ACPX sidecar shutting down before prompt acknowledgement"));
       pendingInput = enqueueAcpxSidecarInput(
         pendingInput,
         () => shutdown(reason),
@@ -490,11 +497,6 @@ async function dispatch(
     const currentTurnId = boundedIdentity(request.params.turnId, "turnId");
     const activeAgent = openParams!.agent;
     turnId = currentTurnId;
-    // Aborted tool records must persist across turns: a late tool.resolve for
-    // an aborted call can arrive after any number of subsequent turns and must
-    // be absorbed instead of rejected as a retired provider tool call. The map
-    // is bounded at insert time (MAX_PENDING_TOOLS) and each entry is consumed
-    // when its matching late tool.resolve arrives.
     turnStartedInProcess = true;
     disarmProviderTurn();
     toolUseAdmission?.beginTurn(currentTurnId);
@@ -667,8 +669,7 @@ async function dispatch(
       // record. A late tool.resolve for it must be absorbed (resolved: true)
       // so the Runner does not fail closed on a retired provider tool call,
       // even once that turn has ended (or subsequent turns have started).
-      // The record is consumed here when its matching late resolve arrives;
-      // turn.start no longer drops it.
+      // The record is consumed here when its matching late resolve arrives.
       if (abortedTools.get(callId) === expectedTurnId) {
         abortedTools.delete(callId);
         return { resolved: true };
@@ -976,6 +977,70 @@ function createRuntimeEventStep(
 /** Turns whose native plan approval was declined after capturing the proposal. */
 const planProposalTurns = new Set<string>();
 
+function observeSidecarCompactionEvent(
+  guard: ReturnType<typeof createClaudeCompactionLoopGuard> | null,
+  event: AcpRuntimeEvent,
+  cancelTurn: (reason: string) => void,
+  state: { interrupted: boolean },
+): void {
+  if (!guard) return;
+  if (event.type === "tool_call") {
+    guard.observeProgress();
+    return;
+  }
+  if (event.type === "text_delta" && event.stream !== "thought") {
+    const banner = classifyClaudeStatusBanner(
+      event.text,
+      typeof event.messageId === "string" && event.messageId ? event.messageId : null,
+    );
+    if (banner) {
+      const trip = guard.observeBanner(banner);
+      if (trip && !state.interrupted) {
+        state.interrupted = true;
+        cancelTurn(trip.code);
+      }
+    } else if (event.text.trim().length > 0) {
+      guard.observeProgress();
+    }
+  }
+}
+
+function applySidecarCompactionTerminal(
+  terminal: Record<string, unknown>,
+  guard: ReturnType<typeof createClaudeCompactionLoopGuard> | null,
+  agent: string | undefined,
+  sessionFailure?: AcpxTerminalSessionFailure,
+): Record<string, unknown> {
+  if (guard?.tripped) {
+    return {
+      status: "failed",
+      error: {
+        code: guard.tripped.code,
+        message: guard.tripped.message,
+        retryable: false,
+      },
+    };
+  }
+  if (agent === "claude" && terminal.status === "failed") {
+    const err = record(terminal.error);
+    const haystack = [
+      text(err.message),
+      text(record(err.providerFailure).message),
+      sessionFailure?.title,
+      sessionFailure?.details,
+    ]
+      .filter((part): part is string => typeof part === "string" && part.length > 0)
+      .join("\n");
+    if (haystack && isClaudeContextWindowExhaustedText(haystack)) {
+      return {
+        ...terminal,
+        error: { ...err, code: CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE, retryable: false },
+      };
+    }
+  }
+  return terminal;
+}
+
 async function pumpTurn(
   currentTurnId: string,
   runtimeTurn: AcpxRuntimeTurn,
@@ -1046,12 +1111,20 @@ async function pumpTurn(
       return drainAfterCancellation(pending);
     }
   };
+  const compactionGuard = openParams?.agent === "claude" ? createClaudeCompactionLoopGuard() : null;
+  const compactionState = { interrupted: false };
   try {
     const step = createRuntimeEventStep(currentTurnId, toolEvidence);
     for (;;) {
       const next = await awaitProvider(iterator.next());
       if (next.done) break;
       stall.feed();
+      observeSidecarCompactionEvent(
+        compactionGuard,
+        next.value,
+        (reason) => { void activeHost.interruptActiveTurn(reason).catch(() => undefined); },
+        compactionState,
+      );
       step.accept(next.value);
     }
     const result = await awaitProvider(runtimeTurn.result);
@@ -1088,6 +1161,7 @@ async function pumpTurn(
       diagnostic("acpx_terminal_usage_unavailable", safeMessage(error));
     }
     terminal = openParams ? acpxTerminalResult(result, openParams.agent, process.env, sessionFailure.value) : boundedSidecarValue(result);
+    terminal = applySidecarCompactionTerminal(terminal, compactionGuard, openParams?.agent, sessionFailure.value);
   } catch (error) {
     if (holdTurn) return; // Keep the binding for explicit reconciliation.
     if (error === drainTimeout) {
@@ -1252,10 +1326,23 @@ function closeProviderTurn(activeHost: AcpxRuntimeHost, reason: string): Promise
 
 async function pumpProviderTurn(currentTurnId: string, cycles: AcpxProviderCycleStream, activeHost: AcpxRuntimeHost): Promise<void> {
   let terminal: Record<string, unknown>;
+  const compactionGuard = openParams?.agent === "claude" ? createClaudeCompactionLoopGuard() : null;
+  const compactionState = { interrupted: false };
   try {
     const step = createRuntimeEventStep(currentTurnId);
     let item = await cycles.next();
-    for (; item?.type === "event"; item = await cycles.next()) step.accept(item.event);
+    for (; item?.type === "event"; item = await cycles.next()) {
+      observeSidecarCompactionEvent(
+        compactionGuard,
+        item.event,
+        (reason) => {
+          providerCycles?.cancel();
+          void activeHost.close({ reason }).catch(() => undefined);
+        },
+        compactionState,
+      );
+      step.accept(item.event);
+    }
     const result = item?.type === "ended" ? item.result
       : { status: "failed" as const, error: { code: CLAUDE_PROVIDER_TURN_CLOSED, message: "Claude's own turn ended without its result.", retryable: false } };
     if (result.status === "completed") {
@@ -1267,6 +1354,7 @@ async function pumpProviderTurn(currentTurnId: string, cycles: AcpxProviderCycle
     } else {
       terminal = { status: "failed", error: result.error };
     }
+    terminal = applySidecarCompactionTerminal(terminal, compactionGuard, openParams?.agent);
   } catch (error) {
     terminal = { status: "failed", error: { message: safeMessage(error), retryable: false } };
   }
@@ -1424,10 +1512,8 @@ async function waitForTool(call: RunnerToolCall, internal = false): Promise<unkn
       const pending = tools.get(callId);
       if (!pending || !tools.delete(callId)) return;
       pending.cleanup();
-      // Always record an aborted call so a late tool.resolve can be absorbed
-      // even when the abort fires once the turn has already ended. The record
-      // is keyed by the call's own turn, so the currently active turn does not
-      // matter.
+      // Always record the abortedTools tombstone for this callId/turn so a late
+      // tool.resolve can resolve it even once this turn has ended.
       if (abortedTools.size >= MAX_PENDING_TOOLS) {
         const oldest = abortedTools.keys().next().value;
         if (oldest !== undefined) abortedTools.delete(oldest);
@@ -1593,22 +1679,15 @@ function rejectTurnWaiters(terminalTurnId: string, message: string): void {
   for (const [callId, pending] of tools) {
     if (pending.turnId !== terminalTurnId || !tools.delete(callId)) continue;
     pending.cleanup();
-    pending.reject(new Error(message));
-    // A tool still pending when its turn ends can never deliver its result to
-    // the provider again. Record it like an aborted call so the late
-    // tool.resolve that arrives while the terminal event is still in flight is
-    // absorbed instead of being rejected as a retired provider tool call
-    // (which fails the run closed with native_provider_terminal_failed).
+    // Record an abortedTools tombstone so a late tool.resolve for this call
+    // resolves cleanly instead of being rejected as stale once the turn ends.
     if (abortedTools.size >= MAX_PENDING_TOOLS) {
       const oldest = abortedTools.keys().next().value;
       if (oldest !== undefined) abortedTools.delete(oldest);
     }
     abortedTools.set(callId, terminalTurnId);
+    pending.reject(new Error(message));
   }
-  // Aborted tool records are intentionally kept across turns: a late tool.resolve
-  // for an aborted call is absorbed by the tool.resolve handler instead of being
-  // rejected as a retired provider tool call. Each entry is consumed when its
-  // matching late tool.resolve arrives; turn.start no longer drops them.
   for (const [requestId, pending] of inputs) {
     if (pending.turnId !== terminalTurnId || !inputs.delete(requestId))
       continue;
