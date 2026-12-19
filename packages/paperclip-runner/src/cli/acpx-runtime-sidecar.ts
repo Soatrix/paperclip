@@ -490,6 +490,11 @@ async function dispatch(
     const currentTurnId = boundedIdentity(request.params.turnId, "turnId");
     const activeAgent = openParams!.agent;
     turnId = currentTurnId;
+    // Aborted tool records must persist across turns: a late tool.resolve for
+    // an aborted call can arrive after any number of subsequent turns and must
+    // be absorbed instead of rejected as a retired provider tool call. The map
+    // is bounded at insert time (MAX_PENDING_TOOLS) and each entry is consumed
+    // when its matching late tool.resolve arrives.
     turnStartedInProcess = true;
     disarmProviderTurn();
     toolUseAdmission?.beginTurn(currentTurnId);
@@ -658,10 +663,13 @@ async function dispatch(
     const expectedTurnId = boundedIdentity(request.params.turnId, "turnId");
     const pending = tools.get(callId);
     if (!pending) {
-      if (
-        turnId === expectedTurnId &&
-        abortedTools.get(callId) === expectedTurnId
-      ) {
+      // A tool call aborted during an earlier turn leaves an abortedTools
+      // record. A late tool.resolve for it must be absorbed (resolved: true)
+      // so the Runner does not fail closed on a retired provider tool call,
+      // even once that turn has ended (or subsequent turns have started).
+      // The record is consumed here when its matching late resolve arrives;
+      // turn.start no longer drops it.
+      if (abortedTools.get(callId) === expectedTurnId) {
         abortedTools.delete(callId);
         return { resolved: true };
       }
@@ -1555,9 +1563,10 @@ function rejectTurnWaiters(terminalTurnId: string, message: string): void {
     pending.cleanup();
     pending.reject(new Error(message));
   }
-  for (const [callId, abortedTurnId] of abortedTools) {
-    if (abortedTurnId === terminalTurnId) abortedTools.delete(callId);
-  }
+  // Aborted tool records are intentionally kept across turns: a late tool.resolve
+  // for an aborted call is absorbed by the tool.resolve handler instead of being
+  // rejected as a retired provider tool call. Each entry is consumed when its
+  // matching late tool.resolve arrives; turn.start no longer drops them.
   for (const [requestId, pending] of inputs) {
     if (pending.turnId !== terminalTurnId || !inputs.delete(requestId))
       continue;
