@@ -666,3 +666,10 @@ export function isClaudeProviderQuotaError(input: {
   if (!haystack) return false;
   return CLAUDE_PROVIDER_QUOTA_RE.test(haystack);
 }
+
+const CONTEXT_WINDOW_EXHAUSTED_RE =
+  /(?:\bprompt is too long\b|\binput is too long\b|\bcontext[_\s-]?length[_\s-]?exceeded\b|\bmaximum context length\b|\bcontext window(?: is)? (?:full|exceeded)\b|\bcompacting failed\b[^\n]*(?:too long|context|token|limit)|\bconversation(?: is)? too long\b)/i;
+
+export function isClaudeContextWindowExhaustedText(text: string | null | undefined): boolean {
+  return CONTEXT_WINDOW_EXHAUSTED_RE.test(text ?? "");
+}
