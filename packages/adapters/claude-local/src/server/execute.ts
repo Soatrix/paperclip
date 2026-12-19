@@ -85,7 +85,9 @@ import {
   isClaudePoisonedPreviousMessageIdError,
   isClaudeImageProcessingError,
   isClaudeModelNotFoundError,
+  isClaudeContextWindowExhaustedText,
 } from "./parse.js";
+import { resolveManagedApiKeyBilling, resolveEnvBillingIdentity } from "./acp-billing.js";
 import {
   materializeRemoteClaudeConfig,
   prepareClaudeConfigSeed,
@@ -515,7 +517,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   );
   const modelEnv = executionTargetIsRemote ? env : effectiveEnv;
   const model = resolveClaudeModel(config.model, modelEnv);
-  const billingType = resolveClaudeBillingType(effectiveEnv);
+  const resolvedBillingIdentity =
+    resolveManagedApiKeyBilling(config) ?? resolveEnvBillingIdentity((key) => effectiveEnv[key] ?? "");
+  const provider = resolvedBillingIdentity.provider;
+  const biller = resolvedBillingIdentity.biller;
+  const billingType = resolvedBillingIdentity.billingType;
   const claudeSkillEntries = await readPaperclipRuntimeSkillEntries(config, __moduleDir);
   const desiredSkillNames = new Set(resolveClaudeDesiredSkillNames(config, claudeSkillEntries));
   // Keep per-run working-copy paths out of the content-addressed system prompt.
@@ -932,6 +938,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         : `Claude exited with code ${proc.exitCode ?? -1}`;
     };
 
+    // Track whether tool_use blocks were streamed through onLog during this run.
+    // When tool work has already been delivered to the CLI (even if later evicted
+    // from proc.stdout by a 4 MiB cap), a context-window-exhausted failure should
+    // clear the session but NOT trigger an in-function replay — replaying would
+    // re-execute tool calls that already ran.
+    let toolUseStreamed = false;
+    const toolUseAwareOnLog = async (stream: "stdout" | "stderr", chunk: string) => {
+      if (stream === "stdout" && /tool_use/.test(chunk)) toolUseStreamed = true;
+      await onLog(stream, chunk);
+    };
+
     const runAttempt = async (resumeSessionId: string | null) => {
       await hydrateFreshSessionHandoff(ctx, { resumedSession: Boolean(resumeSessionId) });
       const renderedBootstrapPrompt =
@@ -1000,10 +1017,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       }
 
       const consumeAccounting = createClaudeStreamParser();
-      const accountingLog = createUsageCheckpointLog(onLog, ctx.onUsage, stdout => {
+      const accountingLog = createUsageCheckpointLog(toolUseAwareOnLog, ctx.onUsage, stdout => {
         const parsed = consumeAccounting(stdout);
         return { usage: parsed.usage ?? undefined, usageBasis: "per_run", costUsd: parsed.costUsd,
-          provider: "anthropic", biller: isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic",
+          provider, biller,
           billingType, model: Object.keys(parseObject(parsed.resultJson?.modelUsage)).length > 1 ? "mixed" : parsed.model || model,
             usageByModel: claudeModelReceipts(parsed.resultJson?.modelUsage), complete: parsed.resultJson !== null };
       });
@@ -1061,8 +1078,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           usageComplete: parsedStream.resultJson !== null,
           usage: parsedStream.usage ?? undefined,
           usageBasis: "per_run",
-          provider: "anthropic",
-          biller: isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic",
+          provider, biller,
           model: Object.keys(parseObject(parsedStream.resultJson?.modelUsage)).length > 1 ? "mixed" : parsedStream.model || model,
           usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
           billingType,
@@ -1131,8 +1147,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           usageComplete: parsedStream.resultJson !== null,
           usage: parsedStream.usage ?? undefined,
           usageBasis: "per_run",
-          provider: "anthropic",
-          biller: isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic",
+          provider, biller,
           model: Object.keys(parseObject(parsedStream.resultJson?.modelUsage)).length > 1 ? "mixed" : parsedStream.model || model,
           usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
           billingType,
@@ -1230,6 +1245,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         : failed
         ? describeClaudeFailure(parsed) ?? `Claude exited with code ${proc.exitCode ?? -1}`
         : null;
+      const contextWindowExhaustedHaystack = [
+        errorMessage ?? "",
+        parsed ? asString(parsed.result, "") : "",
+        proc.stdout ?? "",
+        proc.stderr ?? "",
+      ].join("\n");
+      const clearSessionForContextWindow = failed && isClaudeContextWindowExhaustedText(contextWindowExhaustedHaystack);
       const providerQuota =
         failed &&
         !loginMeta.requiresLogin &&
@@ -1284,6 +1306,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         ? "model_not_found"
         : failed && clearSessionForMaxTurns
         ? "max_turns_exhausted"
+        : failed && clearSessionForContextWindow
+        ? "context_window_exhausted"
         : failed && poisonedPreviousMessageId
         ? "claude_poisoned_previous_message_id"
         : providerQuota
@@ -1307,6 +1331,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         ...(sshSessionState && runtimeSessionId && !sshSessionState.canResume
           ? { sessionReset: { code: "claude_ssh_session_state_unavailable" } } : {}),
         ...(failed && clearSessionForMaxTurns ? { stopReason: "max_turns_exhausted" } : {}),
+        ...(failed && clearSessionForContextWindow ? { stopReason: "context_window_exhausted" } : {}),
         ...(failed && poisonedPreviousMessageId ? { stopReason: "claude_poisoned_previous_message_id" } : {}),
         ...(claudeRefusal ? { stopReason: "refusal", errorFamily: "model_refusal" } : {}),
         ...(promptBlockedReason ? { result: null, stopReason: "prompt_blocked_by_hook" } : {}),
@@ -1336,8 +1361,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         sessionId: resolvedSessionId,
         sessionParams: resolvedSessionParams,
         sessionDisplayId: resolvedSessionId,
-        provider: "anthropic",
-        biller: isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic",
+        provider, biller,
         model: Object.keys(parseObject(parsed.modelUsage)).length > 1 ? "mixed" : parsedStream.model || asString(parsed.model, model),
         billingType,
         costUsd: parsedStream.costUsd,
@@ -1345,6 +1369,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         summary: promptBlockedReason ? "" : parsedStream.summary || asString(parsed.result, ""),
         clearSession:
           clearSessionForMaxTurns ||
+          clearSessionForContextWindow ||
           // Clear-on-error: a poisoned previous_message_id is a deterministic
           // state error. Force the server to drop persisted session state for
           // this issue so the next continuation starts from a clean slate.
@@ -1395,8 +1420,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           timedOut: false,
           errorMessage,
           errorCode: "claude_cli_version_incompatible",
-          provider: "anthropic",
-          biller: isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic",
+          provider, biller,
           model,
           billingType,
           resultJson: {
@@ -1478,7 +1502,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       return toAdapterResult(retry, { fallbackSessionId: null, clearSessionOnMissingSession: true });
     }
 
-    return toAdapterResult(initial, { fallbackSessionId: !sshSessionState || sshSessionState.canResume ? runtimeSessionId || runtime.sessionId : null });
+    const initialResult = toAdapterResult(initial, { fallbackSessionId: !sshSessionState || sshSessionState.canResume ? runtimeSessionId || runtime.sessionId : null });
+
+    if (
+      sessionId &&
+      !toolUseStreamed &&
+      !/tool_use/.test(initial.proc.stdout ?? "") &&
+      initialResult.errorCode === "context_window_exhausted" &&
+      initialResult.clearSession
+    ) {
+      const retry = await runAttempt(null);
+      return toAdapterResult(retry, { fallbackSessionId: null, clearSessionOnMissingSession: true });
+    }
+
+    return initialResult;
   } finally {
     try {
       await providerStop.collectBeforeRestore();
