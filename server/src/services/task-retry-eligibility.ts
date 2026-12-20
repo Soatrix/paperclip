@@ -22,6 +22,21 @@ export function isSuppressedDispositionRepairRun(run: {
   );
 }
 
+/** A run cancelled before the provider was ever invoked: a suppressed
+ * disposition-repair dispatch, or a superseded run that never started. Its
+ * record alone proves no provider work happened, so a task Retry may rely on
+ * it instead of refusing the source as unverified (SOAA-226 incident class:
+ * the last "attempt" was one of these, and every Retry was refused). */
+export function isProvableTaskRetryPreWorkStop(run: {
+  status: string;
+  errorCode: string | null | undefined;
+  startedAt?: Date | null;
+}): boolean {
+  if (run.status !== "cancelled") return false;
+  return isSuppressedDispositionRepairRun(run) ||
+    (run.startedAt == null && UNSTARTED_SUPERSEDED_RUN_CODES.includes(run.errorCode ?? ""));
+}
+
 export function taskAttemptCondition(run: { status: SQL | typeof heartbeatRuns.status; startedAt: SQL | typeof heartbeatRuns.startedAt;
   errorCode: SQL | typeof heartbeatRuns.errorCode } = heartbeatRuns) {
   return sql`not (${run.status} = 'cancelled' and ((${run.startedAt} is null

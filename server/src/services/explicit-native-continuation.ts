@@ -6,6 +6,7 @@ import { notifyExecutionRunWork } from "./execution-control-notifications.js";
 import { canSelectFreshWorkspace, freshReadinessSchema, retainedIssueWorkspaceForRetry, type ContinuationReadiness } from "./fresh-workspace-continuation.js";
 import { verifiedWorkspaceSnapshotReceipt } from "./workspace-recovery-snapshot.js";
 import { readTaskRetryIntent, retireTaskRetriesContinuedBy } from "./task-retry.js";
+import { isProvableTaskRetryPreWorkStop } from "./task-retry-eligibility.js";
 import { isPreDispatchExecutionWaitVerified } from "./pre-dispatch-execution-wait.js";
 import { readSystemRecovery, savedFilesUnrecoverable, unrecoverableSavedFilesFailure, unrecoverableSavedFilesNotice } from "./system-recovery-state.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
@@ -328,10 +329,23 @@ export async function admitExplicitNativeContinuation(input: {
       eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, taskRetry.sourceRunId), eq(heartbeatRuns.agentId, agentId),
     )).for("update");
     if (!source || (source.nativeIssueId ?? source.issueId ?? source.contextSnapshot?.issueId) !== issueId
-      || adapterExecutionControls.has(source.id) ||
-      !(await isFailedNativePreparation(db, source, coordinator)
-        || source.errorCode === "adapter_failed" && await isFailedNativePreparationRetryAncestor(db, source, coordinator)
-        || await isPreDispatchExecutionWaitVerified(db, source))) return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
+      || adapterExecutionControls.has(source.id)) return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
+    if (source.status === "succeeded" && source.runtimeMode === "legacy" && !coordinator) {
+      // A completed turn owns no unfinished execution: its result is committed
+      // history and a Retry must start a new turn, never replay the old one
+      // (SOAA-226 incident class). No recovery source is reconciled; the wake
+      // proceeds through the standard gates (blocker, active run) and a pending
+      // decision still holds it here. Queued input is delivered exactly once.
+      if (blocker && blocker.recoveryActionId === null) return null;
+      if (await hasPendingContinuationDecision(db, { companyId, issueId, actorId,
+        taskRetrySourceRunId: taskRetry.sourceRunId }))
+        return blocked("decision_pending", "A pending approval or question must be resolved before this message can start.");
+      return null;
+    }
+    if (!(await isFailedNativePreparation(db, source, coordinator)
+      || source.errorCode === "adapter_failed" && await isFailedNativePreparationRetryAncestor(db, source, coordinator)
+      || await isPreDispatchExecutionWaitVerified(db, source)
+      || isProvableTaskRetryPreWorkStop(source))) return refused("previous_execution_unverified", PREVIOUS_EXECUTION_UNVERIFIED);
     sourceChecks.push({ cause: "legacy_execution_requires_reconciliation", evidence: { runId: source.id } });
   }
   if (!sourceChecks.length && !nativeQueuedSend) return null;
