@@ -164,8 +164,15 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     };
   }
 
-  function getCompanyQuery(database: Pick<Db, "select">) {
+  function getCompanyQuery(
+    database: Pick<Db, "select">,
+    companyId?: string,
+  ) {
     const { start, end } = currentUtcMonthWindow();
+    const conditions = [isNull(companies.deletedAt)];
+    if (companyId) {
+      conditions.push(eq(companies.id, companyId));
+    }
     return database
       .select({
         ...companySelection,
@@ -180,6 +187,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )`,
       })
       .from(companies)
+      .where(and(...conditions))
       .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
   }
 
@@ -272,9 +280,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       // as HTTP 500 from GET /api/companies/:companyId. Treat them as
       // not-found so the route returns 404.
       if (!UUID_RE.test(id)) return null;
-      const row = await getCompanyQuery(db)
-        .where(eq(companies.id, id))
-        .then((rows) => rows[0] ?? null);
+      const row = await getCompanyQuery(db, id).then((rows) => rows[0] ?? null);
       if (!row) return null;
       return enrichCompany(row);
     },
@@ -283,9 +289,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       const created = await createCompanyWithUniquePrefix(data);
       await environmentsSvc.ensureLocalEnvironment(created.id);
       await builtInAgents.autoProvisionBundledAgents(created.id);
-      const row = await getCompanyQuery(db)
-        .where(eq(companies.id, created.id))
-        .then((rows) => rows[0] ?? null);
+      const row = await getCompanyQuery(db, created.id).then((rows) => rows[0] ?? null);
       if (!row) throw notFound("Company not found after creation");
       return enrichCompany(row);
     },
@@ -423,9 +427,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
             scopeType: "company", scopeId: id, amount: data.budgetMonthlyCents, isActive: data.budgetMonthlyCents > 0, windowKind: "calendar_month_utc",
           }, actor.actorType === "user" ? actor.actorId : null);
         }
-        const row = await getCompanyQuery(tx)
-          .where(eq(companies.id, id))
-          .then((rows) => rows[0] ?? null);
+        const row = await getCompanyQuery(tx, id).then((rows) => rows[0] ?? null);
         if (!row) return null;
 
         const shouldLogReactivation = willReactivate &&
@@ -520,9 +522,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         const cascade = wasAlreadyArchived ? null : await applyArchiveCascadeInTx(tx, id);
         if (!wasAlreadyArchived) await fenceActiveCompanyAgentStopsInTransaction(tx as unknown as Db, id, "archived");
 
-        const row = await getCompanyQuery(tx)
-          .where(eq(companies.id, id))
-          .then((rows) => rows[0] ?? null);
+        const row = await getCompanyQuery(tx, id).then((rows) => rows[0] ?? null);
         if (!row) return null;
         return {
           company: enrichCompany(row),

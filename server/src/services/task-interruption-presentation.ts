@@ -32,7 +32,8 @@ import {
   describeNativeRunConfigurationLimit,
   isNativeRunPayloadTooLarge,
 } from "./native-runtime/native-run-payload-too-large.js";
-import { isAcknowledgedLegacyUserStop, isQueuedDependencyWait } from "./run-cancellation.js";
+import { isAcknowledgedLegacyUserStop, isQueuedDependencyWait, isUnexpectedRunCancellation } from "./run-cancellation.js";
+import type { Run } from "./run-cancellation.js";
 import {
   heldRetryOffersRetry,
   isSuppressedDispositionRepairRun,
@@ -231,7 +232,8 @@ const retryWaitMessages: Record<string, string> = {
   // A new click replaces a Retry declined for its requester's access with a
   // fresh attempt under the clicker's access, so Retry stays available.
   retry_authority_denied: "Retry could not start with the requesting user's access. Press Retry to start it with yours.",
-  previous_execution_unverified: "Retry can't continue because Paperclip can't confirm that the previous attempt stopped before it started work. Your message is saved.",
+  previous_execution_unverified: "Retry can't continue because Paperclip can't confirm that the previous attempt stopped before it started work. "
+    + "Send a new message to continue from saved work; saved messages are delivered once and no prior work is replayed.",
   // An edited saved message can never be replayed; only new input continues.
   retry_source_changed: "Retry cannot continue because its saved message changed. Send a new message to continue from saved work.",
 };
@@ -762,6 +764,10 @@ async function emitTaskInterruptionFailures(params: {
     const facts = { run: runMap.get(issue.id), action: actionMap.get(issue.id), wait: waitMap.get(issue.id),
       retryWait: retryWaitMap.get(issue.id) };
     const run = facts.run;
+    // An expected cancellation (user Stop, issue reassignment, shutdown) is not a
+    // failed attempt — only unexpected cancellations are reported, matching
+    // reportRunFailure in run-failure-report.ts.
+    if (run?.status === "cancelled" && !isUnexpectedRunCancellation(run as Run)) return [];
     const runStatus = HEARTBEAT_RUN_STATUSES.find(status => status === run?.status);
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,

@@ -25,7 +25,25 @@ export function isPerMinuteRateLimitMessage(message: string | null | undefined):
   return typeof message === "string" && PER_MINUTE_RATE_LIMIT_RE.test(message);
 }
 
+/**
+ * LiteLLM surfaces NVIDIA NIM failures as `BadRequestError` / `RateLimitError`
+ * wrapping `Nvidia_nimException`. A DEGRADED function cannot be invoked right
+ * now but may recover, and a NIM rate limit is a per-minute gateway window, so
+ * both are transient: back off briefly and retry rather than failing the run or
+ * parking it for the default hour-long cooldown.
+ */
+export function isNvidiaNimError(message: string | null | undefined): boolean {
+  if (typeof message !== "string") return false;
+  const lower = message.toLowerCase();
+  return lower.includes("nvidia_nim") && (
+    lower.includes("degraded") ||
+    /(?:too many requests|rate limit|429)/.test(lower)
+  );
+}
+
 /** The cooldown to assume for a rate limit that reported no reset time. */
 export function rateLimitDefaultCooldownMs(message: string | null | undefined, defaultCooldownMs: number): number {
-  return isPerMinuteRateLimitMessage(message) ? Math.min(defaultCooldownMs, ELAPSED_RATE_LIMIT_BACKOFF_MS) : defaultCooldownMs;
+  return (isPerMinuteRateLimitMessage(message) || isNvidiaNimError(message))
+    ? Math.min(defaultCooldownMs, ELAPSED_RATE_LIMIT_BACKOFF_MS)
+    : defaultCooldownMs;
 }

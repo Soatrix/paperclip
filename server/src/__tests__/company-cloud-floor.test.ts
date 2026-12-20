@@ -27,6 +27,7 @@ vi.mock("../services/index.js", () => ({
   feedbackService: () => ({}),
   logActivity: mockLogActivity,
   workTimelineService: () => ({}),
+  DeleteService: vi.fn(),
 }));
 
 const createdCompany = {

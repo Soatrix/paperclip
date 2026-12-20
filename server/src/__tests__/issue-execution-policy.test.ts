@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyIssueExecutionPolicyTransition,
   assertExpectedExecutionStageMatch,
+  hasLiveCiWaitMonitor,
   normalizeIssueExecutionPolicy,
   parseIssueExecutionState,
   stripMonitorFromExecutionPolicy,
@@ -2489,5 +2490,84 @@ describe("review round circuit breaker", () => {
     expect((driftRepair.patch.executionState as IssueExecutionState).currentStageAttemptId).toBe(
       round2State.currentStageAttemptId,
     );
+  });
+});
+
+describe("hasLiveCiWaitMonitor", () => {
+  const dueAt = new Date("2026-04-11T12:30:00.000Z");
+  const ciMonitorPolicy = {
+    mode: "normal",
+    commentRequired: true,
+    stages: [],
+    monitor: {
+      nextCheckAt: dueAt.toISOString(),
+      serviceName: "github-ci",
+      externalRef: "50474071525",
+      timeoutAt: new Date(dueAt.getTime() + 60 * 60 * 1000).toISOString(),
+      maxAttempts: 24,
+      recoveryPolicy: "wake_owner",
+    },
+  };
+
+  it("treats an armed CI wait as live while its run is still pending", () => {
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: ciMonitorPolicy,
+      monitorNextCheckAt: new Date(dueAt.getTime() + 5 * 60 * 1000),
+    })).toBe(true);
+  });
+
+  it("treats a due-but-not-yet-dispatched CI wait as live so repair cannot slip into the window before the scheduler tick", () => {
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: ciMonitorPolicy,
+      monitorNextCheckAt: new Date(dueAt.getTime() - 60_000),
+    })).toBe(true);
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: ciMonitorPolicy,
+      monitorNextCheckAt: dueAt,
+    })).toBe(true);
+  });
+
+  it("accepts a persisted policy serialized as JSON", () => {
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: JSON.stringify(ciMonitorPolicy),
+      monitorNextCheckAt: dueAt,
+    })).toBe(true);
+  });
+
+  it("stops treating the wait as live once the monitor is cleared", () => {
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: { ...ciMonitorPolicy, monitor: null },
+      monitorNextCheckAt: null,
+    })).toBe(false);
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: ciMonitorPolicy,
+      monitorNextCheckAt: null,
+    })).toBe(false);
+  });
+
+  it("ignores non-CI monitors, missing monitors, and malformed policies", () => {
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: {
+        ...ciMonitorPolicy,
+        monitor: { ...ciMonitorPolicy.monitor, serviceName: "AI provider quota" },
+      },
+      monitorNextCheckAt: dueAt,
+    })).toBe(false);
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: { mode: "normal", commentRequired: true, stages: [] },
+      monitorNextCheckAt: dueAt,
+    })).toBe(false);
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: null,
+      monitorNextCheckAt: dueAt,
+    })).toBe(false);
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: "not-json{",
+      monitorNextCheckAt: dueAt,
+    })).toBe(false);
+    expect(hasLiveCiWaitMonitor({
+      executionPolicy: ciMonitorPolicy,
+      monitorNextCheckAt: undefined,
+    })).toBe(false);
   });
 });
