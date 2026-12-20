@@ -959,4 +959,24 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
     expect(current).toMatchObject({ state: "failed", canRetry: true, configurationLimitFailure: { manageSkills: true } });
     expect(current?.configurationLimitFailure?.message).toContain("Codex");
   });
+
+  it("does not report a transient provider stall as a task-interruption failure", async () => {
+    const companyId = randomUUID(), agentId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Transient stall", issuePrefix: `T${companyId.slice(0, 7)}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Worker", adapterType: "claude_local" });
+    const [issue] = await db.insert(issues).values({ companyId, title: "Stalled CLI", status: "in_progress",
+      assigneeAgentId: agentId }).returning();
+    // The output-idle watchdog stops a stalled CLI as a transient, retryable
+    // provider stall; the transient retry lane resumes the session, so the
+    // attempt must not be reported as "Couldn't finish this attempt."
+    await db.insert(heartbeatRuns).values({ companyId, agentId, issueId: issue!.id,
+      status: "failed", errorCode: "claude_output_idle",
+      error: "Claude CLI stopped: no stdout/stderr output for 300s while no tool was running",
+      finishedAt: new Date(), startedAt: new Date(Date.now() - 60_000),
+      resultJson: { errorFamily: "transient_upstream" } });
+    captureTaskInterruptionFailure.mockClear();
+    const presentation = await taskInterruptionPresentation(db, issue!);
+    expect(presentation).toMatchObject({ state: "failed", canRetry: true });
+    expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
+  });
 });

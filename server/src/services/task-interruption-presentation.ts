@@ -1,3 +1,4 @@
+import { parseObject } from "../adapters/utils.js";
 import { ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON, environmentProviderWaitMessage } from "./environment-provider-wait.js";
 import { ANTIGRAVITY_SWARM_UNAVAILABLE } from "./antigravity-swarm-refusal.js";
 import { STORAGE_UNAVAILABLE_WAIT_RETRY_REASON } from "../storage/storage-unavailable.js";
@@ -765,8 +766,13 @@ async function emitTaskInterruptionFailures(params: {
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,
     // not failed attempts. The task will be woken when blockers resolve.
+    // A transient stall finished as a retryable provider stall (for example the
+    // output-idle watchdog stopping a stalled CLI as `claude_output_idle`) is
+    // resumed by the transient retry lane, so it is not a task-interruption
+    // failure and must not be reported as "Couldn't finish this attempt."
     if (presentation?.responsibility === "system" && presentation.state === "failed" && run && run.agentId && runStatus
         && run.errorCode !== "issue_dependencies_blocked"
+        && parseObject(run.resultJson)?.errorFamily !== "transient_upstream"
         && (changedAt === null || changedAt > now - TASK_INTERRUPTION_REPORT_WINDOW_MS)) {
       return [{ issueId: issue.id, run, runStatus, intentId: presentation.intentId }];
     }
