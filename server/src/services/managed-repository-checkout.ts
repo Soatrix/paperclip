@@ -121,11 +121,11 @@ export async function addRepositoryWhenFolderHasNone(folder: string): Promise<vo
 export async function pinGitHubCliDefaultRepository(cwd: string): Promise<void> {
   const git = (args: string[]) => serverGit(["-C", cwd, ...args], { timeout: 10_000, env: { ...process.env, LC_ALL: "C" } });
   try {
-    const origin = await git(["config", "--get", "remote.origin.url"]).then(result => result.stdout.trim(), () => "");
+    const origin = await git(["config", "--get", "remote.origin.url"]).then(result => result.stdout.trim(), ifGitFails(() => ""));
     if (!/github\.com[:/]/i.test(origin)) return;
     const resolved = await git(["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]).then(
       result => result.stdout.split("\n").map(line => line.trim().split(/\s+/)[0]).filter(Boolean),
-      () => [] as string[],
+      ifGitFails(() => [] as string[]),
     );
     if (resolved.length === 1 && resolved[0] === "remote.origin.gh-resolved"
       && (await git(["config", "--get", "remote.origin.gh-resolved"])).stdout.trim() === "base") return;
@@ -134,6 +134,7 @@ export async function pinGitHubCliDefaultRepository(cwd: string): Promise<void> 
     }
     await git(["config", "remote.origin.gh-resolved", "base"]);
   } catch (error) {
+    throwIfRepositoryUnavailable(error);
     logger.warn({ workspace: cwd, err: error instanceof Error ? error.message : String(error) },
       "Could not set the GitHub CLI default repository for a managed checkout");
   }
