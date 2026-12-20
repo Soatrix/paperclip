@@ -1,4 +1,5 @@
 export { companyService } from "./companies.js";
+export { createPreviewService, type PreviewService, type DeletionImpactReport } from "./preview.js";
 export { companyArtifactsService } from "./company-artifacts.js";
 export { companySearchService } from "./company-search.js";
 export { companySearchExtractService } from "./company-search-extract.js";
