@@ -308,6 +308,14 @@ describe("isClaudeTransientUpstreamError", () => {
       }),
     ).toBe(false);
   });
+
+  it("classifies a LiteLLM NVIDIA NIM degraded function error as transient", () => {
+    const nimDegraded = `litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'status': 400, 'title': 'Bad Request', 'detail': "Function id '948fe171-ce7a-4332-8bc0-5e14e90259f9': DEGRADED function cannot be invoked"}`;
+    expect(isClaudeTransientUpstreamError({ errorMessage: nimDegraded })).toBe(true);
+    expect(isClaudeTransientUpstreamError({ stderr: nimDegraded })).toBe(true);
+    // A non-NIM 400 invalid request is still not transient.
+    expect(isClaudeTransientUpstreamError({ errorMessage: "Invalid request_error: Unknown parameter 'foo'." })).toBe(false);
+  });
 });
 
 describe("isClaudePoisonedPreviousMessageIdError", () => {

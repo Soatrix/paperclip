@@ -31,6 +31,19 @@ const CLAUDE_RATE_LIMIT_UPSTREAM_RE =
 // The HTTP status a provider error text carries in the CLI's own wording
 // ("API Error: 429 ...") or the gateway's ("Error code: 429 ...").
 const CLAUDE_PROVIDER_ERROR_STATUS_RE = /(?:\bapi error|\berror code):\s*(\d{3})/i;
+
+/** LiteLLM wraps NVIDIA NIM failures (a DEGRADED function, a rate limit) as
+ * `BadRequestError` / `RateLimitError` wrapping `Nvidia_nimException`. A
+ * degraded function cannot be invoked right now but may recover, so it is a
+ * transient gateway condition: back off briefly and retry rather than failing
+ * the run. Mirrors the server-side NIM handling in
+ * provider-rate-limit-deadline.js so a degraded NIM function is retried with
+ * the bounded per-minute cooldown instead of failing the run outright. */
+export function isNvidiaNimDegradedError(message: string | null | undefined): boolean {
+  if (typeof message !== "string") return false;
+  const lower = message.toLowerCase();
+  return lower.includes("nvidia_nim") && lower.includes("degraded");
+}
 // Token-shaped strings never belong in typed provider evidence. The run's own
 // streams already carry the provider text, but the typed record is read by
 // other services and must not embed a credential that leaked into an error.
@@ -658,7 +671,7 @@ export function isClaudeTransientUpstreamError(input: {
   const haystack = buildClaudeTransientHaystack(input);
   if (!haystack) return false;
   if (isClaudeProviderQuotaError(input)) return false;
-  return CLAUDE_TRANSIENT_UPSTREAM_RE.test(haystack);
+  return CLAUDE_TRANSIENT_UPSTREAM_RE.test(haystack) || isNvidiaNimDegradedError(haystack);
 }
 
 export function isClaudeRateLimitUpstreamError(input: {
@@ -682,7 +695,7 @@ export function isClaudeRateLimitUpstreamError(input: {
   const haystack = buildClaudeTransientHaystack(input);
   if (!haystack) return false;
   if (isClaudeProviderQuotaError(input)) return false;
-  return CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack);
+  return CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack) || isNvidiaNimDegradedError(haystack);
 }
 
 export function isClaudeProviderQuotaError(input: {

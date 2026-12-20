@@ -587,6 +587,7 @@ describe("claude_local auth classification execute errorCode", () => {
   });
 });
 
+const NIM_400_DEGRADED = `API Error: 400 {"error":{"message":"litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'status': 400, 'title': 'Bad Request', 'detail': "Function id '948fe171-ce7a-4332-8bc0-5e14e90259f9': DEGRADED function cannot be invoked"}"}}`;
 const NIM_429 =
   "API Error: 429 {\"error\":{\"message\":\"litellm.RateLimitError: RateLimitError: Nvidia_nimException - Error code: 429 - {'status': 429, 'title': 'Too Many Requests'}\"}}";
 
@@ -623,6 +624,20 @@ describe("claude_local rate limit provider failure evidence", () => {
       phase: "turn",
       category: "rate_limit",
       httpStatus: 429,
+      retryability: "unknown",
+    });
+  });
+
+  it("records a typed rate-limit provider failure for a proxied 400 degraded NIM failure", async () => {
+    const outcome = await runCase({ stdout: jsonl(init, failure(NIM_400_DEGRADED, 400)) });
+    expect(outcome.errorCode).toBe("claude_transient_upstream");
+    const providerFailure = (outcome.resultJson as Record<string, unknown>).providerFailure;
+    expect(providerFailure).toMatchObject({
+      schema: "paperclip.provider-failure.v1",
+      provider: "anthropic",
+      phase: "turn",
+      category: "rate_limit",
+      httpStatus: 400,
       retryability: "unknown",
     });
   });
