@@ -180,6 +180,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )`,
       })
       .from(companies)
+      .where(isNull(companies.deletedAt))
       .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
   }
 

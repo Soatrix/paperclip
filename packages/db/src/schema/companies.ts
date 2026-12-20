@@ -46,6 +46,10 @@ export const companies = pgTable(
     agentIdentityPolicy: text("agent_identity_policy").$type<AgentIdentityPolicy>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // Soft delete: set when the company is soft-deleted via DeleteService.
+    // Soft-deleted companies are excluded from the company directory (list/getById)
+    // but remain recoverable until a hard delete runs the dependency-order removal.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => ({
     issuePrefixUniqueIdx: uniqueIndex("companies_issue_prefix_idx").on(table.issuePrefix),
