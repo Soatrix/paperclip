@@ -175,4 +175,22 @@ describe("atomic managed repository publication", () => {
     expect((await readdir(root)).filter(name => name.startsWith("target.clone-"))).toEqual([]);
     expect(await readFile(path.join(source, "source.txt"), "utf8")).toBe("initial\n");
   });
+  it("pins the GitHub CLI default repository to origin so pull requests never target a fork's parent", async () => {
+    const { source, target } = await fixture();
+    const config = async (cwd: string, key: string) => (await execFile("git", ["-C", cwd, "config", "--get", key]).catch(() => ({ stdout: "" }))).stdout.trim();
+    await materializeManagedProjectWorkspace(target, { repoUrl: "https://github.com/Soatrix/paperclip.git", localSource: source });
+    expect(await config(target, "remote.origin.gh-resolved")).toBe("base");
+
+    await execFile("git", ["-C", target, "remote", "add", "upstream", "https://github.com/paperclipai/paperclip.git"]);
+    await execFile("git", ["-C", target, "config", "remote.upstream.gh-resolved", "base"]);
+    await execFile("git", ["-C", target, "config", "--unset", "remote.origin.gh-resolved"]);
+    await materializeManagedProjectWorkspace(target, { repoUrl: "https://github.com/Soatrix/paperclip.git" });
+    expect(await config(target, "remote.origin.gh-resolved")).toBe("base");
+    expect(await config(target, "remote.upstream.gh-resolved")).toBe("");
+  });
+  it("leaves the GitHub CLI default alone for a checkout that is not on GitHub", async () => {
+    const { source, target } = await fixture();
+    await materializeManagedProjectWorkspace(target, { repoUrl: "https://example.test/repo.git", localSource: source });
+    await expect(execFile("git", ["-C", target, "config", "--get", "remote.origin.gh-resolved"])).rejects.toBeTruthy();
+  });
 });

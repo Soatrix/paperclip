@@ -87,7 +87,9 @@ remove its entries here in the same commit and say why in the PR.
   `process_detached` forever when its controller boot is gone and its child's
   process proof is unprovable due to a different container / PID namespace. The
   reaper now treats that child as gone and finishes the run as `process_lost`
-  with `controllerReplaced`, so the restart lane requeues the task. Tests:
+  with `controllerReplaced`, so the restart lane requeues the task. A remote
+  (sandbox) child stays `process_detached`, because a gone local controller does
+  not prove the remote process stopped. Tests:
   `recovery-stale-issue-lock-sweep.test.ts`.
 
 ### Authorization and chat provenance
@@ -137,6 +139,13 @@ remove its entries here in the same commit and say why in the PR.
   `packages/db/src/backup-client-connection.test.ts`.
 - Query text is written without repeated class checks (`8fd622e53`). Tests:
   `packages/db/src/fast-query-text.test.ts`.
+
+### Workspaces and GitHub
+- Managed checkouts pin the GitHub CLI default repository to `origin`
+  (`remote.origin.gh-resolved=base`, as `gh repo set-default` does) and clear it
+  on other remotes. Without it, `gh pr create` in a checkout with an `upstream`
+  remote opened agent PRs against paperclipai/paperclip. Tests:
+  `managed-repository-checkout.test.ts`.
 
 ### Images, CI and release
 - Both Docker variants ship the audited `@sentry/node` optional peer; the SDK
@@ -369,4 +378,7 @@ server/src/services/native-runtime/status-arbiter.test.ts :: respects Stop, newe
 server/src/services/native-runtime/status-arbiter.test.ts :: preserves the existing automatic retry when there is no Stop
 server/src/services/native-runtime/status-arbiter.test.ts :: does not discard completed work or skip workspace repair when Stop was recorded
 server/src/__tests__/tool-gateway.test.ts :: hides fixture tools from agents unless explicitly enabled
+server/src/__tests__/managed-repository-checkout.test.ts :: pins the GitHub CLI default repository to origin so pull requests never target a fork's parent
+server/src/__tests__/managed-repository-checkout.test.ts :: leaves the GitHub CLI default alone for a checkout that is not on GitHub
+server/src/__tests__/recovery-stale-issue-lock-sweep.test.ts :: keeps a legacy run with a remote child process_detached when its controller is gone
 ```
