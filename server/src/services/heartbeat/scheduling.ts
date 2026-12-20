@@ -1243,7 +1243,9 @@ export function createHeartbeatScheduling(
     const wake = await enqueueWakeup(claimed.assigneeAgentId!, {
       issueStateGuard: {
         statuses: [claimed.status],
-        assigneeAgentId: claimed.assigneeAgentId,
+        // Non-null: the claimed-monitor dispatch path returns early when there
+        // is no assignee, and the wake above already asserts the same field.
+        assigneeAgentId: claimed.assigneeAgentId!,
         monitorNextCheckAt: scheduledAtIso,
         monitorWakeRequestedAt: claimed.monitorWakeRequestedAt!.toISOString(),
       },

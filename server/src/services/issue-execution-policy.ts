@@ -115,7 +115,8 @@ export function hasLiveCiWaitMonitor(input: {
   if (rawPolicy == null || typeof rawPolicy !== "object") return false;
   const monitor = (rawPolicy as { monitor?: unknown }).monitor;
   if (monitor == null || typeof monitor !== "object") return false;
-  return normalizeMonitorText((monitor as { serviceName?: unknown }).serviceName)
+  const serviceName = (monitor as { serviceName?: unknown }).serviceName;
+  return normalizeMonitorText(typeof serviceName === "string" ? serviceName : null)
     === GITHUB_CI_MONITOR_SERVICE_NAME;
 }
 
