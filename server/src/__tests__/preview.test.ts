@@ -24,7 +24,7 @@ function buildDb(
   foundCompany: { id: string; name: string } | null,
   counts: number[],
 ): Db {
-  const countByTable = new Map(RESOURCE_TABLES.map((table, i) => [table, counts[i]]));
+  const countByTable = new Map<unknown, number>(RESOURCE_TABLES.map((table, i) => [table, counts[i]]));
   const db = {
     select: vi.fn().mockImplementation(() => ({
       from: vi.fn().mockImplementation((table: unknown) => ({
