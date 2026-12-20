@@ -68,7 +68,7 @@ export function createDeliveryWorkCoordinator(input: {
         if (workerStopped || running) return;
         scheduler.cancel(queue);
         scheduledAt = null;
-        if (!input.canRun() && !(input.canReconcile?.() ?? false)) { dispatchBlocked(); schedule(task.retryMs); return; }
+        if (!input.canRun() && !(task.runDuringDrain && input.canReconcile?.())) { dispatchBlocked(); schedule(task.retryMs); return; }
         if (!input.canRun() && task.pausePassiveMaintenance && !pendingWork && !dirty &&
             !finishIntent && !databaseWorkPending(input.owner, queue)) {
           // A timer alone must not change the idle generation during a slow
