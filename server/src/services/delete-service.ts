@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import {
   agents,
   activityLog,
+  assets,
   companies,
   agentApiKeys,
   agentRuntimeState,

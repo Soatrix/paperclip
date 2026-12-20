@@ -60,6 +60,11 @@ describeEmbeddedPostgres("DeleteService", () => {
     // The company row itself is not a dependent table.
     const companiesTable = preview.tables.find((t) => t.table === "companies");
     expect(companiesTable).toBeUndefined();
+    // assets must be among the dependent tables previewed (it is imported and
+    // listed in dependentTables; dropping it must fail this test).
+    const assetsTable = preview.tables.find((t) => t.table === "assets");
+    expect(assetsTable).toBeDefined();
+    expect(typeof assetsTable!.rows).toBe("number");
   });
 
   it("preview throws notFound for a missing company", async () => {
