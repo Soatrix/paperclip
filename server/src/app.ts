@@ -157,6 +157,7 @@ import { createClaimLeaseExpiryWorker } from "./services/headless-task-queue.js"
 import { createManagedChannelPoolWorker } from "./services/headless-channel-admin.js";
 import { createScheduledBoardPostsWorker } from "./services/headless-events-schedules-interactions.js";
 import { linkPreviewRoutes } from "./routes/link-previews.js";
+import { previewDeletionRoutes } from "./routes/preview-deletion.js";
 import { issueTreeControlRoutes } from "./routes/issue-tree-control.js";
 import { fileResourceRoutes } from "./routes/file-resources.js";
 import { createRemoteWorkspaceFiles } from "./services/remote-workspace-files.js";
@@ -1101,6 +1102,7 @@ export async function createApp(
   api.use(toolTimingRoutes(db));
   api.use(fastResponseRoutes(db));
   api.use(linkPreviewRoutes(db));
+  api.use(previewDeletionRoutes(db));
   api.use(promptInjectionPreventionRoutes(db));
   api.use(aiConnectionRoutes(db, { deploymentMode: opts.deploymentMode, deploymentExposure: opts.deploymentExposure, trustedLocalStdioRuntimeHost, pluginWorkerManager: workerManager }));
   api.use(

@@ -3459,6 +3459,29 @@ registry.registerPath({
   },
 });
 
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/preview-deletion",
+  tags: ["companies"],
+  summary: "Preview the impact of deleting a company",
+  description: "Read-only preflight report of the agents, projects, issues, assets, secrets, memberships, runs, goals, routines and documents that would be affected by permanently deleting a company. Creates or deletes nothing.",
+  request: {
+    params: z.object({ companyId: z.string().uuid() }),
+  },
+  responses: {
+    200: r.ok(z.object({
+      companyId: z.string(),
+      companyName: z.string().nullable(),
+      impact: z.array(z.object({ kind: z.string(), count: z.number() })),
+      total: z.number(),
+      hasDependents: z.boolean(),
+    })),
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+});
+
 // ─── Teams Catalog ──────────────────────────────────────────────────────────
 
 /** Ready-made teams are found here, so these entries must match how people ask for them. */
