@@ -82,6 +82,10 @@ import {
   isClaudeProviderQuotaError,
   isClaudeRefusalResult,
   isClaudeTransientUpstreamError,
+  isClaudeRateLimitUpstreamError,
+  claudeRateLimitProviderFailure,
+  claudeResultHttpStatus,
+  claudeProviderErrorStatus,
   isClaudeUnknownSessionError,
   isClaudePoisonedPreviousMessageIdError,
   isClaudeImageProcessingError,
@@ -1246,12 +1250,28 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             stderr: proc.stderr,
             errorMessage: fallbackErrorMessage,
           });
+        const rateLimitUpstream =
+          transientUpstream &&
+          isClaudeRateLimitUpstreamError({
+            parsed: null,
+            stdout: proc.stdout,
+            stderr: proc.stderr,
+            errorMessage: fallbackErrorMessage,
+          });
         const transientRetryNotBefore = providerQuota || transientUpstream
           ? extractClaudeRetryNotBefore({
               parsed: null,
               stdout: proc.stdout,
               stderr: proc.stderr,
               errorMessage: fallbackErrorMessage,
+            })
+          : null;
+        const rateLimitFailure = rateLimitUpstream
+          ? claudeRateLimitProviderFailure({
+              provider,
+              message: fallbackErrorMessage ?? "",
+              httpStatus: claudeProviderErrorStatus(fallbackErrorMessage) ?? claudeResultHttpStatus(null),
+              resetAt: transientRetryNotBefore,
             })
           : null;
         const errorCode = proc.errorCode
@@ -1300,6 +1320,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             stdout: proc.stdout,
             stderr: proc.stderr,
             ...(errorFamily ? { errorFamily } : {}),
+            ...(rateLimitFailure ? { providerFailure: rateLimitFailure } : {}),
             ...(transientRetryNotBefore
               ? { retryNotBefore: transientRetryNotBefore.toISOString() }
               : {}),
@@ -1414,12 +1435,28 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           stderr: proc.stderr,
           errorMessage,
         });
+      const rateLimitUpstream =
+        transientUpstream &&
+        isClaudeRateLimitUpstreamError({
+          parsed,
+          stdout: proc.stdout,
+          stderr: proc.stderr,
+          errorMessage,
+        });
       const transientRetryNotBefore = providerQuota || transientUpstream
         ? extractClaudeRetryNotBefore({
             parsed,
             stdout: proc.stdout,
             stderr: proc.stderr,
             errorMessage,
+          })
+        : null;
+      const rateLimitFailure = rateLimitUpstream
+        ? claudeRateLimitProviderFailure({
+            provider,
+            message: errorMessage ?? "",
+            httpStatus: claudeResultHttpStatus(parsed) ?? claudeProviderErrorStatus(errorMessage),
+            resetAt: transientRetryNotBefore,
           })
         : null;
       const resolvedErrorCode = proc.errorCode
@@ -1475,6 +1512,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         ...(claudeRefusal ? { stopReason: "refusal", errorFamily: "model_refusal" } : {}),
         ...(promptBlockedReason ? { result: null, stopReason: "prompt_blocked_by_hook" } : {}),
         ...(errorFamily ? { errorFamily } : {}),
+        ...(rateLimitFailure ? { providerFailure: rateLimitFailure } : {}),
         ...(transientRetryNotBefore ? { retryNotBefore: transientRetryNotBefore.toISOString() } : {}),
         ...(transientRetryNotBefore ? { transientRetryNotBefore: transientRetryNotBefore.toISOString() } : {}),
         ...(providerQuota && transientRetryNotBefore ? { providerQuotaRetryNotBefore: transientRetryNotBefore.toISOString() } : {}),

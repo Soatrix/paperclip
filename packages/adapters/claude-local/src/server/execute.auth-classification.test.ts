@@ -586,3 +586,71 @@ describe("claude_local auth classification execute errorCode", () => {
     }));
   });
 });
+
+const NIM_429 =
+  "API Error: 429 {\"error\":{\"message\":\"litellm.RateLimitError: RateLimitError: Nvidia_nimException - Error code: 429 - {'status': 429, 'title': 'Too Many Requests'}\"}}";
+
+describe("claude_local rate limit provider failure evidence", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  async function runCase(c: Pick<Case, "stdout" | "stderr" | "exitCode" | "signal">) {
+    const proc = {
+      exitCode: c.exitCode === undefined ? 1 : c.exitCode,
+      signal: c.signal ?? null,
+      timedOut: false,
+      stdout: c.stdout,
+      stderr: c.stderr ?? "",
+      pid: 321,
+      startedAt: new Date().toISOString(),
+      terminalResultCleanup: null,
+    };
+    runAdapterExecutionTargetProcess.mockImplementation(
+      async (_runId: string, _target: unknown, _command: string, args: string[]) =>
+        args.includes("--version") ? { ...proc, exitCode: 0, stdout: "2.1.284 (Claude Code)", stderr: "" } : proc,
+    );
+    return execute(buildContext() as never);
+  }
+
+  it("records a typed rate-limit provider failure for a proxied 429 failure", async () => {
+    const outcome = await runCase({ stdout: jsonl(init, failure(NIM_429, 429)) });
+    expect(outcome.errorCode).toBe("claude_transient_upstream");
+    const providerFailure = (outcome.resultJson as Record<string, unknown>).providerFailure;
+    expect(providerFailure).toMatchObject({
+      schema: "paperclip.provider-failure.v1",
+      provider: "anthropic",
+      phase: "turn",
+      category: "rate_limit",
+      httpStatus: 429,
+      retryability: "unknown",
+    });
+  });
+
+  it("records no rate-limit provider failure for a 503 overload", async () => {
+    const outcome = await runCase({ stdout: jsonl(init, failure("API Error: 503 Service Unavailable", 503)) });
+    expect(outcome.errorCode).toBe("claude_transient_upstream");
+    expect((outcome.resultJson as Record<string, unknown>).providerFailure).toBeUndefined();
+  });
+
+  it("records no rate-limit provider failure for quota wording", async () => {
+    const outcome = await runCase({ stdout: jsonl(init, failure("Claude usage limit reached. Your limit will reset at 5pm.")) });
+    expect(outcome.errorCode).toBe("provider_quota");
+    expect((outcome.resultJson as Record<string, unknown>).providerFailure).toBeUndefined();
+  });
+
+  it("records no rate-limit provider failure when a successful run's tool output mentions 429", async () => {
+    const outcome = await runCase({ stdout: jsonl(init, ...QUOTA_NOISY_TOOLS, success()), exitCode: 0 });
+    expect(outcome.errorCode ?? null).toBeNull();
+    expect((outcome.resultJson as Record<string, unknown>).providerFailure).toBeUndefined();
+  });
+
+  it("redacts token-shaped strings from the typed rate-limit message", async () => {
+    const outcome = await runCase({
+      stdout: jsonl(init, failure("API Error: 429 sk-ant-secretvalue12345 rejected, too many requests")),
+    });
+    const providerFailure = (outcome.resultJson as Record<string, unknown>).providerFailure as { message: string };
+    expect(providerFailure.message).not.toContain("sk-ant-secretvalue12345");
+    expect(providerFailure.message).toContain("[REDACTED]");
+  });
+});

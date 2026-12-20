@@ -1,3 +1,4 @@
+import type { ProviderFailure } from "@paperclipai/shared";
 import type { UsageSummary } from "@paperclipai/adapter-utils";
 import {
   asString,
@@ -19,6 +20,21 @@ const URL_RE = /(https?:\/\/[^\s'"`<>()[\]{};,!?]+[^\s'"`<>()[\]{};,!.?:]+)/gi;
 
 const CLAUDE_TRANSIENT_UPSTREAM_RE =
   /(?:rate[-\s]?limit(?:ed)?|rate_limit_error|too\s+many\s+requests|\b429\b|overloaded(?:_error)?|server\s+overloaded|service\s+unavailable|\b503\b|\b529\b|high\s+demand|try\s+again\s+later|temporarily\s+unavailable|throttl(?:ed|ing)|throttlingexception|servicequotaexceededexception|out\s+of\s+extra\s+usage|extra\s+usage\b|claude\s+usage\s+limit\s+reached|5[-\s]?hour\s+limit\s+reached|weekly\s+limit\s+reached|usage\s+limit\s+reached|usage\s+cap\s+reached)/i;
+// The rate-limit subset of the transient upstream wording: the provider
+// refused this request because its allowance for the caller is exhausted, not
+// because it is generally unavailable (5xx, overloaded). The typed rate-limit
+// provider failure the CLI lane reports from this match is the evidence the
+// server parks an agent's next work on, so it must not match ordinary
+// upstream unavailability.
+const CLAUDE_RATE_LIMIT_UPSTREAM_RE =
+  /(?:rate[-\s]?limit(?:ed)?|rate_limit_error|\b429\b|too\s+many\s+requests|throttl(?:ed|ing)|throttlingexception)/i;
+// The HTTP status a provider error text carries in the CLI's own wording
+// ("API Error: 429 ...") or the gateway's ("Error code: 429 ...").
+const CLAUDE_PROVIDER_ERROR_STATUS_RE = /(?:\bapi error|\berror code):\s*(\d{3})/i;
+// Token-shaped strings never belong in typed provider evidence. The run's own
+// streams already carry the provider text, but the typed record is read by
+// other services and must not embed a credential that leaked into an error.
+const PROVIDER_TOKEN_RE = /\b(?:sk-(?:ant-|proj-|or-(?:v1-)?)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]+)\b/g;
 const CLAUDE_PROVIDER_QUOTA_RE =
   /(?:you(?:'|’)ve\s+hit\s+your\s+(?:[\w-]+\s+)?limit|session\s+limit\s+(?:reached|exceeded)|out\s+of\s+extra\s+usage|extra\s+usage\b|claude\s+usage\s+limit\s+reached|5[-\s]?hour\s+limit\s+reached|weekly\s+limit\s+reached|usage\s+limit\s+reached|usage\s+cap\s+reached|servicequotaexceededexception)/i;
 const CLAUDE_MODEL_NOT_FOUND_RE =
@@ -645,6 +661,30 @@ export function isClaudeTransientUpstreamError(input: {
   return CLAUDE_TRANSIENT_UPSTREAM_RE.test(haystack);
 }
 
+export function isClaudeRateLimitUpstreamError(input: {
+  parsed?: Record<string, unknown> | null;
+  stdout?: string | null;
+  stderr?: string | null;
+  errorMessage?: string | null;
+}): boolean {
+  const parsed = input.parsed ?? null;
+  // Deterministic failures are handled by their own classifiers.
+  if (parsed && (isClaudeMaxTurnsResult(parsed) || isClaudeUnknownSessionError(parsed) || isClaudePoisonedPreviousMessageIdError(parsed) || isClaudeImageProcessingError(parsed))) {
+    return false;
+  }
+  const loginMeta = detectClaudeLoginRequired({
+    parsed,
+    stdout: input.stdout ?? "",
+    stderr: input.stderr ?? "",
+  });
+  if (loginMeta.requiresLogin) return false;
+
+  const haystack = buildClaudeTransientHaystack(input);
+  if (!haystack) return false;
+  if (isClaudeProviderQuotaError(input)) return false;
+  return CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack);
+}
+
 export function isClaudeProviderQuotaError(input: {
   parsed?: Record<string, unknown> | null;
   stdout?: string | null;
@@ -665,6 +705,54 @@ export function isClaudeProviderQuotaError(input: {
   const haystack = buildClaudeTransientHaystack(input);
   if (!haystack) return false;
   return CLAUDE_PROVIDER_QUOTA_RE.test(haystack);
+}
+
+/** The HTTP status a failed terminal result reports beside its error text. */
+export function claudeResultHttpStatus(parsed: Record<string, unknown> | null): number | null {
+  const status = parsed ? (asNumber(parsed.api_error_status, 0) || asNumber(parsed.error_status, 0)) : 0;
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+}
+
+/** The HTTP status named in a provider error's own wording, when the parsed result carries none. */
+export function claudeProviderErrorStatus(text: string | null | undefined): number | null {
+  const match = CLAUDE_PROVIDER_ERROR_STATUS_RE.exec(text ?? "");
+  if (!match) return null;
+  const status = Number(match[1]);
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+}
+
+/**
+ * The typed rate-limit provider failure the CLI lane reports beside its
+ * generic transient classification. The server parks an agent's next work on
+ * this evidence until the limit's cooldown passes, so a provider that keeps
+ * refusing with a 429 is rechecked once per cooldown instead of on every wake.
+ * A reset the provider did report becomes the record's retryAt; one it did
+ * not stays retryability "unknown" and the server applies its own cooldown.
+ */
+export function claudeRateLimitProviderFailure(input: {
+  provider: string;
+  message: string;
+  httpStatus?: number | null;
+  resetAt?: Date | null;
+}): ProviderFailure {
+  const message = input.message
+    .replace(PROVIDER_TOKEN_RE, "[REDACTED]")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+    .trim();
+  const resetAt = input.resetAt ?? null;
+  // The record's schema bounds the provider to a slug; an odd billing label
+  // must not invalidate the evidence the server parks work on.
+  const provider = input.provider.replace(/[^a-zA-Z0-9_.:/-]/g, "").slice(0, 80) || "unknown";
+  return {
+    schema: "paperclip.provider-failure.v1",
+    provider,
+    phase: "turn",
+    category: "rate_limit",
+    message: (message || "The provider refused this run with a rate limit.").slice(0, 4000),
+    ...(input.httpStatus ? { httpStatus: input.httpStatus } : {}),
+    ...(resetAt ? { retryAt: resetAt.toISOString() } : {}),
+    retryability: resetAt ? "transient" : "unknown",
+  };
 }
 
 const CONTEXT_WINDOW_EXHAUSTED_RE =
