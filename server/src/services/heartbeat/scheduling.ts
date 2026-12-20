@@ -19,6 +19,7 @@ import {
   type IssueExecutionMonitorClearReason,
   type IssueExecutionMonitorRecoveryPolicy,
   PROVIDER_QUOTA_MONITOR_SERVICE_NAME,
+  GITHUB_CI_MONITOR_SERVICE_NAME,
   EXECUTION_RECONCILIATION_CAUSES,
   isUuidLike,
 } from "@paperclipai/shared";
@@ -55,6 +56,7 @@ import {
   legacyExecutionNeedsReconciliationWithEvidence,
   terminalizeLegacyExecution,
 } from "../legacy-execution-recovery.js";
+import { resolveGitHubApiCredential } from "../git-credentials.js";
 import { logger } from "../../middleware/logger.js";
 import { failRunnerGoalAction } from "../runner-goals.js";
 import { evaluateAgentInvokability } from "../agent-invokability.js";
@@ -129,6 +131,37 @@ export function formatIssueIdentifierLink(
 
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON =
   "execution_review_participant_recovery";
+
+/** Interval between CI status re-checks while a run is still queued/in_progress. */
+const CI_MONITOR_RESCHEDULE_INTERVAL_MS = 5 * 60 * 1000;
+/** Fork repository whose Actions runs CI wait monitors track. */
+const CI_MONITOR_REPOSITORY = "Soatrix/paperclip";
+/** Maximum number of failed jobs reported back to the assignee on a red run. */
+const CI_MONITOR_MAX_REPORTED_JOBS = 10;
+
+/** A run that will not change again: succeeded, failed, or unresolvable. */
+type CiSettledRun = {
+  kind: "green" | "failed" | "missing";
+  conclusion: string | null;
+  headSha: string | null;
+  headBranch: string | null;
+  htmlUrl: string | null;
+};
+
+type CiRunStatus =
+  | { kind: "queued" }
+  | { kind: "running" }
+  /** Transiently unverifiable (no credential, rate limit, network). Keep waiting. */
+  | { kind: "unavailable"; reason: string }
+  | CiSettledRun;
+
+const CI_RUN_MISSING: CiSettledRun = {
+  kind: "missing",
+  conclusion: null,
+  headSha: null,
+  headBranch: null,
+  htmlUrl: null,
+};
 
 // Construction only binds dependencies. Scheduler calls retain the existing queue admission gates.
 export function createHeartbeatScheduling(
@@ -770,6 +803,35 @@ export function createHeartbeatScheduling(
     }
 
     try {
+      // CI wait monitors track GitHub Actions runs for a specific PR/SHA. While
+      // the run is queued or in_progress (or transiently unverifiable) the wait
+      // is maintained without waking anyone; disposition repair must not exhaust
+      // against a live CI check. When the run settles green at the branch's
+      // current head, the assignee is woken exactly once. When it fails, is
+      // cancelled, or its id no longer resolves, the assignee is returned the
+      // job links. Armed monitor bounds (timeoutAt/maxAttempts) stay the bounded
+      // expiry for every path below.
+      if (monitor?.serviceName === GITHUB_CI_MONITOR_SERVICE_NAME) {
+        const ciRunId = readNonEmptyString(
+          parseObject(parseObject(claimed.executionPolicy).monitor).externalRef,
+        );
+        if (!ciRunId) {
+          throw conflict(
+            "The CI wait monitor has no GitHub Actions run reference; re-arm the wait with the run id.",
+          );
+        }
+        const ci = await readCiRunStatus(claimed.companyId, ciRunId);
+        if (ci.kind === "queued" || ci.kind === "running" || ci.kind === "unavailable") {
+          return await maintainCiMonitorWait(
+            claimed, input, ciRunId, nextAttemptCount,
+            ci.kind === "unavailable" ? ci.reason : null,
+          );
+        }
+        return await settleCiMonitor(
+          claimed, input, policy, monitor, scheduledAtIso, nextAttemptCount, ciRunId, ci,
+        );
+      }
+
       // A quota monitor is armed after the source run's bounded retries are
       // spent, so its retry is usually exhausted too; it then wakes the target
       // like any other monitor instead of being consumed with nothing queued.
@@ -974,6 +1036,287 @@ export function createHeartbeatScheduling(
       });
       throw err;
     }
+  }
+
+  /**
+   * Reads a GitHub Actions workflow run status. `unavailable` marks a
+   * transiently unverifiable wait (no credential, rate limit, network) so the
+   * caller keeps the wait alive; `missing` (404) is a settled wait whose
+   * target is gone. Live status is read from the API on every dispatch —
+   * persisted wait state is never trusted for the run result.
+   */
+  async function readCiRunStatus(
+    companyId: string,
+    runId: string,
+  ): Promise<CiRunStatus> {
+    const credential = await resolveGitHubApiCredential(db, companyId);
+    if (!credential) return { kind: "unavailable", reason: "no_github_credential" };
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://api.github.com/repos/${CI_MONITOR_REPOSITORY}/actions/runs/${encodeURIComponent(runId)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${credential.token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          signal: AbortSignal.timeout(30_000),
+          redirect: "error",
+        },
+      );
+    } catch {
+      return { kind: "unavailable", reason: "github_api_unreachable" };
+    }
+    if (response.status === 404) return CI_RUN_MISSING;
+    if (!response.ok) return { kind: "unavailable", reason: `github_api_status_${response.status}` };
+    const run = parseObject(await response.json().catch(() => ({})));
+    const status = readNonEmptyString(run.status);
+    const headSha = readNonEmptyString(run.head_sha);
+    const headBranch = readNonEmptyString(run.head_branch);
+    const htmlUrl = readNonEmptyString(run.html_url);
+    if (status === "queued") return { kind: "queued" };
+    if (status === "in_progress") return { kind: "running" };
+    if (status !== "completed") {
+      return { kind: "unavailable", reason: `github_run_status_${status ?? "unknown"}` };
+    }
+    const conclusion = readNonEmptyString(run.conclusion);
+    if (conclusion === "success") {
+      return { kind: "green", conclusion, headSha, headBranch, htmlUrl };
+    }
+    return { kind: "failed", conclusion, headSha, headBranch, htmlUrl };
+  }
+
+  /** Current tip of the run's branch; `unknown` when it cannot be verified. */
+  async function readBranchTipSha(
+    companyId: string,
+    branch: string,
+  ): Promise<{ kind: "found"; sha: string } | { kind: "unknown" }> {
+    const credential = await resolveGitHubApiCredential(db, companyId);
+    if (!credential) return { kind: "unknown" };
+    try {
+      const response = await fetch(
+        `https://api.github.com/repos/${CI_MONITOR_REPOSITORY}/branches/${encodeURIComponent(branch)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${credential.token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          signal: AbortSignal.timeout(30_000),
+          redirect: "error",
+        },
+      );
+      if (!response.ok) return { kind: "unknown" };
+      const body = parseObject(await response.json().catch(() => ({})));
+      const sha = readNonEmptyString(parseObject(body.commit).sha);
+      return sha ? { kind: "found", sha } : { kind: "unknown" };
+    } catch {
+      return { kind: "unknown" };
+    }
+  }
+
+  /** Jobs of a failed run that did not succeed, capped, for the repair handoff. */
+  async function readFailedCiJobs(
+    companyId: string,
+    runId: string,
+  ): Promise<Array<{ name: string; conclusion: string | null; htmlUrl: string }>> {
+    const credential = await resolveGitHubApiCredential(db, companyId);
+    if (!credential) return [];
+    try {
+      const response = await fetch(
+        `https://api.github.com/repos/${CI_MONITOR_REPOSITORY}/actions/runs/${encodeURIComponent(runId)}/jobs?per_page=100`,
+        {
+          headers: {
+            Authorization: `Bearer ${credential.token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          signal: AbortSignal.timeout(30_000),
+          redirect: "error",
+        },
+      );
+      if (!response.ok) return [];
+      const body = parseObject(await response.json().catch(() => ({})));
+      const jobs = Array.isArray(body.jobs) ? body.jobs : [];
+      return jobs
+        .map((job) => {
+          const parsed = parseObject(job);
+          const name = readNonEmptyString(parsed.name);
+          const htmlUrl = readNonEmptyString(parsed.html_url);
+          const conclusion = readNonEmptyString(parsed.conclusion);
+          if (!name || !htmlUrl || conclusion === "success" || conclusion === "skipped") return null;
+          return { name, conclusion, htmlUrl };
+        })
+        .filter((job): job is { name: string; conclusion: string | null; htmlUrl: string } => job !== null)
+        .slice(0, CI_MONITOR_MAX_REPORTED_JOBS);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Keeps a CI wait armed while its run has not settled: the next check is
+   * scheduled one interval out and nobody is woken. Each tick consumes one
+   * attempt, so the armed bounds (timeoutAt/maxAttempts) stay the bounded
+   * expiry even when the run never settles or GitHub stays unreachable.
+   */
+  async function maintainCiMonitorWait(
+    claimed: IssueMonitorDispatchRow,
+    input: Parameters<typeof dispatchClaimedIssueMonitor>[1],
+    ciRunId: string,
+    nextAttemptCount: number,
+    unavailableReason: string | null,
+  ) {
+    const nextCheckAt = new Date(input.now.getTime() + CI_MONITOR_RESCHEDULE_INTERVAL_MS);
+    await db.update(issues)
+      .set({
+        monitorNextCheckAt: nextCheckAt,
+        monitorWakeRequestedAt: null,
+        monitorAttemptCount: nextAttemptCount,
+        updatedAt: input.now,
+      })
+      .where(issueMonitorClaimCondition(claimed));
+    await logActivity(db, {
+      companyId: claimed.companyId,
+      actorType: input.actorType,
+      actorId: input.actorId,
+      agentId: input.agentId,
+      runId: input.runId,
+      action: "issue.monitor_ci_wait_maintained",
+      entityType: "issue",
+      entityId: claimed.id,
+      details: {
+        identifier: claimed.identifier,
+        ciRunId,
+        runState: unavailableReason ? "unavailable" : "in_progress",
+        ...(unavailableReason ? { unavailableReason } : {}),
+        nextCheckAt: nextCheckAt.toISOString(),
+        attemptCount: nextAttemptCount,
+        source: input.activitySource,
+      },
+    });
+    return { outcome: "skipped" as const, reason: "ci_wait_maintained" };
+  }
+
+  /**
+   * Settles a CI wait whose run finished, was cancelled, or no longer
+   * resolves. The assignee is woken first, while the monitor is still armed
+   * (the wake's state guard pins the claimed schedule), then the schedule is
+   * consumed — the same order as the quota monitor path. A green result only
+   * hands off as green when the run's head is still the branch's current tip;
+   * a superseded green returns to the assignee with evidence so a stale SHA
+   * never reaches the next chain stage.
+   */
+  async function settleCiMonitor(
+    claimed: IssueMonitorDispatchRow,
+    input: Parameters<typeof dispatchClaimedIssueMonitor>[1],
+    policy: ReturnType<typeof normalizeIssueExecutionPolicy>,
+    monitor: IssueExecutionMonitorPolicy | null,
+    scheduledAtIso: string,
+    nextAttemptCount: number,
+    ciRunId: string,
+    ci: CiSettledRun,
+  ) {
+    let superseded = false;
+    let branchTipSha: string | null = null;
+    if (ci.kind === "green" && ci.headSha && ci.headBranch) {
+      const tip = await readBranchTipSha(claimed.companyId, ci.headBranch);
+      if (tip.kind === "found") {
+        branchTipSha = tip.sha;
+        superseded = tip.sha !== ci.headSha;
+      }
+    }
+    const failedJobs = ci.kind === "failed"
+      ? await readFailedCiJobs(claimed.companyId, ciRunId)
+      : [];
+    const ciResult = superseded ? "superseded" : ci.kind;
+    const ciDetails = {
+      ciRunId,
+      ciHtmlUrl: ci.htmlUrl,
+      ciHeadSha: ci.headSha,
+      ciBranch: ci.headBranch,
+      ciBranchTipSha: branchTipSha,
+      ciConclusion: ci.conclusion,
+      ...(failedJobs.length > 0 ? { ciFailedJobs: failedJobs } : {}),
+    };
+    const wake = await enqueueWakeup(claimed.assigneeAgentId!, {
+      issueStateGuard: {
+        statuses: [claimed.status],
+        assigneeAgentId: claimed.assigneeAgentId,
+        monitorNextCheckAt: scheduledAtIso,
+        monitorWakeRequestedAt: claimed.monitorWakeRequestedAt!.toISOString(),
+      },
+      source: input.source,
+      triggerDetail: input.triggerDetail,
+      reason: "issue_monitor_due",
+      idempotencyKey: `issue-monitor-ci:${claimed.id}:${scheduledAtIso}`,
+      payload: {
+        issueId: claimed.id,
+        ciResult,
+        ...ciDetails,
+        nextCheckAt: null,
+        attemptCount: nextAttemptCount,
+        source: input.activitySource,
+      },
+      requestedByActorType: input.actorType,
+      requestedByActorId: input.actorId,
+      contextSnapshot: {
+        issueId: claimed.id,
+        source: "issue.monitor",
+        wakeReason: "issue_monitor_due",
+        ciResult,
+        ...ciDetails,
+        attemptCount: nextAttemptCount,
+      },
+    });
+    if (!wake) {
+      await releaseIssueMonitorWithDiagnostic(claimed, input, {
+        action: "issue.monitor_deferred",
+        reason: "monitor_dispatch_deferred",
+        timeoutAt: parseMonitorDate(monitor?.timeoutAt ?? null),
+      });
+      return { outcome: "skipped" as const, reason: "monitor_dispatch_deferred" };
+    }
+
+    const consumed = await db.transaction(async tx => {
+      await notifyIssueReviewState(tx, { companyId: claimed.companyId, issueId: claimed.id });
+      await notifyStatusCardIssueChange(tx, claimed.companyId);
+      await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
+      return tx.update(issues)
+        .set({
+          ...monitorOnlyDispatchPatch(buildIssueMonitorClearedPatch({
+            issue: claimed, policy, clearReason: "triggered", clearedAt: input.now,
+          })),
+          updatedAt: input.now,
+        })
+        .where(issueMonitorClaimCondition(claimed))
+        .returning({ id: issues.id });
+    });
+    if (consumed.length === 0) return { outcome: "triggered" as const };
+
+    await logActivity(db, {
+      companyId: claimed.companyId,
+      actorType: input.actorType,
+      actorId: input.actorId,
+      agentId: input.agentId,
+      runId: input.runId,
+      action: superseded
+        ? "issue.monitor_ci_superseded"
+        : ci.kind === "green"
+          ? "issue.monitor_ci_green"
+          : "issue.monitor_ci_settled",
+      entityType: "issue",
+      entityId: claimed.id,
+      details: {
+        identifier: claimed.identifier,
+        ciResult,
+        ...ciDetails,
+        attemptCount: nextAttemptCount,
+        source: input.activitySource,
+      },
+    });
+    return { outcome: "triggered" as const };
   }
 
   function noActiveNativeMonitorRun() {
