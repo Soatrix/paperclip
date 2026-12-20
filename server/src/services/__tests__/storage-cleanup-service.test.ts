@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, desc } from "drizzle-orm";
+import { Readable } from "node:stream";
 import { createDb, applyPendingMigrations } from "@paperclipai/db";
 import { storedObjectDeletions } from "@paperclipai/db";
 import { StorageCleanupService } from "../storage-cleanup-service.js";
@@ -36,15 +37,34 @@ describeEmbeddedPostgres("StorageCleanupService", () => {
     db = createDb(external ?? tempDb!.connectionString);
     cleanup = new StorageCleanupService(db, {
       runLogStore: () => ({
+        begin: async () => ({ store: "local_file", logRef: "" }),
+        append: async () => {},
+        finalize: async () => ({ bytes: null, compressed: false }),
+        read: async () => ({ content: "" }),
         remove: async (handle) => {
           removedLogs.push(handle);
         },
       }),
       storage: () => ({
+        provider: "s3",
         deleteObject: async (_companyId, objectKey, _options) => {
           deletedKeys.push(objectKey);
           if (failNext) throw new Error("storage failure");
         },
+        putFile: async () => ({
+          provider: "s3",
+          objectKey: "",
+          contentType: "",
+          byteSize: 0,
+          sha256: "",
+          originalFilename: null,
+        }),
+        getObject: async () => ({
+          stream: Readable.from([]),
+          contentType: "",
+          contentLength: 0,
+        }),
+        headObject: async () => ({ exists: false }),
       }),
     });
   }, 20_000);
@@ -57,7 +77,7 @@ describeEmbeddedPostgres("StorageCleanupService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.stop();
+    await tempDb?.cleanup();
   });
 
   beforeEach(async () => {
