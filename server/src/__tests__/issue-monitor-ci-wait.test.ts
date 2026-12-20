@@ -47,6 +47,9 @@ if (!embeddedPostgresSupport.supported) {
 const CI_RUN_ID = "50474071525";
 const CI_BRANCH = "fix/soaa-93-ci-wait";
 const RUN_URL = `https://github.com/Soatrix/paperclip/actions/runs/${CI_RUN_ID}`;
+// Shared by the seed fixture and the bounds-expiry test so the expired
+// timeoutAt stays derived from the fixture's actual check time.
+const CI_WAIT_NEXT_CHECK_AT = new Date("2026-04-11T12:30:00.000Z");
 
 describeEmbeddedPostgres("issue monitor CI wait", () => {
   let db!: ReturnType<typeof createDb>;
@@ -159,7 +162,7 @@ describeEmbeddedPostgres("issue monitor CI wait", () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const issueId = randomUUID();
-    const nextCheckAt = new Date("2026-04-11T12:30:00.000Z");
+    const nextCheckAt = CI_WAIT_NEXT_CHECK_AT;
     const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
     const timeoutAt = input?.timeoutAt
       ?? new Date(nextCheckAt.getTime() + 60 * 60 * 1000).toISOString();
@@ -397,7 +400,7 @@ describeEmbeddedPostgres("issue monitor CI wait", () => {
 
   it("expires a stale wait through its armed bounds without needing GitHub", async () => {
     const { issueId, nextCheckAt } = await seedCiWaitFixture({
-      timeoutAt: new Date(nextCheckAt.getTime() - 1_000).toISOString(),
+      timeoutAt: new Date(CI_WAIT_NEXT_CHECK_AT.getTime() - 1_000).toISOString(),
     });
     const fetchMock = stubGithub();
     githubRoutes = [runRoute({ status: "in_progress" })];
