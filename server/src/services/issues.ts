@@ -5885,6 +5885,8 @@ const issueListSelect = {
   completedAt: issues.completedAt,
   cancelledAt: issues.cancelledAt,
   hiddenAt: issues.hiddenAt,
+  archivedAt: issues.archivedAt,
+  deletedAt: issues.deletedAt,
   createdAt: issues.createdAt,
   updatedAt: issues.updatedAt,
 };
@@ -16733,6 +16735,8 @@ export function issueService(db: Db) {
           ownerAgentId: row.owner_agent_id ?? null,
           createdAt: toDate(row.created_at),
           updatedAt: toDate(row.updated_at),
+          archivedAt: null,
+          deletedAt: null,
         };
       };
 
