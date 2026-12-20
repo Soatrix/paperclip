@@ -169,7 +169,11 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     companyId?: string,
   ) {
     const { start, end } = currentUtcMonthWindow();
-    let query = database
+    const conditions = [isNull(companies.deletedAt)];
+    if (companyId) {
+      conditions.push(eq(companies.id, companyId));
+    }
+    return database
       .select({
         ...companySelection,
         spentMonthlyCents: sql<number>`(
@@ -183,11 +187,8 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )`,
       })
       .from(companies)
-      .where(isNull(companies.deletedAt));
-    if (companyId) {
-      query = query.where(eq(companies.id, companyId));
-    }
-    return query.leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
+      .where(and(...conditions))
+      .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
   }
 
   /**
