@@ -53,6 +53,7 @@ const apiPrefixes: Record<string, string> = {
   "connection-intents.ts": "/api",
   "connection-event-wake.ts": "/",
   "photon-link-previews.ts": "/",
+  "preview-deletion.ts": "/api",
   "ephemeral-enrollment.ts": "/api",
   "costs.ts": "/api",
   "dashboard.ts": "/api",

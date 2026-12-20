@@ -16,8 +16,8 @@ import {
 import { createPreviewService } from "../services/preview.js";
 
 const RESOURCE_TABLES = [
-  agents, assets, companyMemberships, companySecrets, documents, goals,
-  heartbeatRuns, issues, projects, routines,
+  agents, projects, issues, assets, companySecrets, companyMemberships,
+  heartbeatRuns, goals, routines, documents,
 ];
 
 function buildDb(

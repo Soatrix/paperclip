@@ -1569,6 +1569,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "PUT /api/companies/{companyId}/observability",
   "DELETE /api/companies/{companyId}/observability",
   "POST /api/companies/{companyId}/observability/test",
+  "POST /api/companies/{companyId}/preview-deletion",
   "GET /api/companies/{companyId}/telemetry/tool-timings",
   ...browserUseOperations.map(([method, path]) => `${method.toUpperCase()} ${path}`),
   ...mcpAppsOperations.map(([method, path]) => `${method.toUpperCase()} ${path}`),
@@ -3458,6 +3459,29 @@ registry.registerPath({
     404: r.notFound,
   },
 });
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/preview-deletion",
+  tags: ["companies"],
+  summary: "Preview the impact of deleting a company",
+  description: "Read-only preflight report of the agents, projects, issues, assets, secrets, memberships, runs, goals, routines and documents that would be affected by permanently deleting a company. Creates or deletes nothing.",
+  request: {
+    params: z.object({ companyId: z.string().uuid() }),
+  },
+  responses: {
+    200: r.ok(z.object({
+      companyId: z.string(),
+      companyName: z.string().nullable(),
+      impact: z.array(z.object({ kind: z.string(), count: z.number() })),
+      total: z.number(),
+      hasDependents: z.boolean(),
+    })),
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+}),
 
 // ─── Teams Catalog ──────────────────────────────────────────────────────────
 
