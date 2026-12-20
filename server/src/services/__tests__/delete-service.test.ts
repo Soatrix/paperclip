@@ -1,12 +1,12 @@
 import { notFound } from "../../errors.js";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { companies, createDb, applyPendingMigrations } from "@paperclipai/db";
 import { companyService } from "../index.js";
 import { DeleteService } from "../delete-service.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
-} from "../../../__tests__/helpers/embedded-postgres.js";
+} from "../../__tests__/helpers/embedded-postgres.js";
 import { eq } from "drizzle-orm";
 
 const external = process.env.PAPERCLIP_DELETE_SERVICE_TEST_DATABASE_URL;
