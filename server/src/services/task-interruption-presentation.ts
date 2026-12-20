@@ -32,7 +32,8 @@ import {
   describeNativeRunConfigurationLimit,
   isNativeRunPayloadTooLarge,
 } from "./native-runtime/native-run-payload-too-large.js";
-import { isAcknowledgedLegacyUserStop, isQueuedDependencyWait } from "./run-cancellation.js";
+import { isAcknowledgedLegacyUserStop, isQueuedDependencyWait, isUnexpectedRunCancellation } from "./run-cancellation.js";
+import type { Run } from "./run-cancellation.js";
 import {
   heldRetryOffersRetry,
   isSuppressedDispositionRepairRun,
@@ -763,6 +764,10 @@ async function emitTaskInterruptionFailures(params: {
     const facts = { run: runMap.get(issue.id), action: actionMap.get(issue.id), wait: waitMap.get(issue.id),
       retryWait: retryWaitMap.get(issue.id) };
     const run = facts.run;
+    // An expected cancellation (user Stop, issue reassignment, shutdown) is not a
+    // failed attempt — only unexpected cancellations are reported, matching
+    // reportRunFailure in run-failure-report.ts.
+    if (run?.status === "cancelled" && !isUnexpectedRunCancellation(run as Run)) return [];
     const runStatus = HEARTBEAT_RUN_STATUSES.find(status => status === run?.status);
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,
