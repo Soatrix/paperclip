@@ -82,7 +82,10 @@ export async function run(config, args, secret, request = fetch) {
     return { action, agentId, username: user.username, active: false };
   }
 
-  for (const field of ["agent", "sub", "uid"]) {
+  const appPassword = config.authMode === "nextcloud-app-password";
+  check(appPassword || config.authMode === "bearer", "Choose an explicit authentication mode");
+  check(!appPassword || action !== "identify", "Use the verified OIDC username mapping");
+  for (const field of appPassword ? ["agent", "uid"] : ["agent", "sub", "uid"]) {
     const values = bindings.map(b => check(typeof b[field] === "string" && b[field].trim(), "Missing binding"));
     check(new Set(values).size === bindings.length, "Duplicate binding");
   }
@@ -91,22 +94,31 @@ export async function run(config, args, secret, request = fetch) {
     check(binding, "No approved binding");
     check(/^[a-zA-Z0-9_@-][a-zA-Z0-9_@.-]{0,127}$/.test(binding.uid), "Invalid Nextcloud UID");
   }
-  const token = await call(authentik, "/application/o/token/", {
-    method: "POST",
-    body: new URLSearchParams({
-      grant_type: "client_credentials", client_id: check(config.clientId, "Missing client ID"),
-      username: user.username, password: secret(agentId), scope: "openid profile",
-    }),
-  });
-  const headers = bearer(token.access_token);
-  const claims = await call(authentik, "/application/o/userinfo/", { headers });
-  check(claims.preferred_username === user.username && typeof claims.sub === "string" && claims.sub, "SSO identity mismatch");
-  if (action === "identify") return { agent: agentId, username: user.username, sub: claims.sub };
-  check(claims.sub === binding.sub, "SSO subject mismatch");
+  let headers;
+  if (appPassword) {
+    // Only for providers with unprefixed, unhashed preferred_username mapping.
+    check(binding.uid === user.username, "Unexpected OIDC username");
+    const credentials = Buffer.from(binding.uid + ":" + secret("nc-" + agentId)).toString("base64");
+    headers = { Authorization: "Basic " + credentials };
+  } else {
+    const token = await call(authentik, "/application/o/token/", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "client_credentials", client_id: check(config.clientId, "Missing client ID"),
+        username: user.username, password: secret(agentId), scope: "openid profile",
+      }),
+    });
+    headers = bearer(token.access_token);
+    const claims = await call(authentik, "/application/o/userinfo/", { headers });
+    check(claims.preferred_username === user.username && typeof claims.sub === "string" && claims.sub, "SSO identity mismatch");
+    if (action === "identify") return { agent: agentId, username: user.username, sub: claims.sub };
+    check(claims.sub === binding.sub, "SSO subject mismatch");
+  }
   const { ocs } = await call(nextcloud, "/ocs/v2.php/cloud/user?format=json", {
     headers: { ...headers, "OCS-APIRequest": "true" },
   });
   check(ocs?.meta?.status === "ok" && ocs.data?.id === binding.uid, "Nextcloud identity mismatch");
+  check(ocs.data.backend === "user_oidc", "Cannot verify Nextcloud OIDC backend");
   const audit = { action, company, agentId, username: user.username, uid: binding.uid };
   if (!doc) return audit;
   const filename = key + "-" + revision + ".md";
