@@ -3480,7 +3480,7 @@ registry.registerPath({
     403: r.forbidden,
     404: r.notFound,
   },
-}),
+});
 
 // ─── Teams Catalog ──────────────────────────────────────────────────────────
 
