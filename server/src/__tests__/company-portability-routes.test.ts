@@ -86,6 +86,7 @@ vi.mock("../services/index.js", () => ({
   feedbackService: () => mockFeedbackService,
   instanceSettingsService: () => mockInstanceSettingsService,
   logActivity: mockLogActivity,
+  DeleteService: vi.fn(),
 }));
 
 function registerCompanyRouteMocks() {
@@ -99,6 +100,7 @@ function registerCompanyRouteMocks() {
     feedbackService: () => mockFeedbackService,
     instanceSettingsService: () => mockInstanceSettingsService,
     logActivity: mockLogActivity,
+    DeleteService: vi.fn(),
   }));
 }
 

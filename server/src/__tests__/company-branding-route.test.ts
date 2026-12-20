@@ -55,6 +55,7 @@ vi.mock("../services/index.js", () => ({
     getExperimental: vi.fn(),
   }),
   logActivity: mockLogActivity,
+  DeleteService: vi.fn(),
 }));
 
 function createCompany() {
@@ -368,8 +369,6 @@ describe("PATCH /api/companies/:companyId", () => {
     expect(mockCompanyService.update).toHaveBeenCalledWith("company-1", { status: "paused" }, expect.objectContaining({
       actorType: "user",
       actorId: "user-1",
-    }),
-      { refuseStatusChangeIfArchived: true },
-    );
+    }), { refuseStatusChangeIfArchived: true });
   });
 });
