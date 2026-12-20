@@ -119,6 +119,8 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
           createdByUserId: agents.createdByUserId,
           createdAt: agents.createdAt,
           updatedAt: agents.updatedAt,
+          archivedAt: agents.archivedAt,
+          deletedAt: agents.deletedAt,
         })
         .from(agents)
         .leftJoin(monthlySpend, joinCondition)
