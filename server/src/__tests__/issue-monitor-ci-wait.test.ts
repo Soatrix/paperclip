@@ -14,6 +14,7 @@ import {
   documentRevisions,
   documents,
   environmentLeases,
+  heartbeatRunEvents,
   heartbeatRuns,
   issueComments,
   issueDocuments,
@@ -54,9 +55,15 @@ const CI_WAIT_NEXT_CHECK_AT = new Date("2026-04-11T12:30:00.000Z");
 describeEmbeddedPostgres("issue monitor CI wait", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let previousGithubToken: string | undefined;
   const seededAgentIds = new Set<string>();
 
   beforeAll(async () => {
+    previousGithubToken = process.env.GITHUB_TOKEN;
+    // readCiRunStatus resolves a GitHub API credential from company secrets and
+    // falls back to the server environment; the settle tests exercise that path
+    // against the stubbed fetch, so provide a token without touching real secrets.
+    process.env.GITHUB_TOKEN = "ci-wait-test-token";
     if (!external) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-issue-monitor-ci-");
     db = createDb(external ?? tempDb!.connectionString);
   }, 20_000);
@@ -76,6 +83,7 @@ describeEmbeddedPostgres("issue monitor CI wait", () => {
 
   async function cleanupRows() {
     await waitForHeartbeatIdle();
+    await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
     await db.delete(activityLog);
@@ -109,6 +117,8 @@ describeEmbeddedPostgres("issue monitor CI wait", () => {
   });
 
   afterAll(async () => {
+    if (previousGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = previousGithubToken;
     await tempDb?.cleanup();
   });
 
