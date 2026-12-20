@@ -10,7 +10,11 @@ import type {
   IssueExecutionState,
   IssueMonitorScheduledBy,
 } from "@paperclipai/shared";
-import { issueExecutionPolicySchema, issueExecutionStateSchema } from "@paperclipai/shared";
+import {
+  GITHUB_CI_MONITOR_SERVICE_NAME,
+  issueExecutionPolicySchema,
+  issueExecutionStateSchema,
+} from "@paperclipai/shared";
 import { conflict, unprocessable } from "../errors.js";
 
 type AssigneeLike = {
@@ -90,6 +94,30 @@ function normalizeMonitorText(value: string | null | undefined) {
 
 export function redactIssueMonitorExternalRef(value: string | null | undefined) {
   return normalizeMonitorText(value) ? REDACTED_ISSUE_MONITOR_EXTERNAL_REF : null;
+}
+
+/**
+ * A live CI wait monitor owns the issue's wait for a GitHub Actions run. True
+ * while a `github-ci` monitor is armed — any scheduled next check, including
+ * one that is already due but not yet dispatched (the heartbeat scheduler
+ * maintains or settles the wait, and the monitor's own bounds clear it), so
+ * disposition repair must not count repair cycles against it. A cleared wait
+ * (no next check) is not live and repair resumes.
+ */
+export function hasLiveCiWaitMonitor(input: {
+  executionPolicy: unknown;
+  monitorNextCheckAt: Date | string | null | undefined;
+}): boolean {
+  if (input.monitorNextCheckAt == null) return false;
+  const rawPolicy = typeof input.executionPolicy === "string"
+    ? (() => { try { return JSON.parse(input.executionPolicy) as unknown; } catch { return null; } })()
+    : input.executionPolicy;
+  if (rawPolicy == null || typeof rawPolicy !== "object") return false;
+  const monitor = (rawPolicy as { monitor?: unknown }).monitor;
+  if (monitor == null || typeof monitor !== "object") return false;
+  const serviceName = (monitor as { serviceName?: unknown }).serviceName;
+  return normalizeMonitorText(typeof serviceName === "string" ? serviceName : null)
+    === GITHUB_CI_MONITOR_SERVICE_NAME;
 }
 
 function monitorMetadataFromPolicy(monitor: IssueExecutionMonitorPolicy) {
