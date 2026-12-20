@@ -79,6 +79,8 @@
   "completedAt": null,
   "cancelledAt": null,
   "hiddenAt": null,
+  "archivedAt": null,
+  "deletedAt": null,
   "createdAt": "<time>",
   "updatedAt": "<time>",
   "displayStatus": "todo",
