@@ -24,6 +24,7 @@ import { registerMergeConfirmationWork } from "./services/merged-pr-confirmation
 import { registerNativeHarnessBackupExpirationWork } from "./services/native-runtime/native-harness-backup-expiration-work.js";
 import { registerGitHubConnectionEventWork, registerGitHubConnectionContinuityWork } from "./services/github-connection-work.js";
 import { registerProviderTraceRetentionWork } from "./services/provider-trace-retention-work.js";
+import { registerStorageCleanupWork } from "./services/storage-cleanup-work.js";
 import { registerToolConnectionContentDeletionWork } from "./services/tool-connection-content-deletion-work.js";
 import { registerGooglePendingRevocationWork } from "./services/google-pending-revocation-work.js";
 import { registerGoogleTechnicalInformationWork } from "./services/google-technical-information-work.js";
@@ -1505,6 +1506,10 @@ async function startServerWithDatabaseTeardown(
     () => !heartbeatSchedulerStopped && !isIdleTaskDrainActive() && !isWarmStandby());
   trackHeartbeatSchedulerWork(providerTraceRetentionWork.ready);
   server.on("close", providerTraceRetentionWork.stop);
+  const storageCleanupWork = registerStorageCleanupWork(db, deliveryWork,
+    () => !heartbeatSchedulerStopped && !isWarmStandby());
+  trackHeartbeatSchedulerWork(storageCleanupWork.ready);
+  server.on("close", storageCleanupWork.stop);
   const toolConnectionContentDeletionWork = registerToolConnectionContentDeletionWork(db, deliveryWork,
     () => !heartbeatSchedulerStopped && !isWarmStandby());
   trackHeartbeatSchedulerWork(toolConnectionContentDeletionWork.ready);

@@ -9,6 +9,7 @@ const OBJECT_RETRY_MS = 30_000;
 
 export async function requestIssueAttachmentObjectDeletion(tx: Db, input: { companyId: string; issueId: string }) {
   await notifyDeliveryWork(tx, DELIVERY_QUEUES.toolConnectionContentDeletion);
+  await notifyDeliveryWork(tx, DELIVERY_QUEUES.storedObjectCleanup);
   await tx.execute(sql`insert into ${storedObjectDeletions} (company_id, kind, object_key)
     select asset.company_id, 'asset', asset.object_key from ${assets} asset
       join issue_attachments link on link.asset_id = asset.id
@@ -17,6 +18,7 @@ export async function requestIssueAttachmentObjectDeletion(tx: Db, input: { comp
 
 export async function requestCompanyStoredObjectDeletion(tx: Db, companyId: string) {
   await notifyDeliveryWork(tx, DELIVERY_QUEUES.toolConnectionContentDeletion);
+  await notifyDeliveryWork(tx, DELIVERY_QUEUES.storedObjectCleanup);
   await tx.execute(sql`insert into ${storedObjectDeletions} (company_id, kind, log_store, object_key)
     select company_id, 'run_log', log_store, log_ref from ${heartbeatRuns}
       where company_id = ${companyId} and log_ref is not null and log_store is not null
