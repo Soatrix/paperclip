@@ -111,6 +111,34 @@ export async function addRepositoryWhenFolderHasNone(folder: string): Promise<vo
   }
 }
 
+/**
+ * Soatrix: make the GitHub CLI treat this checkout's `origin` as its default
+ * repository. Without this, `gh pr create` in a checkout of a fork (or one where
+ * an `upstream` remote was added) targets the fork's parent repository, so agent
+ * pull requests were opened against upstream instead of the configured repository.
+ * Equivalent to `gh repo set-default <origin>`; best-effort, never fails a checkout.
+ */
+export async function pinGitHubCliDefaultRepository(cwd: string): Promise<void> {
+  const git = (args: string[]) => serverGit(["-C", cwd, ...args], { timeout: 10_000, env: { ...process.env, LC_ALL: "C" } });
+  try {
+    const origin = await git(["config", "--get", "remote.origin.url"]).then(result => result.stdout.trim(), () => "");
+    if (!/github\.com[:/]/i.test(origin)) return;
+    const resolved = await git(["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]).then(
+      result => result.stdout.split("\n").map(line => line.trim().split(/\s+/)[0]).filter(Boolean),
+      () => [] as string[],
+    );
+    if (resolved.length === 1 && resolved[0] === "remote.origin.gh-resolved"
+      && (await git(["config", "--get", "remote.origin.gh-resolved"])).stdout.trim() === "base") return;
+    for (const key of resolved) {
+      if (key !== "remote.origin.gh-resolved") await git(["config", "--unset-all", key]);
+    }
+    await git(["config", "remote.origin.gh-resolved", "base"]);
+  } catch (error) {
+    logger.warn({ workspace: cwd, err: error instanceof Error ? error.message : String(error) },
+      "Could not set the GitHub CLI default repository for a managed checkout");
+  }
+}
+
 export async function materializeManagedProjectWorkspace(
   cwd: string,
   input: {
@@ -147,10 +175,14 @@ export async function materializeManagedProjectWorkspace(
       .then((entry) => entry.isDirectory())
       .catch(() => false));
   if (await hasAdoptableGitDir()) {
+    await pinGitHubCliDefaultRepository(cwd);
     return { cwd, warning: null };
   }
   await finishServerReplacements(cwd);
-  if (await hasAdoptableGitDir()) return { cwd, warning: null };
+  if (await hasAdoptableGitDir()) {
+    await pinGitHubCliDefaultRepository(cwd);
+    return { cwd, warning: null };
+  }
 
   if (stats) {
     const entries = await fs.readdir(cwd).catch(() => []);
@@ -247,6 +279,7 @@ export async function materializeManagedProjectWorkspace(
       }
     }
     if (input.gitObjectSource) await serverGit(["-C", cloneTmpDir, "remote", "set-url", "origin", input.repoUrl], { timeout: 10_000 });
+    await pinGitHubCliDefaultRepository(cloneTmpDir);
     await input.beforePublish?.(cloneTmpDir);
   } catch (error) {
     await fs
