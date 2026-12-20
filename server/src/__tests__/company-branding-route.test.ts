@@ -55,6 +55,7 @@ vi.mock("../services/index.js", () => ({
     getExperimental: vi.fn(),
   }),
   logActivity: mockLogActivity,
+  DeleteService: vi.fn(),
 }));
 
 function createCompany() {

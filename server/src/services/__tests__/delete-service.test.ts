@@ -6,7 +6,7 @@ import { DeleteService } from "../delete-service.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
-} from "../../../__tests__/helpers/embedded-postgres.js;
+} from "../../../__tests__/helpers/embedded-postgres.js";
 import { eq } from "drizzle-orm";
 
 const external = process.env.PAPERCLIP_DELETE_SERVICE_TEST_DATABASE_URL;
