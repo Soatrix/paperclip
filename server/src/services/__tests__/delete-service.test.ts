@@ -1,4 +1,3 @@
-import { notFound } from "../../errors.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { companies, createDb, applyPendingMigrations } from "@paperclipai/db";
 import { companyService } from "../index.js";
@@ -39,7 +38,7 @@ describeEmbeddedPostgres("DeleteService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.stop();
+    await tempDb?.cleanup();
   });
 
   beforeEach(async () => {
@@ -68,7 +67,7 @@ describeEmbeddedPostgres("DeleteService", () => {
   });
 
   it("preview throws notFound for a missing company", async () => {
-    await expect(deleteSvc.preview("00000000-0000-0000-0000-000000000000")).rejects.toThrow(notFound);
+    await expect(deleteSvc.preview("00000000-0000-0000-0000-000000000000")).rejects.toThrow("Company not found");
   });
 
   it("softDelete marks the company deleted and returns deletedAt", async () => {
@@ -94,12 +93,12 @@ describeEmbeddedPostgres("DeleteService", () => {
   it("softDelete throws notFound for a missing company", async () => {
     await expect(
       deleteSvc.softDelete("00000000-0000-0000-0000-000000000000"),
-    ).rejects.toThrow(notFound);
+    ).rejects.toThrow("Company not found");
   });
 
   it("hardDelete throws notFound for a missing company", async () => {
     await expect(
       deleteSvc.hardDelete("00000000-0000-0000-0000-000000000000"),
-    ).rejects.toThrow(notFound);
+    ).rejects.toThrow("Company not found");
   });
 });
