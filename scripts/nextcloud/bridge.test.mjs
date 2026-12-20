@@ -6,7 +6,7 @@ import { run } from "./bridge.mjs";
 function fixture() {
   const company = randomUUID(), agent = randomUUID(), issue = randomUUID(), revision = randomUUID();
   const config = {
-    company, paperclip: "https://board.example", authentik: "https://id.example",
+    company, authMode: "bearer", paperclip: "https://board.example", authentik: "https://id.example",
     nextcloud: "https://cloud.example", bindings: [{ agent, sub: "subject", uid: "opaque" }], clientId: "client",
   };
   const roster = [{ id: agent, companyId: company, status: "idle", name: "Agent", title: "Writer" }];
@@ -14,7 +14,7 @@ function fixture() {
     createdByUserId: null, format: "markdown", body: "# Example" };
   const calls = [];
   const state = { config, roster, agent, doc, calls, claims: { sub: "subject", preferred_username: "pc-" + agent },
-    uid: "opaque", count: 0, put: 201 };
+    uid: "opaque", backend: "user_oidc", count: 0, put: 201 };
   async function request(url, options) {
     assert.equal(options.redirect, "error");
     calls.push({ url, ...options });
@@ -27,11 +27,12 @@ function fixture() {
       return Response.json({ access_token: "private" });
     }
     if (url.endsWith("/userinfo/")) return Response.json(state.claims);
-    if (url.endsWith("/cloud/user?format=json")) return Response.json({ ocs: { meta: { status: "ok" }, data: { id: state.uid } } });
-    assert.equal(url, config.nextcloud + "/remote.php/dav/files/opaque/Paperclip/draft-" + revision + ".md");
+    if (url.endsWith("/cloud/user?format=json")) return Response.json({ ocs: { meta: { status: "ok" }, data: { id: state.uid, backend: state.backend } } });
+    assert.equal(url, config.nextcloud + "/remote.php/dav/files/" + state.uid + "/Paperclip/draft-" + revision + ".md");
     assert.equal(options.method, "PUT");
     assert.equal(options.headers["If-None-Match"], "*");
-    assert.equal(options.headers.Authorization, "Bearer private");
+    assert.equal(options.headers.Authorization, config.authMode === "bearer" ? "Bearer private"
+      : "Basic " + Buffer.from(state.uid + ":nc-" + agent).toString("base64"));
     assert.equal(options.body, doc.body);
     return new Response(null, { status: state.put });
   }
@@ -82,3 +83,22 @@ for (const [label, change] of Object.entries({
     assert.equal(f.calls.some(c => c.method === "PUT"), false);
   });
 }
+
+test("app password mode checks exact OIDC UID without sending secrets to Authentik", async () => {
+  const f = fixture();
+  f.config.authMode = "nextcloud-app-password";
+  await assert.rejects(f.go(), /Unexpected OIDC/);
+  f.uid = "pc-" + f.agent;
+  f.config.bindings = [{ agent: f.agent, uid: f.uid }];
+  assert.equal((await f.go()).uid, f.uid);
+  assert.ok(!f.calls.some(c => c.url.startsWith(f.config.authentik)));
+});
+
+test("reject local Nextcloud users and missing backend evidence", async () => {
+  for (const backend of ["Database", undefined]) {
+    const f = fixture();
+    f.backend = backend;
+    await assert.rejects(f.go(), /OIDC backend/);
+    assert.ok(!f.calls.some(c => c.method === "PUT"));
+  }
+});
