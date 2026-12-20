@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ELAPSED_RATE_LIMIT_BACKOFF_MS,
+  isNvidiaNimError,
   isPerMinuteRateLimitMessage,
   rateLimitDefaultCooldownMs,
   resolveRateLimitDeadline,
@@ -40,5 +41,22 @@ describe("per-minute rate limits", () => {
     const deadline = resolveRateLimitDeadline(null, observedAt, rateLimitDefaultCooldownMs("current rpm: 35, rpm limit: 35", HOUR));
     expect(deadline.resetAt.toISOString()).toBe("2026-12-18T12:01:00.000Z");
     expect(deadline.estimated).toBe(true);
+  });
+});
+
+describe("NVIDIA NIM errors via LiteLLM", () => {
+  it.each([
+    "litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'status': 400, 'title': 'Bad Request', 'detail': \"Function id '948fe171-ce7a-4332-8bc0-5e14e90259f9': DEGRADED function cannot be invoked\"}",
+    "litellm.RateLimitError: Nvidia_nimException - Error code: 429 - {'status': 429, 'title': 'Too Many Requests'}",
+  ])("applies the bounded cooldown to NVIDIA NIM errors: %s", (message) => {
+    expect(isNvidiaNimError(message)).toBe(true);
+    expect(rateLimitDefaultCooldownMs(message, HOUR)).toBe(ELAPSED_RATE_LIMIT_BACKOFF_MS);
+  });
+
+  it("does not treat unrelated errors as NVIDIA NIM", () => {
+    expect(isNvidiaNimError("429 Too Many Requests")).toBe(false);
+    expect(isNvidiaNimError("some other provider error")).toBe(false);
+    expect(isNvidiaNimError(null)).toBe(false);
+    expect(rateLimitDefaultCooldownMs("429 Too Many Requests", HOUR)).toBe(HOUR);
   });
 });

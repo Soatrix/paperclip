@@ -179,6 +179,7 @@ import {
 } from "../issues.js";
 import {
   applyIssueMonitorPolicyTransition,
+  hasLiveCiWaitMonitor,
   normalizeIssueExecutionPolicy,
   parseIssueExecutionState,
 } from "../issue-execution-policy.js";
@@ -4294,6 +4295,19 @@ export function recoveryService(
       .then((rows) => rows[0] ?? null);
     if (!current || current.status === "done" || current.status === "cancelled")
       return "skipped";
+
+    // A persisted CI wait monitor owns the wait for a live GitHub Actions
+    // check. Disposition repair must not exhaust against it: the heartbeat
+    // scheduler maintains or settles the wait (green wakes the assignee once,
+    // failure returns the job links), and the monitor's own bounds clear it.
+    // The check includes due-but-not-yet-dispatched waits so repair cannot
+    // slip into the window before the scheduler's next tick.
+    if (hasLiveCiWaitMonitor({
+      executionPolicy: current.executionPolicy ?? null,
+      monitorNextCheckAt: current.monitorNextCheckAt,
+    })) {
+      return "skipped";
+    }
 
     const episode = options.legacyEpisode ?? (
       parseObject(parseObject(latestRun?.contextSnapshot).legacyDispositionEpisode).id && latestRun

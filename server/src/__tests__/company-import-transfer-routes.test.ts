@@ -65,6 +65,7 @@ vi.mock("../services/index.js", () => ({
   companyService: () => mockCompanyService,
   feedbackService: () => mockFeedbackService,
   logActivity: mockLogActivity,
+  DeleteService: vi.fn(),
 }));
 
 // Passthrough wrapper around the real spool module whose removeImportTransferSpool

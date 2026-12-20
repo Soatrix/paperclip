@@ -32,6 +32,7 @@ export const DELIVERY_QUEUES = {
   taskWatchdogs: "task-watchdogs",
   staleIssueLocks: "stale-issue-locks",
   scheduledRetryDispatch: "scheduled-retry-dispatch",
+  storedObjectCleanup: "stored-object-cleanup",
   queuedRunDispatch: "queued-run-dispatch",
   runStartHandover: "run-start-handover",
   reattachPhase: "reattach-phase",

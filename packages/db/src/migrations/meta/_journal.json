@@ -3942,6 +3942,13 @@
       "when": 1797750668043,
       "tag": "0564_add_archived_deleted_at_to_entities",
       "breakpoints": true
+    },
+    {
+      "idx": 565,
+      "version": "7",
+      "when": 1797752277078,
+      "tag": "0565_soft_delete_companies",
+      "breakpoints": true
     }
   ]
 }

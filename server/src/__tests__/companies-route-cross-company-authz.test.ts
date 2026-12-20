@@ -59,6 +59,7 @@ function registerCompanyRouteMocks() {
     companyService: () => mockCompanyService,
     feedbackService: () => mockFeedbackService,
     logActivity: mockLogActivity,
+    DeleteService: vi.fn(),
   }));
 }
 

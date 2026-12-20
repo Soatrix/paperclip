@@ -22,6 +22,7 @@ vi.mock("../services/index.js", () => ({
   companyArtifactsService: () => ({
     list: vi.fn(),
   }),
+  DeleteService: vi.fn(),
   accessService: () => ({
     canUser: vi.fn(),
     ensureMembership: vi.fn(),

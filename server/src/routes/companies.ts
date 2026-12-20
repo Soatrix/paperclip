@@ -70,6 +70,8 @@ import {
   companyArtifactsService,
   companyPortabilityService,
   companyService,
+  DeleteService,
+  type DeleteMode,
   feedbackService,
   logActivity,
   workTimelineService,
@@ -293,6 +295,7 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
   const svc = companyService(db, {
     cancelWorkForScope: (scope) => heartbeatService(db).cancelBudgetScopeWork(scope),
   });
+  const deleteSvc = new DeleteService(db);
   const agents = agentService(db);
   const portability = companyPortabilityService(db, storage);
   const access = accessService(db);
@@ -1503,7 +1506,22 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
     if (options?.companyDeletionDisabled) {
       throw forbidden("Organization deletion is turned off on this server.", { code: "company_deletion_disabled" });
     }
-    const company = await svc.remove(companyId, req.actor.type === "board" ? req.actor.userId : undefined);
+    const mode = (req.query.mode as DeleteMode | undefined) ?? "hard";
+    const actorUserId = req.actor.type === "board" ? req.actor.userId : undefined;
+
+    if (mode === "preview") {
+      const preview = await deleteSvc.preview(companyId);
+      res.json(preview);
+      return;
+    }
+
+    if (mode === "soft") {
+      const result = await deleteSvc.softDelete(companyId, actorUserId);
+      res.json({ ok: true, mode: result.mode, deletedAt: result.deletedAt });
+      return;
+    }
+
+    const company = await svc.remove(companyId, actorUserId);
     if (!company) {
       res.status(404).json({ error: "Company not found" });
       return;

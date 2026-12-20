@@ -31,6 +31,7 @@ vi.mock("../services/index.js", () => ({
   feedbackService: () => ({}),
   logActivity: mockLogActivity,
   workTimelineService: () => ({}),
+  DeleteService: vi.fn(),
 }));
 
 vi.mock("../services/company-transfer-runs.js", () => ({

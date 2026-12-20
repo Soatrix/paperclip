@@ -902,7 +902,12 @@ export function createSecretProposalsService(db: Db) {
       .from(companySecretProposals)
       .where(and(eq(companySecretProposals.status, "pending"), lte(companySecretProposals.expiresAt, now),
         companyId === undefined ? undefined : eq(companySecretProposals.companyId, companyId)))
-      .orderBy(companySecretProposals.expiresAt)
+      // Sweep a proposal before the bindings that depend on it when their
+      // deadlines tie, so a binding whose secret expired is rejected as a
+      // dependent instead of expiring on its own. ORDER BY on expiresAt alone
+      // leaves equal deadlines in unspecified order, which made this sweep
+      // nondeterministic.
+      .orderBy(companySecretProposals.expiresAt, desc(companySecretProposals.kind))
       .limit(limit);
     let expiredCount = 0;
     for (const proposal of expired) {

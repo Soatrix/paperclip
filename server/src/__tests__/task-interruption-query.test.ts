@@ -642,6 +642,8 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
       status: n === 1 || n === 4 ? "succeeded" : n === 2 ? "running" : n === 7 ? "cancelled" : "failed",
       errorCode: n === 6 ? "native_provider_approval_required" : null,
       scheduledRetryAt: n === 3 ? new Date(Date.now() + 60_000) : null,
+      // An unexpected cancellation (started, no recorded expected stop) is still a failure.
+      startedAt: n === 7 ? new Date(Date.now() - 60_000) : undefined,
     }))).returning();
     const [wait] = await db.insert(agentWakeupRequests).values({
       companyId, agentId, source: "on_demand", status: "deferred_issue_execution",
@@ -679,6 +681,26 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
     captureTaskInterruptionFailure.mockClear();
     const presentation = await taskInterruptionPresentation(db, issue!);
     expect(presentation).toMatchObject({ state: "working", canRetry: false, responsibility: "system" });
+    expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
+  });
+
+  it("does not report an expected cancellation (issue reassigned) as a failed attempt", async () => {
+    const companyId = randomUUID(), agentId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Issue reassigned", issuePrefix: `A${companyId.slice(0, 7)}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Worker", adapterType: "claude_local" });
+    const [issue] = await db.insert(issues).values({ companyId, title: "Reassigned", status: "in_progress",
+      assigneeAgentId: agentId }).returning();
+    // A run cancelled for issue reassignment is an expected control_plane cancellation,
+    // not a failed attempt. It must not be reported as "Couldn't finish this attempt."
+    await db.insert(heartbeatRuns).values({ companyId, agentId, issueId: issue!.id,
+      status: "cancelled", runtimeMode: "legacy", errorCode: "issue_reassigned",
+      finishedAt: new Date(), startedAt: new Date(Date.now() - 60_000),
+      resultJson: { cancellation: { source: "control_plane", expected: true,
+        reason: "Cancelled for task reassignment", initiator: { type: "system" },
+        recordedAt: new Date().toISOString() } } });
+    captureTaskInterruptionFailure.mockClear();
+    const presentation = await taskInterruptionPresentation(db, issue!);
+    expect(presentation).toMatchObject({ responsibility: "system", state: "failed" });
     expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
   });
 
