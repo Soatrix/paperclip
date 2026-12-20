@@ -608,12 +608,6 @@ export function Companies() {
           </div>
         </div>
       )}
-
-      {actionError && (
-        <p role="alert" className="mt-3 text-sm text-destructive">
-          {describeError(actionError).body}
-        </p>
-      )}
     </div>
   );
 }
