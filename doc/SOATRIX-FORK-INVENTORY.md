@@ -6,7 +6,26 @@ before an upstream integration, and update it in the same pull request as any
 fork-specific change.
 
 Baseline: fork master `3a1fa712` diverged from upstream at `508f8552`
-(2026-12-07). PR #24 integrates upstream through `6c09f057` (2026-12-15).
+(2026-12-07). PR #43 integrated upstream through `191a5c452c` (2026-12-19);
+this merge integrates upstream through `7c9e0a48f6` (2026-12-19). Fork
+migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
+to_entities` are renumbered to `0567`/`0568` here because upstream claimed
+0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
+`0565_first_obadiah_stane` are in turn renumbered to `0569`/`0570` because
+the target branch already contains migrations through `0565` (numbers are
+append-only; their `client.ts` top-level-statements entry follows the new
+name). Content is unchanged, and the runtime migrator skips already-applied
+migrations by content hash or name. The renumbering also reorders the applied
+sequence (upstream ran jazzy → obadiah → low_mentallo; here low_mentallo at
+`0566` applies first), so the newest snapshot `meta/0570_snapshot.json` —
+which upstream generated before `low_mentallo`'s partial indexes and without
+the fork's soft-delete columns — is patched to the merged schema state
+(soft-delete columns copied verbatim from the fork's `0563` snapshot, the
+five `execution_workspace*`/`workspace_operations` partial indexes from
+`0566`) to keep `migration-snapshot-drift.test.ts` green. The drift test's
+"commit the generated migration" advice does not apply to an integration:
+its generated `ALTER TABLE ... ADD COLUMN` statements would re-add columns
+the renumbered `0567`/`0568` already create and fail on a fresh database.
 
 The two blocks at the end are machine-checked by
 `.github/scripts/tests/soatrix-fork-inventory.test.mjs`, which runs in the
@@ -91,6 +110,15 @@ remove its entries here in the same commit and say why in the PR.
   (sandbox) child stays `process_detached`, because a gone local controller does
   not prove the remote process stopped. Tests:
   `recovery-stale-issue-lock-sweep.test.ts`.
+- A parked continuation summary must not cancel an executor continuation after
+  the execution policy bounced the task back with `changes_requested`: the
+  summary's wait-for-review advice was written when the earlier run ended in
+  `in_review` and predates the bounce, so the queued
+  `issue_continuation_needed` run is the executor's requested next move, not a
+  stale poll. Without the escape the run is cancelled with
+  `issue_continuation_waiting_on_review` and the signoff flow stalls
+  (e2e regression: `signoff-policy.spec.ts` "changes requested: reviewer
+  bounces back to executor"). Tests: `run-dispatch/domain/policy.test.ts`.
 
 ### Authorization and chat provenance
 - A continued ancestor's message from another task withholds chat tools without
@@ -251,6 +279,7 @@ server/src/__tests__/public-mcp.test.ts
 server/src/__tests__/runner-image-workflow.test.ts
 server/src/__tests__/runner-lockfile-guards.test.ts
 server/src/modules/run-dispatch/adapters/postgres.test.ts
+server/src/modules/run-dispatch/domain/policy.test.ts
 server/src/services/chat-channels/run-origin-cross-task.test.ts
 server/src/services/execution-recovery-attempt.test.ts
 server/src/services/fresh-continuation-fallback.test.ts
@@ -381,4 +410,5 @@ server/src/__tests__/tool-gateway.test.ts :: hides fixture tools from agents unl
 server/src/__tests__/managed-repository-checkout.test.ts :: pins the GitHub CLI default repository to origin so pull requests never target a fork's parent
 server/src/__tests__/managed-repository-checkout.test.ts :: leaves the GitHub CLI default alone for a checkout that is not on GitHub
 server/src/__tests__/recovery-stale-issue-lock-sweep.test.ts :: keeps a legacy run with a remote child process_detached when its controller is gone
+server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parked continuation once the policy bounced the work back to the executor
 ```

@@ -1348,11 +1348,11 @@ export function recoveryService(
           and(
             eq(agentWakeupRequests.companyId, companyId),
             or(
-              eq(agentWakeupRequests.status, "deferred_issue_execution"),
+              sql`${agentWakeupRequests.status} = 'deferred_issue_execution'`,
               and(
                 eq(agentWakeupRequests.requestedByActorType, "system"),
                 eq(agentWakeupRequests.requestedByActorId, NATIVE_STATUS_COMMITTER_ACTOR_ID),
-                inArray(agentWakeupRequests.status, ["queued", "claimed"]),
+                sql`${agentWakeupRequests.status} IN ('queued', 'claimed')`,
                 isNull(agentWakeupRequests.runId),
               ),
             ),
@@ -1448,16 +1448,33 @@ export function recoveryService(
       gt(issues.completedAt, blockedTransitionAt),
     )).limit(1);
     if (newlyCompletedBlocker.length > 0) return false;
-    const newlyFinalizedBlocker = await db.select({ id: workspaceOperations.id }).from(workspaceOperations)
-      .innerJoin(issues, and(eq(issues.companyId, companyId), inArray(issues.id, blockerIssueIds),
+    const newlyFinalizedWorkspaceBlocker = await db.select({ id: workspaceOperations.id }).from(issues)
+      .innerJoin(workspaceOperations, and(
+        eq(workspaceOperations.companyId, issues.companyId),
+        eq(workspaceOperations.executionWorkspaceId, issues.executionWorkspaceId),
         eq(workspaceOperations.issueId, issues.id),
-        or(eq(issues.executionWorkspaceId, workspaceOperations.executionWorkspaceId),
-          and(isNull(workspaceOperations.executionWorkspaceId),
-            sql`${workspaceOperations.metadata}->>'owningService' = 'workspace_recovery'`))))
-      .where(and(eq(workspaceOperations.companyId, companyId), eq(workspaceOperations.phase, "workspace_finalize"),
-        eq(workspaceOperations.status, "succeeded"), gt(workspaceOperations.finishedAt, blockedTransitionAt)))
+      ))
+      .where(and(
+        eq(issues.companyId, companyId),
+        inArray(issues.id, blockerIssueIds),
+        eq(workspaceOperations.phase, "workspace_finalize"),
+        eq(workspaceOperations.status, "succeeded"),
+        gt(workspaceOperations.finishedAt, blockedTransitionAt),
+      ))
       .limit(1);
-    return newlyFinalizedBlocker.length === 0;
+    if (newlyFinalizedWorkspaceBlocker.length > 0) return false;
+    const newlyRecoveredBlocker = await db.select({ id: workspaceOperations.id }).from(workspaceOperations)
+      .where(and(
+        eq(workspaceOperations.companyId, companyId),
+        isNull(workspaceOperations.executionWorkspaceId),
+        inArray(workspaceOperations.issueId, blockerIssueIds),
+        eq(workspaceOperations.phase, "workspace_finalize"),
+        eq(workspaceOperations.status, "succeeded"),
+        gt(workspaceOperations.finishedAt, blockedTransitionAt),
+        sql`${workspaceOperations.metadata}->>'owningService' = 'workspace_recovery'`,
+      ))
+      .limit(1);
+    return newlyRecoveredBlocker.length === 0;
   }
 
   /**
@@ -2140,7 +2157,7 @@ export function recoveryService(
       .where(
         and(
           eq(agentWakeupRequests.companyId, companyId),
-          eq(agentWakeupRequests.status, "queued"),
+          sql`${agentWakeupRequests.status} = 'queued'`,
           sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
           agentId ? eq(agentWakeupRequests.agentId, agentId) : sql`true`,
         ),

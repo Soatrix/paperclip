@@ -1,6 +1,6 @@
 {
-  "id": "e21a8614-4e7c-419c-bac5-4cde6ac42c7f",
-  "prevId": "9b8bbe3a-27da-4a8d-ad58-fece533b5768",
+  "id": "30e7f99f-ce0e-4f7f-9a3e-b32a45460343",
+  "prevId": "cbe04295-ecac-4387-9e6d-83e87a276740",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -4781,6 +4781,28 @@
           ],
           "isUnique": false,
           "where": "\"agent_wakeup_requests\".\"requested_by_actor_type\" = 'system' AND \"agent_wakeup_requests\".\"requested_by_actor_id\" LIKE 'native-status-wake-dispatch:%'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "agent_wakeup_requests_company_idempotency_key_idx": {
+          "name": "agent_wakeup_requests_company_idempotency_key_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "idempotency_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"agent_wakeup_requests\".\"idempotency_key\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -22756,6 +22778,12 @@
         },
         "repository_skill_path": {
           "name": "repository_skill_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "repository_wrapper": {
+          "name": "repository_wrapper",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -42062,6 +42090,28 @@
           ],
           "isUnique": false,
           "where": "\"heartbeat_runs\".\"cost_accounting_pending\" = true",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "heartbeat_runs_company_late_receipt_pending_idx": {
+          "name": "heartbeat_runs_company_late_receipt_pending_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "agent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "(\"heartbeat_runs\".\"usage_json\"->>'accountingLateReceiptPending') = 'true'",
           "concurrently": true,
           "method": "btree",
           "with": {}

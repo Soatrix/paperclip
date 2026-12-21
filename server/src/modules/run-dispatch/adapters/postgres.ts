@@ -677,6 +677,11 @@ export function createPostgresRunDispatchAdapter(
       interactionResolvedAt !== null && !Number.isNaN(Date.parse(interactionResolvedAt));
     const isResolvedInteractionContinuation = isResolvedInteractionContinuationWakeContext(context);
 
+    // Soatrix: a changes_requested execution state means the signoff policy
+    // just sent the work back to this agent. Any wait-for-review advice in the
+    // continuation summary predates that bounce, so it must not park the run.
+    const issueExecutionChangesRequested = issue?.status === "in_progress"
+      && parseIssueExecutionState(issue.executionState)?.status === "changes_requested";
     const continuationParkApplies = Boolean(
       issue &&
         issue.status === "in_progress" &&
@@ -781,6 +786,7 @@ export function createPostgresRunDispatchAdapter(
       isCompletedOnboardingHandoffWake: completedOnboardingHandoffWake,
       continuationParkApplies,
       continuationParksExecutor,
+      issueExecutionChangesRequested,
       continuationSummaryBody,
       wakeReason,
       retryReason,

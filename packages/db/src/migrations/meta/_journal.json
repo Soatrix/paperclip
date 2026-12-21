@@ -3937,17 +3937,38 @@
       "breakpoints": true
     },
     {
-      "idx": 564,
+      "idx": 566,
       "version": "7",
-      "when": 1797752277078,
-      "tag": "0564_soft_delete_companies",
+      "when": 1797692541931,
+      "tag": "0566_low_mentallo",
       "breakpoints": true
     },
     {
-      "idx": 565,
+      "idx": 567,
+      "version": "7",
+      "when": 1797752277078,
+      "tag": "0567_soft_delete_companies",
+      "breakpoints": true
+    },
+    {
+      "idx": 568,
       "version": "7",
       "when": 1797750668043,
-      "tag": "0565_add_archived_deleted_at_to_entities",
+      "tag": "0568_add_archived_deleted_at_to_entities",
+      "breakpoints": true
+    },
+    {
+      "idx": 569,
+      "version": "7",
+      "when": 1797682339873,
+      "tag": "0569_jazzy_spacker_dave",
+      "breakpoints": true
+    },
+    {
+      "idx": 570,
+      "version": "7",
+      "when": 1797686658343,
+      "tag": "0570_first_obadiah_stane",
       "breakpoints": true
     }
   ]
