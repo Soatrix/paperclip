@@ -4,6 +4,8 @@ import {
   parseClaudeStreamJson,
   detectClaudeLoginRequired,
   extractClaudeRetryNotBefore,
+  claudeNimDegradedRetryNotBefore,
+  CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS,
   isClaudeContextWindowExhaustedText,
   isClaudeProviderQuotaError,
   isClaudeTransientUpstreamError,
@@ -315,6 +317,28 @@ describe("isClaudeTransientUpstreamError", () => {
     expect(isClaudeTransientUpstreamError({ stderr: nimDegraded })).toBe(true);
     // A non-NIM 400 invalid request is still not transient.
     expect(isClaudeTransientUpstreamError({ errorMessage: "Invalid request_error: Unknown parameter 'foo'." })).toBe(false);
+  });
+});
+
+describe("claudeNimDegradedRetryNotBefore", () => {
+  const nimDegraded = `API Error: 400 {"error":{"message":"litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'status': 400, 'title': 'Bad Request', 'detail': "Function id '948fe171-ce7a-4332-8bc0-5e14e90259f9': DEGRADED function cannot be invoked"}"}}`;
+
+  // The degraded function reports no reset, so the retry must wait the outage
+  // cooldown the server applies to this refusal instead of the bounded schedule.
+  it("waits the outage cooldown after a DEGRADED NIM refusal", () => {
+    const now = new Date("2026-12-21T08:00:00.000Z");
+    for (const surface of [{ errorMessage: nimDegraded }, { stderr: nimDegraded }, { stdout: nimDegraded }]) {
+      expect(claudeNimDegradedRetryNotBefore(surface, now)?.toISOString()).toBe("2026-12-21T09:00:00.000Z");
+    }
+    expect(CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS).toBe(60 * 60_000);
+  });
+
+  it("leaves every other refusal on its existing retry cadence", () => {
+    const now = new Date("2026-12-21T08:00:00.000Z");
+    expect(claudeNimDegradedRetryNotBefore({ errorMessage: "API Error: 429 Too Many Requests" }, now)).toBeNull();
+    expect(claudeNimDegradedRetryNotBefore({ errorMessage: "API Error: 503 Service Unavailable" }, now)).toBeNull();
+    expect(claudeNimDegradedRetryNotBefore({ errorMessage: "Invalid request_error: Unknown parameter 'foo'." }, now)).toBeNull();
+    expect(claudeNimDegradedRetryNotBefore({}, now)).toBeNull();
   });
 });
 

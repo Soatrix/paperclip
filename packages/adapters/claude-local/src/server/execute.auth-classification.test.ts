@@ -617,7 +617,8 @@ describe("claude_local rate limit provider failure evidence", () => {
   it("records a typed rate-limit provider failure for a proxied 429 failure", async () => {
     const outcome = await runCase({ stdout: jsonl(init, failure(NIM_429, 429)) });
     expect(outcome.errorCode).toBe("claude_transient_upstream");
-    const providerFailure = (outcome.resultJson as Record<string, unknown>).providerFailure;
+    const resultJson = outcome.resultJson as Record<string, unknown>;
+    const providerFailure = resultJson.providerFailure;
     expect(providerFailure).toMatchObject({
       schema: "paperclip.provider-failure.v1",
       provider: "anthropic",
@@ -626,12 +627,18 @@ describe("claude_local rate limit provider failure evidence", () => {
       httpStatus: 429,
       retryability: "unknown",
     });
+    // A NIM 429 is a per-minute gateway window: no run-level wait, the bounded
+    // transient retry cadence applies as before.
+    expect(resultJson.retryNotBefore).toBeUndefined();
+    expect(resultJson.transientRetryNotBefore).toBeUndefined();
   });
 
   it("records a typed rate-limit provider failure for a proxied 400 degraded NIM failure", async () => {
+    const startedAt = Date.now();
     const outcome = await runCase({ stdout: jsonl(init, failure(NIM_400_DEGRADED, 400)) });
     expect(outcome.errorCode).toBe("claude_transient_upstream");
-    const providerFailure = (outcome.resultJson as Record<string, unknown>).providerFailure;
+    const resultJson = outcome.resultJson as Record<string, unknown>;
+    const providerFailure = resultJson.providerFailure;
     expect(providerFailure).toMatchObject({
       schema: "paperclip.provider-failure.v1",
       provider: "anthropic",
@@ -640,6 +647,14 @@ describe("claude_local rate limit provider failure evidence", () => {
       httpStatus: 400,
       retryability: "unknown",
     });
+    // The degraded function reports no reset, so the transient retry waits the
+    // outage cooldown instead of re-invoking the dead function on the bounded
+    // schedule. The typed refusal stays unreset ("unknown"): only the run's
+    // own retry contract carries the wait.
+    expect(resultJson.retryNotBefore).toBe(resultJson.transientRetryNotBefore);
+    const retryNotBefore = Date.parse(resultJson.transientRetryNotBefore as string);
+    expect(retryNotBefore).toBeGreaterThanOrEqual(startedAt + 55 * 60_000);
+    expect(retryNotBefore).toBeLessThanOrEqual(Date.now() + 65 * 60_000);
   });
 
   it("records no rate-limit provider failure for a 503 overload", async () => {

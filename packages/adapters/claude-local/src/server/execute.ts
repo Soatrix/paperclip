@@ -78,6 +78,7 @@ import {
   describeClaudeFailure,
   detectClaudeLoginRequired,
   extractClaudeRetryNotBefore,
+  claudeNimDegradedRetryNotBefore,
   isClaudeMaxTurnsResult,
   isClaudeProviderQuotaError,
   isClaudeRefusalResult,
@@ -1258,20 +1259,29 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             stderr: proc.stderr,
             errorMessage: fallbackErrorMessage,
           });
+        // A DEGRADED NIM function refusal names no reset; the reported-reset
+        // parse stays null, so the retry waits the outage-scale cooldown
+        // instead of re-invoking the dead function on the bounded schedule.
+        const reportedRetryNotBefore = extractClaudeRetryNotBefore({
+          parsed: null,
+          stdout: proc.stdout,
+          stderr: proc.stderr,
+          errorMessage: fallbackErrorMessage,
+        });
         const transientRetryNotBefore = providerQuota || transientUpstream
-          ? extractClaudeRetryNotBefore({
+          ? (reportedRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
               parsed: null,
               stdout: proc.stdout,
               stderr: proc.stderr,
               errorMessage: fallbackErrorMessage,
-            })
+            }))
           : null;
         const rateLimitFailure = rateLimitUpstream
           ? claudeRateLimitProviderFailure({
               provider,
               message: fallbackErrorMessage ?? "",
               httpStatus: claudeProviderErrorStatus(fallbackErrorMessage) ?? claudeResultHttpStatus(null),
-              resetAt: transientRetryNotBefore,
+              resetAt: reportedRetryNotBefore,
             })
           : null;
         const errorCode = proc.errorCode
@@ -1443,20 +1453,29 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           stderr: proc.stderr,
           errorMessage,
         });
+      // A DEGRADED NIM function refusal names no reset; the reported-reset
+      // parse stays null, so the retry waits the outage-scale cooldown
+      // instead of re-invoking the dead function on the bounded schedule.
+      const reportedRetryNotBefore = extractClaudeRetryNotBefore({
+        parsed,
+        stdout: proc.stdout,
+        stderr: proc.stderr,
+        errorMessage,
+      });
       const transientRetryNotBefore = providerQuota || transientUpstream
-        ? extractClaudeRetryNotBefore({
+        ? (reportedRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
             parsed,
             stdout: proc.stdout,
             stderr: proc.stderr,
             errorMessage,
-          })
+          }))
         : null;
       const rateLimitFailure = rateLimitUpstream
         ? claudeRateLimitProviderFailure({
             provider,
             message: errorMessage ?? "",
             httpStatus: claudeResultHttpStatus(parsed) ?? claudeProviderErrorStatus(errorMessage),
-            resetAt: transientRetryNotBefore,
+            resetAt: reportedRetryNotBefore,
           })
         : null;
       const resolvedErrorCode = proc.errorCode
