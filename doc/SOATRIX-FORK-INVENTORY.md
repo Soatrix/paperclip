@@ -15,7 +15,17 @@ to_entities` are renumbered to `0567`/`0568` here because upstream claimed
 the target branch already contains migrations through `0565` (numbers are
 append-only; their `client.ts` top-level-statements entry follows the new
 name). Content is unchanged, and the runtime migrator skips already-applied
-migrations by content hash or name.
+migrations by content hash or name. The renumbering also reorders the applied
+sequence (upstream ran jazzy → obadiah → low_mentallo; here low_mentallo at
+`0566` applies first), so the newest snapshot `meta/0570_snapshot.json` —
+which upstream generated before `low_mentallo`'s partial indexes and without
+the fork's soft-delete columns — is patched to the merged schema state
+(soft-delete columns copied verbatim from the fork's `0563` snapshot, the
+five `execution_workspace*`/`workspace_operations` partial indexes from
+`0566`) to keep `migration-snapshot-drift.test.ts` green. The drift test's
+"commit the generated migration" advice does not apply to an integration:
+its generated `ALTER TABLE ... ADD COLUMN` statements would re-add columns
+the renumbered `0567`/`0568` already create and fail on a fresh database.
 
 The two blocks at the end are machine-checked by
 `.github/scripts/tests/soatrix-fork-inventory.test.mjs`, which runs in the
