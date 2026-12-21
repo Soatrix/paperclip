@@ -29,6 +29,7 @@ import { WorkspaceRetryControl } from "../components/WorkspaceRetryButton";
 import { isLockedIssueStub, LockedIssueChip } from "@/components/LockedIssueChip";
 import { canManageIssuePrivacy } from "../lib/issuePrivacy";
 import { TextAttachmentContext } from "../context/TextAttachmentContext";
+import { TaskRecordPanelContext } from "../context/TaskRecordPanelContext";
 import { TaskPanelPeekContext, type TaskPanelPeek, type TaskPanelPeekTarget } from "../context/TaskPanelPeekContext";
 import { useTaskPluginPanels, taskPluginPanelActivationKey, taskPluginPanelId } from "@/hooks/useTaskPluginPanels";
 import { useTaskBrowsers, useBrowserArrivals } from "@/hooks/useTaskBrowsers";
@@ -1000,7 +1001,7 @@ function IssueChatSkeleton() {
   );
 }
 
-function useTaskDetailInterfaceMode(conversationMode = false) {
+export function useTaskDetailInterfaceMode(conversationMode = false) {
   const {
     enabled: classicTaskInterfacePreferenceEnabled,
     loaded: classicTaskInterfaceLoaded,
@@ -1018,7 +1019,10 @@ function useTaskDetailInterfaceMode(conversationMode = false) {
     taskChatShellEnabled,
     streamlinedTaskDetailEnabled: streamlinedUiEnabled && taskChatShellEnabled,
     streamlinedUiEnabled,
-    loaded: classicTaskInterfaceLoaded && streamlinedUiLoaded && coordinatorLoaded,
+    // Agent conversations always render in the chat shell regardless of the
+    // classic task interface or workspace preference, so they never need to
+    // block first paint waiting on session or experimental-settings reads.
+    loaded: conversationMode || (classicTaskInterfaceLoaded && streamlinedUiLoaded && coordinatorLoaded),
   };
 }
 
@@ -3376,7 +3380,7 @@ export function IssueDetail({ tasksTab }: { tasksTab?: TaskSidePanelProps["tasks
 
 /** One controller and surface for both task URLs and agent conversations. */
 export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskSidePanelProps["tasksTab"]; conversation?: {
-  agent: Agent; issue: Issue | null; ensureIssue: () => Promise<Issue>;
+  agent: Agent; issue: Issue | null; userId?: string | null; ensureIssue: () => Promise<Issue>;
   onReady?: () => void;
 } }) {
   const { issueId: routeIssueId, companyPrefix } = useParams<{ issueId: string; companyPrefix: string }>();
@@ -3439,6 +3443,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     handled?: boolean;
   } | null>(null);
   const [openAttachment, setOpenAttachment] = useState<{ issueId: string; id: string; title: string; requestId: number } | null>(null);
+  const [openRecord, setOpenRecord] = useState<{ issueId: string; id: string; title?: string; requestId: number } | null>(null);
   const [openPanelTask, setOpenPanelTask] = useState<{ issueId: string; taskRef: string; title?: string | null; requestId: number } | null>(null);
   const [openSkill, setOpenSkill] = useState<{ id: string; name: string } | null>(null);
   const handleSkillOpened = useCallback((skillId: string) => {
@@ -4000,7 +4005,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     ...companyProjectsQuery(selectedCompanyId!),
     enabled: !!selectedCompanyId,
   });
-  const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
+  const currentUserId = session?.user?.id ?? session?.session?.userId ?? conversation?.userId ?? null;
   const canTrackRecents =
     (streamlinedUiEnabled || coordinatorWorkspaceEnabled)
     && sessionResolved
@@ -4327,6 +4332,13 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     setPanelVisible(true);
   }, [issue?.id, setPanelVisible, suppressPanelUntilPlan]);
   const handleAttachmentOpened = useCallback(() => setOpenAttachment(null), []);
+  const handleRecordOpened = useCallback(() => setOpenRecord(null), []);
+  const handleOpenRecordInPanel = useCallback((id: string, title?: string) => {
+    if (!issue?.id) return;
+    setOpenRecord({ issueId: issue.id, id, title, requestId: Date.now() });
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [issue?.id, openTaskSidePanel, isMobile]);
   const handlePanelTaskOpened = useCallback(() => setOpenPanelTask(null), []);
   const handleOpenTaskInPanel = useCallback((target: TaskPanelPeekTarget) => {
     if (!issue?.id) return;
@@ -6781,6 +6793,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         documentDeepLink?.issueId === panelIssue.id ? documentDeepLink : null,
       onAttachmentOpened: handleAttachmentOpened,
       openAttachment: !isMobile && openAttachment?.issueId === panelIssue.id ? openAttachment : null,
+      openRecord: !isMobile && openRecord?.issueId === panelIssue.id ? openRecord : null,
+      onRecordOpened: handleRecordOpened,
       openSkillId: openSkill?.id ?? null,
       openSkillName: openSkill?.name ?? null,
       onSkillOpened: handleSkillOpened,
@@ -6850,6 +6864,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     openPanel,
     openAttachment,
     handleAttachmentOpened,
+    openRecord,
+    handleRecordOpened,
     openPanelTask,
     handlePanelTaskOpened,
     openSkill,
@@ -8793,7 +8809,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         isUnreadForMe={chatIsUnreadForMe}
         initialLastReadAt={chatInitialLastReadAt}
       >
-      <TaskPanelPeekContext.Provider value={pageTaskPeek}><TextAttachmentContext.Provider value={taskChatShellEnabled ? handleOpenTextAttachment : null}><IssueGalleryContext.Provider value={openIssueGallery}>
+      <TaskPanelPeekContext.Provider value={pageTaskPeek}><TaskRecordPanelContext.Provider value={taskChatShellEnabled ? handleOpenRecordInPanel : null}><TextAttachmentContext.Provider value={taskChatShellEnabled ? handleOpenTextAttachment : null}><IssueGalleryContext.Provider value={openIssueGallery}>
         <div
           data-task-chat-shell={taskChatShellEnabled ? "" : undefined}
           data-classic-task-shell={!isMobile && !taskChatShellEnabled && resolvedDetailTab === "chat" ? "" : undefined}
@@ -9691,6 +9707,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     onArtifactsOpened={handleArtifactsOpened}
                     onAttachmentOpened={handleAttachmentOpened}
                     openAttachment={openAttachment?.issueId === issue.id ? openAttachment : null}
+                    openRecord={openRecord?.issueId === issue.id ? openRecord : null}
+                    onRecordOpened={handleRecordOpened}
                     openSkillId={openSkill?.id ?? null}
                     openSkillName={openSkill?.name ?? null}
                     onSkillOpened={handleSkillOpened}
@@ -9774,7 +9792,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           ) : null}
           <ScrollToBottom />
         </div>
-      </IssueGalleryContext.Provider></TextAttachmentContext.Provider></TaskPanelPeekContext.Provider>
+      </IssueGalleryContext.Provider></TextAttachmentContext.Provider></TaskRecordPanelContext.Provider></TaskPanelPeekContext.Provider>
       </AgentChatReadProvider>
     </FileViewerProvider>
   );

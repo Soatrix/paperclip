@@ -6,7 +6,12 @@ before an upstream integration, and update it in the same pull request as any
 fork-specific change.
 
 Baseline: fork master `3a1fa712` diverged from upstream at `508f8552`
-(2026-12-07). PR #24 integrates upstream through `6c09f057` (2026-12-15).
+(2026-12-07). PR #43 integrated upstream through `191a5c452c` (2026-12-19);
+this merge integrates upstream through `7c9e0a48f6` (2026-12-19). Fork
+migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
+to_entities` are renumbered to `0567`/`0568` here because upstream claimed
+0564-0566 first; content is unchanged, and the runtime migrator skips
+already-applied migrations by content hash or name.
 
 The two blocks at the end are machine-checked by
 `.github/scripts/tests/soatrix-fork-inventory.test.mjs`, which runs in the
