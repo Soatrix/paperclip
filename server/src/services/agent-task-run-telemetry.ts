@@ -198,8 +198,6 @@ const FAILURE_CAUSE_BY_ERROR_CODE: Record<string, AgentRunFailureCause> = {
 
   // Provider errors (fallback when providerFailure.category is absent or unknown)
   native_provider_model_rejected: "provider_error",
-  native_provider_startup_rejected: "provider_error",
-  native_provider_runtime_missing: "provider_error",
   model_not_found: "provider_error",
   provider_tool_definition_invalid: "provider_error",
   provider_transport_failed: "provider_error",

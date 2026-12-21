@@ -166,12 +166,19 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
 
   function getCompanyQuery(
     database: Pick<Db, "select">,
-    companyId?: string,
+    opts: string | { companyId?: string; ids?: readonly string[] } = {},
   ) {
     const { start, end } = currentUtcMonthWindow();
+    // Soft-delete filtering stays centralized here: every caller — including
+    // upstream's id-list variant — must exclude deleted companies.
+    const companyId = typeof opts === "string" ? opts : opts.companyId;
+    const ids = typeof opts === "string" ? undefined : opts.ids;
     const conditions = [isNull(companies.deletedAt)];
     if (companyId) {
       conditions.push(eq(companies.id, companyId));
+    }
+    if (ids) {
+      conditions.push(inArray(companies.id, [...ids]));
     }
     return database
       .select({
@@ -277,7 +284,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     listByIds: async (ids: readonly string[]) => {
       const uniqueIds = [...new Set(ids.filter((id) => UUID_RE.test(id)))];
       if (uniqueIds.length === 0) return [];
-      const rows = await getCompanyQuery(db).where(inArray(companies.id, uniqueIds));
+      const rows = await getCompanyQuery(db, { ids: uniqueIds });
       return rows.map((row) => enrichCompany(row));
     },
 
