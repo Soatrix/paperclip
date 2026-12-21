@@ -3977,6 +3977,41 @@
       "when": 1797696501192,
       "tag": "0571_minor_nebula",
       "breakpoints": true
+    },
+    {
+      "idx": 572,
+      "version": "7",
+      "when": 1797702041877,
+      "tag": "0572_heavy_morlun",
+      "breakpoints": true
+    },
+    {
+      "idx": 573,
+      "version": "7",
+      "when": 1797708684157,
+      "tag": "0573_thankful_roxanne_simpson",
+      "breakpoints": true
+    },
+    {
+      "idx": 574,
+      "version": "7",
+      "when": 1797787966417,
+      "tag": "0574_remarkable_cerebro",
+      "breakpoints": true
+    },
+    {
+      "idx": 575,
+      "version": "7",
+      "when": 1797809789167,
+      "tag": "0575_whole_diamondback",
+      "breakpoints": true
+    },
+    {
+      "idx": 576,
+      "version": "7",
+      "when": 1797870873850,
+      "tag": "0576_wise_frightful_four",
+      "breakpoints": true
     }
   ]
 }

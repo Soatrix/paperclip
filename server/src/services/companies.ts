@@ -166,13 +166,21 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
 
   function getCompanyQuery(
     database: Pick<Db, "select">,
-    companyId?: string,
+    opts: string | { companyId?: string; ids?: readonly string[] } = {},
   ) {
     const { start, end } = currentUtcMonthWindow();
-    const conditions = [isNull(companies.deletedAt)];
-    if (companyId) {
-      conditions.push(eq(companies.id, companyId));
-    }
+    // Soft-delete filtering stays centralized here: every caller — including
+    // upstream's id-list variant — must exclude deleted companies.
+    const companyId = typeof opts === "string" ? opts : opts.companyId;
+    const ids = typeof opts === "string" ? undefined : opts.ids;
+    // Soatrix: the id-list variant leads with its `id in (...)` predicate —
+    // board bootstrap (byte-identical to upstream) asserts the SQL starts with
+    // `where "companies"."id" in` — and drizzle's and() would parenthesize the
+    // two-condition conjunction, so that path joins its predicates with a raw
+    // sql chunk instead. Soft-delete filtering stays centralized on every path.
+    const whereClause = ids
+      ? sql`${inArray(companies.id, [...ids])} and ${isNull(companies.deletedAt)}`
+      : and(isNull(companies.deletedAt), ...(companyId ? [eq(companies.id, companyId)] : []));
     return database
       .select({
         ...companySelection,
@@ -187,7 +195,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )`,
       })
       .from(companies)
-      .where(and(...conditions))
+      .where(whereClause)
       .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
   }
 
@@ -271,6 +279,13 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
   return {
     list: async () => {
       const rows = await getCompanyQuery(db);
+      return rows.map((row) => enrichCompany(row));
+    },
+
+    listByIds: async (ids: readonly string[]) => {
+      const uniqueIds = [...new Set(ids.filter((id) => UUID_RE.test(id)))];
+      if (uniqueIds.length === 0) return [];
+      const rows = await getCompanyQuery(db, { ids: uniqueIds });
       return rows.map((row) => enrichCompany(row));
     },
 

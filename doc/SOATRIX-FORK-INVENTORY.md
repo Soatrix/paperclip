@@ -7,7 +7,9 @@ fork-specific change.
 
 Baseline: fork master `3a1fa712` diverged from upstream at `508f8552`
 (2026-12-07). PR #43 integrated upstream through `191a5c452c` (2026-12-19);
-this merge integrates upstream through `7c9e0a48f6` (2026-12-19). Fork
+PR #65 integrated upstream through `18d081f6` (2026-12-21, squash-merged, so
+upstream commits through that sha live in master's tree but not its ancestry);
+this merge integrates upstream through `0bb512cd` (2026-12-21). Fork
 migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
 to_entities` are renumbered to `0567`/`0568` here because upstream claimed
 0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
@@ -26,6 +28,15 @@ five `execution_workspace*`/`workspace_operations` partial indexes from
 "commit the generated migration" advice does not apply to an integration:
 its generated `ALTER TABLE ... ADD COLUMN` statements would re-add columns
 the renumbered `0567`/`0568` already create and fail on a fresh database.
+The `0bb512cd` integration renumbers upstream's `0568_heavy_morlun` through
+`0572_wise_frightful_four` to fork `0572`–`0576` (fork numbers are
+append-only; their `client.ts` top-level-statements entries follow the new
+names, and their snapshots land as `meta/0572_snapshot.json`–
+`meta/0576_snapshot.json`, with `0576` patched to carry the fork's
+soft-delete columns from `0571`), and drops the merge-re-introduced upstream
+copies `0564_jazzy_spacker_dave`, `0565_first_obadiah_stane` and
+`0567_minor_nebula` that the fork already integrates under `0569`/`0570`/
+`0571`.
 
 The two blocks at the end are machine-checked by
 `.github/scripts/tests/soatrix-fork-inventory.test.mjs`, which runs in the

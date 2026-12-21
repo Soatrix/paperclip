@@ -24,6 +24,7 @@ import { readNativeModelRejectionDiagnostic, readNativeTurnFailureDiagnostic } f
 import { readRemoteRunnerRecoveryDiagnostic, readRemoteRunnerRecoveryError } from "./native-runtime/remote-runner-recovery-diagnostics.js";
 import { readNativeSupervisorBusyError } from "./native-runtime/native-supervisor-busy-diagnostics.js";
 import { readNativeStagedAttachmentError } from "./native-runtime/native-staged-attachment-diagnostics.js";
+import { readNativeHarnessRestoreError } from "./native-runtime/native-harness-restore-diagnostics.js";
 import { MANAGED_GIT_WORKTREE_REASON_CODES, PERSISTED_WORKSPACE_SOURCE_REASON_CODES, readManagedGitInspectionDiagnostic } from "./workspace-validation-diagnostics.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
@@ -65,6 +66,7 @@ export interface RunFailureReportOptions {
    * could not finish before dispatch, with the same `pending` handshake.
    */
   projectAuthCheckRetry?: "pending" | "scheduled" | "not_scheduled";
+  pluginTaskCleanupRetry?: "pending" | "scheduled" | "not_scheduled";
   /**
    * The `runner_revision_wait` decision for a typed `runner_revision_mismatch`
    * (the remote Runner host is still updating), from setup or a pre-turn native
@@ -80,6 +82,12 @@ export interface RunFailureException {
   code?: string;
   status?: number;
   requestId?: string;
+  /**
+   * The error opted in with `groupsUncodedCause: true`: its own code names the
+   * failure when the deepest cause carries no code. Reporting then groups by
+   * this code instead of the cause's bare class name.
+   */
+  groupsUncodedCause?: true;
 }
 
 export interface RunFailureDiagnostics {
@@ -206,6 +214,28 @@ export const collectRunFailureSecretValues = collectDiagnosticEnvironmentSecrets
 /** Short host values that stay private as whole tokens only. */
 export const collectRunFailureHostTokenSecrets = collectHostEnvironmentTokenSecrets;
 
+/**
+ * Compile the sorted alternation into one or more regexes. A single combined
+ * pattern that V8 refuses to compile ("Regular expression too large") is
+ * split in half recursively; a lone oversized alternative is dropped rather
+ * than throwing — degraded redaction beats no report at all.
+ */
+function compileRedactionPatterns(
+  alternatives: readonly { value: string; pattern: string }[],
+): RegExp[] {
+  if (alternatives.length === 0) return [];
+  try {
+    return [new RegExp(alternatives.map((entry) => entry.pattern).join("|"), "gu")];
+  } catch {
+    if (alternatives.length === 1) return [];
+    const mid = Math.floor(alternatives.length / 2);
+    return [
+      ...compileRedactionPatterns(alternatives.slice(0, mid)),
+      ...compileRedactionPatterns(alternatives.slice(mid)),
+    ];
+  }
+}
+
 /** Redact literal, JSON-escaped and URI-encoded forms without rewriting markers. */
 export function redactRunFailureSecretValues<T>(input: T, values: readonly string[],
   tokenValues: readonly string[] = []): T {
@@ -227,9 +257,22 @@ export function redactRunFailureSecretValues<T>(input: T, values: readonly strin
       pattern: `(?<![\\p{L}\\p{N}_])${escape(value)}(?![\\p{L}\\p{N}_])` })),
   ].sort((a, b) => b.value.length - a.value.length);
   if (alternatives.length === 0) return input;
-  const pattern = new RegExp(alternatives.map((entry) => entry.pattern).join("|"), "gu");
+  // Soatrix: V8 bounds the compiled size of one RegExp. A CI runner's host
+  // environment exports enough selected values (its own metadata plus this
+  // fork's PAPERCLIP_CI_* inputs) that one combined alternation can exceed
+  // the bound; `new RegExp` then throws "Regular expression too large", the
+  // report path catches it, and the whole run-failure report is swallowed.
+  // Compile the same sorted alternation in bounded chunks instead and apply
+  // them in order — identical matches in the common case, graceful chunked
+  // redaction when one combined pattern cannot compile.
+  const patterns = compileRedactionPatterns(alternatives);
+  if (patterns.length === 0) return input;
   const redact = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(pattern, () => REDACTED_EVENT_VALUE);
+    if (typeof value === "string") {
+      let result = value;
+      for (const pattern of patterns) result = result.replace(pattern, () => REDACTED_EVENT_VALUE);
+      return result;
+    }
     if (Array.isArray(value)) return value.map(redact);
     if (value && typeof value === "object") {
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redact(entry)]));
@@ -287,6 +330,14 @@ export function collectRunFailureDiagnostics(run: Run, options: RunFailureReport
   if (stagedAttachment) {
     execution.nativeStagedAttachmentCheck = stagedAttachment.check;
     if (stagedAttachment.refusedBy.length) execution.nativeStagedAttachmentRefusedBy = stagedAttachment.refusedBy.join(",");
+  }
+  const harnessRestore = readNativeHarnessRestoreError(options.error) ??
+    readNativeHarnessRestoreError(options.nativeCloseFailure);
+  if (harnessRestore) {
+    execution.nativeHarnessRestoreLimit = harnessRestore.limit;
+    execution.nativeHarnessRestorePhase = harnessRestore.phase;
+    execution.nativeHarnessRestoreReceivedBytes = harnessRestore.receivedBytes;
+    if (harnessRestore.byteSize !== null) execution.nativeHarnessRestoreByteSize = harnessRestore.byteSize;
   }
   const configuration = read(result, "configurationIncomplete");
   if (run.errorCode === "configuration_incomplete" && read(configuration, "reason") === "workspace_base_ref_unresolved") {
@@ -463,6 +514,7 @@ export function collectRunFailureDiagnostics(run: Run, options: RunFailureReport
     if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) entry.status = status;
     const requestId = read(error, "requestId") ?? read(error, "request_id");
     if (typeof requestId === "string") entry.requestId = requestId;
+    if (entry.code !== undefined && read(error, "groupsUncodedCause") === true) entry.groupsUncodedCause = true;
     if (Object.keys(entry).length > 0) exceptions.push(entry);
     else break;
     error = read(error, "cause");

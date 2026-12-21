@@ -56,8 +56,10 @@ export function createLocalDiskStorageProvider(baseDir: string): StorageProvider
     },
 
     async getObject(input): Promise<GetObjectResult> {
+      input.signal?.throwIfAborted();
       const filePath = resolveWithin(root, input.objectKey);
       const stat = await statOrNull(filePath);
+      input.signal?.throwIfAborted();
       if (!stat || !stat.isFile()) {
         throw notFound("Object not found");
       }
@@ -71,8 +73,20 @@ export function createLocalDiskStorageProvider(baseDir: string): StorageProvider
       // next tick, before the caller's await resumes and attaches a listener.
       // That unhandled error crashes the process, so reject here instead.
       input.signal?.throwIfAborted();
+      const stream = createReadStream(filePath, { ...streamOptions, signal: input.signal });
+      const internalErrorListeners = new Set(stream.rawListeners("error"));
+      const onStreamError = (error: Error) => {
+        const hasConsumerErrorListener = stream
+          .rawListeners("error")
+          .some((listener) => listener !== onStreamError && !internalErrorListeners.has(listener));
+        if (hasConsumerErrorListener) return;
+        if (!input.signal?.aborted) {
+          console.warn(`[storage] unobserved local-disk read error for ${input.objectKey}`, error);
+        }
+      };
+      stream.on("error", onStreamError);
       return {
-        stream: createReadStream(filePath, { ...streamOptions, signal: input.signal }),
+        stream,
         contentLength,
         lastModified: stat.mtime,
       };
