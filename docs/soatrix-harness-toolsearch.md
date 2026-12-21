@@ -41,7 +41,8 @@ Two different mechanisms are easy to conflate:
 - `paperclip_search_assigned_tools` (with `paperclip_call_assigned_tool`) is the
   runner-side app-tool search over the assigned MCP catalog
   (`server/src/services/native-runtime/assigned-mcp-tools.ts`,
-  `live-assigned-mcp-tools.ts`, `run-tool-search.ts`). It has its own schema
+  `live-assigned-mcp-tools.ts`, and `server/src/services/run-tool-search.ts`,
+  tested by `server/src/__tests__/run-tool-search.test.ts`). It has its own schema
   pagination and tests and is not involved in this symptom.
 
 The deferred tools above are served by host-level MCP connections whose
