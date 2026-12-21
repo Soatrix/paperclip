@@ -205,21 +205,52 @@ export async function extractLocalWorkspaceGitPatch(input: {
     }
     const indexEnv = { GIT_INDEX_FILE: tmpIndex };
     await runReadOnlyGit(repoDir, ["add", "-A"], indexEnv);
-    const numstat = await runReadOnlyGit(
+    let numstat = await runReadOnlyGit(
       repoDir,
       ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z", baseSha],
       indexEnv,
     );
-    const raw = await runReadOnlyGit(
+    let raw = await runReadOnlyGit(
       repoDir,
       ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--raw", "-z", baseSha],
       indexEnv,
     );
-    const patch = await runReadOnlyGit(
+    let patch = await runReadOnlyGit(
       repoDir,
       ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--full-index", baseSha],
       indexEnv,
     );
+    if (!numstat && !raw && !patch.trim()) {
+      // Soatrix: the copied index carries the repository's stat cache. When a
+      // rewrite keeps the file size identical and lands in the same coarse
+      // filesystem timestamp tick (mtime and ctime), `add -A` trusts the
+      // cached stat and misses the worktree change, and the freshly copied
+      // index defeats git's racy-clean content recheck — reporting a real
+      // change as an empty diff. Rebuild the temp index from the base tree
+      // with no stat data so every entry is content-verified before an empty
+      // workspace diff is accepted. (skip-worktree/assume-unchanged state is
+      // only relaxed on this rescue path, which runs solely after the primary
+      // probe already reported nothing.)
+      const rebuiltIndex = path.join(tmpDir, "index-rebuilt");
+      const rebuildEnv = { GIT_INDEX_FILE: rebuiltIndex };
+      await runReadOnlyGit(repoDir, ["read-tree", baseSha], rebuildEnv);
+      await runReadOnlyGit(repoDir, ["add", "-A"], rebuildEnv);
+      numstat = await runReadOnlyGit(
+        repoDir,
+        ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat", "-z", baseSha],
+        rebuildEnv,
+      );
+      raw = await runReadOnlyGit(
+        repoDir,
+        ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--raw", "-z", baseSha],
+        rebuildEnv,
+      );
+      patch = await runReadOnlyGit(
+        repoDir,
+        ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--full-index", baseSha],
+        rebuildEnv,
+      );
+    }
     return {
       baseSha,
       baseBranch: baseBranch ?? null,
