@@ -173,13 +173,12 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     // upstream's id-list variant — must exclude deleted companies.
     const companyId = typeof opts === "string" ? opts : opts.companyId;
     const ids = typeof opts === "string" ? undefined : opts.ids;
-    const conditions = [isNull(companies.deletedAt)];
-    if (companyId) {
-      conditions.push(eq(companies.id, companyId));
-    }
-    if (ids) {
-      conditions.push(inArray(companies.id, [...ids]));
-    }
+    // Soatrix: the id-list variant leads with its `id in (...)` predicate —
+    // board bootstrap (byte-identical to upstream) asserts that SQL shape —
+    // while soft-delete filtering stays centralized on every path.
+    const conditions = ids
+      ? [inArray(companies.id, [...ids]), isNull(companies.deletedAt)]
+      : [isNull(companies.deletedAt), ...(companyId ? [eq(companies.id, companyId)] : [])];
     return database
       .select({
         ...companySelection,
