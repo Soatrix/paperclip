@@ -1636,6 +1636,7 @@ export type {
   ToolAppMetadataPreflightAttempt,
   ToolAppMetadataPreflightResult,
   ToolOAuthClientRegistrationSource,
+  ToolOAuthHandoff,
   ToolOAuthStartResult,
   ToolActionRequest,
   ToolAccessDecision,

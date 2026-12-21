@@ -1,3 +1,4 @@
+import { textAsUuid } from "../../database-id-filter.js";
 import { notifyStatusCardIssueChange } from "../status-card-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { notifyIssueReviewState } from "../issue-review-state-notifications.js";
@@ -1554,7 +1555,7 @@ export function createHeartbeatScheduling(
       .innerJoin(
         issues,
         and(
-          sql`${issues.id}::text = ${agentTaskSessions.taskKey}`,
+          eq(issues.id, textAsUuid(agentTaskSessions.taskKey)),
           eq(issues.companyId, agentTaskSessions.companyId),
           eq(issues.assigneeAgentId, agentTaskSessions.agentId),
         ),
@@ -1609,7 +1610,7 @@ export function createHeartbeatScheduling(
       .innerJoin(
         issues,
         and(
-          sql`${issues.id}::text = ${agentTaskSessions.taskKey}`,
+          eq(issues.id, textAsUuid(agentTaskSessions.taskKey)),
           eq(issues.companyId, agentTaskSessions.companyId),
           eq(issues.assigneeAgentId, agentTaskSessions.agentId),
         ),

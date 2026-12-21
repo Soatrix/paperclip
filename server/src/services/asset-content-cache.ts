@@ -445,6 +445,12 @@ export async function readBoundedStreamBuffer(
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<Buffer> {
+  // A stream destroyed before this call (with or without an error) never emits
+  // data, end or close again, so the reader below would hang. Surface the
+  // recorded error, or the closed-before-completion failure, immediately.
+  if (stream.destroyed) {
+    throw stream.errored ?? new Error("Asset stream closed before completion");
+  }
   const result = await readBoundedStreamOrOverflow(stream, maxBytes, signal);
   if (result.kind === "overflow") {
     result.stream.destroy();
