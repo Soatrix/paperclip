@@ -138,7 +138,7 @@ remove its entries here in the same commit and say why in the PR.
 
 ### Claude adapter (claude_local)
 - Output-idle watchdog: if the Claude CLI writes nothing to stdout/stderr for
-  `outputIdleTimeoutSec` (default 300s; 0 disables) while no tool is running
+  `outputIdleTimeoutSec` (default 900s; 0 disables) while no tool is running
   (`tool_progress` heartbeats count as output), the process is stopped with
   SIGTERM then SIGKILL after grace, and the attempt finishes as a transient,
   retryable provider stall (`claude_output_idle`, `transient_upstream`) so the
