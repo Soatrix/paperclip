@@ -174,11 +174,13 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     const companyId = typeof opts === "string" ? opts : opts.companyId;
     const ids = typeof opts === "string" ? undefined : opts.ids;
     // Soatrix: the id-list variant leads with its `id in (...)` predicate —
-    // board bootstrap (byte-identical to upstream) asserts that SQL shape —
-    // while soft-delete filtering stays centralized on every path.
-    const conditions = ids
-      ? [inArray(companies.id, [...ids]), isNull(companies.deletedAt)]
-      : [isNull(companies.deletedAt), ...(companyId ? [eq(companies.id, companyId)] : [])];
+    // board bootstrap (byte-identical to upstream) asserts the SQL starts with
+    // `where "companies"."id" in` — and drizzle's and() would parenthesize the
+    // two-condition conjunction, so that path joins its predicates with a raw
+    // sql chunk instead. Soft-delete filtering stays centralized on every path.
+    const whereClause = ids
+      ? sql`${inArray(companies.id, [...ids])} and ${isNull(companies.deletedAt)}`
+      : and(isNull(companies.deletedAt), ...(companyId ? [eq(companies.id, companyId)] : []));
     return database
       .select({
         ...companySelection,
@@ -193,7 +195,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )`,
       })
       .from(companies)
-      .where(and(...conditions))
+      .where(whereClause)
       .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
   }
 
