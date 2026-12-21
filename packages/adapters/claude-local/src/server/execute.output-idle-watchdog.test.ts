@@ -20,7 +20,8 @@ vi.mock("@paperclipai/adapter-utils/execution-target", async () => {
   };
 });
 
-import { execute } from "./execute.js";
+import { DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC, execute } from "./execute.js";
+import { getConfigSchema } from "./config-schema.js";
 
 let cleanupDirs: string[] = [];
 afterEach(() => {
@@ -61,6 +62,18 @@ function buildContext(config: Record<string, unknown> = {}) {
 }
 
 describe("claude_local output-idle watchdog", () => {
+  it("defaults above healthy thinking silence and keeps the config schema in step", () => {
+    // GlitchTip PAPERCLIP-SERVER-16: production stopped healthy runs that sat
+    // silent for the full old 300s default while thinking (no tool running).
+    // The default must stay above the longest healthy silence while still
+    // reclaiming a dead stream well before the wall-clock timeout.
+    expect(DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC).toBe(900);
+    // The adapter config UI persists its own field default, so it must never
+    // drift from the runtime fallback.
+    const field = getConfigSchema().fields.find(f => f.key === "outputIdleTimeoutSec");
+    expect(field?.default).toBe(DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC);
+  });
+
   it("stops a silent CLI as a transient, retryable provider stall", async () => {
     const dir = mkdtempSync(join(tmpdir(), "paperclip-output-idle-"));
     const command = makeCli(dir, `

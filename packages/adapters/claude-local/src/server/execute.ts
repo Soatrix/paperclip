@@ -127,7 +127,14 @@ const executeClaudeAcp = createClaudeAcpExecutor();
 // outputIdleTimeoutSec while no tool is running, the process is stopped and the
 // attempt finishes as a transient, retryable provider stall so the existing
 // transient retry lane resumes the session.
-const DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC = 300;
+// The threshold must sit above the longest healthy silence: a long-context
+// agent thinking through a hard turn (no tool running) can produce no
+// stdout/stderr for many minutes, and killing that is a false positive that
+// throws away the in-flight turn (observed in production as GlitchTip
+// PAPERCLIP-SERVER-16, healthy runs stopped at exactly the old 300s default).
+// 900s keeps reclaiming a genuinely dead stream well before the wall-clock
+// timeout while leaving healthy thinking turns alone.
+export const DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC = 900;
 // Poll granularity for the idle check. A tool_progress heartbeat or any CLI
 // output resets the idle clock.
 const OUTPUT_IDLE_WATCHDOG_INTERVAL_MS = 1_000;
