@@ -388,11 +388,6 @@ function readBoundedStreamOrOverflow(
       );
     };
 
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-
     const onData = (chunk: Buffer | string) => {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -431,6 +426,14 @@ function readBoundedStreamOrOverflow(
         fail(new Error("Asset stream closed before completion"));
       }
     };
+
+    // Checked only after every handler above is declared: onAbort's cleanup
+    // removes the (not yet attached) data listener, so calling it earlier
+    // would dereference onData inside its temporal dead zone.
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
 
     signal?.addEventListener("abort", onAbort, { once: true });
     stream.on("data", onData);

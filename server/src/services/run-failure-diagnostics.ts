@@ -214,6 +214,28 @@ export const collectRunFailureSecretValues = collectDiagnosticEnvironmentSecrets
 /** Short host values that stay private as whole tokens only. */
 export const collectRunFailureHostTokenSecrets = collectHostEnvironmentTokenSecrets;
 
+/**
+ * Compile the sorted alternation into one or more regexes. A single combined
+ * pattern that V8 refuses to compile ("Regular expression too large") is
+ * split in half recursively; a lone oversized alternative is dropped rather
+ * than throwing — degraded redaction beats no report at all.
+ */
+function compileRedactionPatterns(
+  alternatives: readonly { value: string; pattern: string }[],
+): RegExp[] {
+  if (alternatives.length === 0) return [];
+  try {
+    return [new RegExp(alternatives.map((entry) => entry.pattern).join("|"), "gu")];
+  } catch {
+    if (alternatives.length === 1) return [];
+    const mid = Math.floor(alternatives.length / 2);
+    return [
+      ...compileRedactionPatterns(alternatives.slice(0, mid)),
+      ...compileRedactionPatterns(alternatives.slice(mid)),
+    ];
+  }
+}
+
 /** Redact literal, JSON-escaped and URI-encoded forms without rewriting markers. */
 export function redactRunFailureSecretValues<T>(input: T, values: readonly string[],
   tokenValues: readonly string[] = []): T {
@@ -235,9 +257,22 @@ export function redactRunFailureSecretValues<T>(input: T, values: readonly strin
       pattern: `(?<![\\p{L}\\p{N}_])${escape(value)}(?![\\p{L}\\p{N}_])` })),
   ].sort((a, b) => b.value.length - a.value.length);
   if (alternatives.length === 0) return input;
-  const pattern = new RegExp(alternatives.map((entry) => entry.pattern).join("|"), "gu");
+  // Soatrix: V8 bounds the compiled size of one RegExp. A CI runner's host
+  // environment exports enough selected values (its own metadata plus this
+  // fork's PAPERCLIP_CI_* inputs) that one combined alternation can exceed
+  // the bound; `new RegExp` then throws "Regular expression too large", the
+  // report path catches it, and the whole run-failure report is swallowed.
+  // Compile the same sorted alternation in bounded chunks instead and apply
+  // them in order — identical matches in the common case, graceful chunked
+  // redaction when one combined pattern cannot compile.
+  const patterns = compileRedactionPatterns(alternatives);
+  if (patterns.length === 0) return input;
   const redact = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(pattern, () => REDACTED_EVENT_VALUE);
+    if (typeof value === "string") {
+      let result = value;
+      for (const pattern of patterns) result = result.replace(pattern, () => REDACTED_EVENT_VALUE);
+      return result;
+    }
     if (Array.isArray(value)) return value.map(redact);
     if (value && typeof value === "object") {
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redact(entry)]));
