@@ -11720,6 +11720,44 @@ describe("native startup stage after a restart", () => {
 });
 
 describe("native resumed preparation timing", () => {
+  it("records Grok assignment offer to acceptance from durable Runner milestones", async () => {
+    const startedAtMs = Date.now() - 5_000;
+    const events: AdapterRuntimeEvent[] = [];
+    const grokExecution = parseNativeExecutionInput({
+      ...execution,
+      schema: "paperclip.native-execution-input.v6",
+      binding: { ...execution.binding, runId: "grok-assignment-timing" },
+      provider: { kind: "grok_bot", model: null, binding: {
+        bindingId: "grok-binding", bindingGeneration: 1,
+        companyId: execution.binding.companyId, agentId: execution.binding.agentId,
+        acceptByUnixMs: startedAtMs + 60_000, expiresAtUnixMs: startedAtMs + 120_000,
+      } },
+      session: { ...execution.session, driverKind: "grok_bot_mcp" },
+      workspace: { access: "none", cwd: null, repoUrl: null, repoRef: null, branchName: null },
+      executionMode: "default", planningContext: null, runtimeContext: nativeRuntimeContextFixture(),
+    });
+    const emit = (eventType: string, offset: number, payload: Record<string, unknown> = {}) =>
+      accountingEvents.committed!({
+        eventType, payload, turnId: "turn", emittedAt: new Date(startedAtMs + offset).toISOString(),
+      } as PrpEvent);
+    state.execute.mockReset().mockImplementationOnce(async () => {
+      await emit("session.started", 0);
+      await emit("external_provider.dispatch_requested", 150, { kind: "authority_revoked" });
+      await emit("external_provider.dispatch_requested", 300, { text: "Reply briefly." });
+      await emit("turn.started", 1_250);
+      return { result: { summary: "cancelled" }, terminal: { runTerminalState: "cancelled" },
+        turnId: "turn", normalizedSessionId: grokExecution.session.normalizedSessionId, providerSessionId: null,
+        driverKind: "grok_bot_mcp", driverVersion: "1", nativeEventCount: 4, highestContiguousSourceSeq: 4 };
+    });
+    await executePaperclipNativeSession({
+      db: leaseDb(grokExecution), execution: grokExecution, runnerInstanceId: "runner",
+      preparationSpans: [{ name: "heartbeat.queue", startedAtMs, endedAtMs: startedAtMs }],
+      onEvent: async (event) => { events.push(event); },
+    });
+    expect(events.filter((event) => event.payload?.span === "runner.turn.submitted_to_started"))
+      .toMatchObject([{ payload: { parentSpan: "agent.turn", durationMs: 950 } }]);
+  });
+
   it.each(["comment.to_run_created", "question_response.to_run_created", "heartbeat.queue", "native_dispatch"])(
     "records first assistant text once from %s through Core preparation and event receipt",
     async (ingress) => {
@@ -18228,7 +18266,9 @@ describe("native session bounded recovery", () => {
     });
     state.upsertRecoveryAction.mockClear();
     await expect(executePaperclipNativeSession({
-      db: leaseDb(execution, {}, stop, updates), execution, runnerInstanceId: "stop-before-completion",
+      db: leaseDb(execution, {}, stop, updates),
+      execution,
+      runnerInstanceId: "stop-before-finalization",
     })).rejects.toThrow("native_cancellation_pending_recovery");
     expect(updates.some(update => update.table === heartbeatRuns && update.values.status === "failed")).toBe(false);
     expect(updates.some(update => update.table === nativeRunFinalizations && update.values.failureCode === "native_retry_cancelled")).toBe(true);

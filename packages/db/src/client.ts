@@ -1024,6 +1024,7 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   "0560_wild_whistler.sql",
   "0561_funny_guardsmen.sql",
   "0563_happy_wolfsbane.sql",
+<<<<<<< HEAD
   "0569_jazzy_spacker_dave.sql",
   "0566_low_mentallo.sql",
   "0571_minor_nebula.sql",
@@ -1031,6 +1032,13 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   // renumbered to fork 0572/0573 (fork numbers are append-only).
   "0572_heavy_morlun.sql",
   "0573_thankful_roxanne_simpson.sql",
+=======
+  "0564_jazzy_spacker_dave.sql",
+  "0566_low_mentallo.sql",
+  "0567_minor_nebula.sql",
+  "0568_heavy_morlun.sql",
+  "0569_thankful_roxanne_simpson.sql",
+>>>>>>> ab0dab4808
 ]);
 
 async function applyPendingMigrationsManually(

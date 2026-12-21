@@ -9,7 +9,15 @@ Baseline: fork master `3a1fa712` diverged from upstream at `508f8552`
 (2026-12-07). PR #43 integrated upstream through `191a5c452c` (2026-12-19);
 PR #65 integrated upstream through `18d081f6` (2026-12-21, squash-merged, so
 upstream commits through that sha live in master's tree but not its ancestry);
-this merge integrates upstream through `0bb512cd` (2026-12-21). Fork
+PR #66 likewise squash-merged upstream through `0bb512cd` (2026-12-21); this
+merge integrates upstream through `ab0dab4808` (2026-12-21). Because both
+prior PRs were squash-merged, git's merge-base with upstream stays at
+`76e76061fa` even though master's tree already holds upstream through
+`0bb512cd`, so every integration re-conflicts on fork-patched regions:
+resolve each conflict hunk by keeping the fork side when the batch did not
+touch that region (check `git diff 0bb512cd..<target> -- <file>`), taking
+upstream's side when the fork never patched it, and merging both when they
+overlap. Fork
 migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
 to_entities` are renumbered to `0567`/`0568` here because upstream claimed
 0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
