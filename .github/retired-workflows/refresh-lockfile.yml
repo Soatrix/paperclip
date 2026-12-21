@@ -206,6 +206,9 @@ jobs:
 
       - name: Create lockfile bot token
         id: bot-token
+        # Only the upstream repository has the lockfile bot that can open and merge
+        # this PR. In a fork this job only checks that the lockfiles resolve.
+        if: github.repository == 'paperclipai/paperclip'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.LOCKFILE_BOT_CLIENT_ID }}
@@ -216,6 +219,9 @@ jobs:
 
       - name: Create or update pull request
         id: upsert-pr
+        # Only the upstream repository has the lockfile bot that can open and merge
+        # this PR. In a fork this job only checks that the lockfiles resolve.
+        if: github.repository == 'paperclipai/paperclip'
         env:
           GH_TOKEN: ${{ steps.bot-token.outputs.token }}
           ACTIONS_GH_TOKEN: ${{ github.token }}
