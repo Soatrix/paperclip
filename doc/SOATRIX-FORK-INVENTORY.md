@@ -10,8 +10,12 @@ Baseline: fork master `3a1fa712` diverged from upstream at `508f8552`
 this merge integrates upstream through `7c9e0a48f6` (2026-12-19). Fork
 migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
 to_entities` are renumbered to `0567`/`0568` here because upstream claimed
-0564-0566 first; content is unchanged, and the runtime migrator skips
-already-applied migrations by content hash or name.
+0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
+`0565_first_obadiah_stane` are in turn renumbered to `0569`/`0570` because
+the target branch already contains migrations through `0565` (numbers are
+append-only; their `client.ts` top-level-statements entry follows the new
+name). Content is unchanged, and the runtime migrator skips already-applied
+migrations by content hash or name.
 
 The two blocks at the end are machine-checked by
 `.github/scripts/tests/soatrix-fork-inventory.test.mjs`, which runs in the
