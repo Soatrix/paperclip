@@ -169,6 +169,8 @@ export type QueuedRunFacts = {
   continuationParkApplies: boolean;
   /** The pre-classified verdict on whatever continuation summary body applies; only meaningful when continuationParkApplies is true. */
   continuationParksExecutor: boolean;
+  /** Soatrix: true when the issue's execution policy bounced the work back to the executor (changes_requested); the summary's wait-for-review advice predates that bounce. */
+  issueExecutionChangesRequested?: boolean;
   continuationSummaryBody: string | null;
   wakeReason: string | null;
   retryReason: string | null;
@@ -567,7 +569,13 @@ export function decideQueuedRunStaleness(
       details: { issueId: facts.issueId, pendingResponse: facts.pendingResponse } };
   }
 
-  if (facts.continuationParkApplies && facts.continuationParksExecutor) {
+  // Soatrix: a changes_requested verdict has already bounced the work back to
+  // the executor, so the wait-for-review advice in the continuation summary
+  // predates the bounce — the executor's continuation is the requested next
+  // move, not a stale poll. Without this escape the queued continuation run is
+  // cancelled and a signoff-policy task stalls after every review bounce.
+  if (facts.continuationParkApplies && facts.continuationParksExecutor
+    && !facts.issueExecutionChangesRequested) {
     return {
       stale: true,
       errorCode: "issue_continuation_waiting_on_review",

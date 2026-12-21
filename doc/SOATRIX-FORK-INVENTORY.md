@@ -100,6 +100,15 @@ remove its entries here in the same commit and say why in the PR.
   (sandbox) child stays `process_detached`, because a gone local controller does
   not prove the remote process stopped. Tests:
   `recovery-stale-issue-lock-sweep.test.ts`.
+- A parked continuation summary must not cancel an executor continuation after
+  the execution policy bounced the task back with `changes_requested`: the
+  summary's wait-for-review advice was written when the earlier run ended in
+  `in_review` and predates the bounce, so the queued
+  `issue_continuation_needed` run is the executor's requested next move, not a
+  stale poll. Without the escape the run is cancelled with
+  `issue_continuation_waiting_on_review` and the signoff flow stalls
+  (e2e regression: `signoff-policy.spec.ts` "changes requested: reviewer
+  bounces back to executor"). Tests: `run-dispatch/domain/policy.test.ts`.
 
 ### Authorization and chat provenance
 - A continued ancestor's message from another task withholds chat tools without
@@ -260,6 +269,7 @@ server/src/__tests__/public-mcp.test.ts
 server/src/__tests__/runner-image-workflow.test.ts
 server/src/__tests__/runner-lockfile-guards.test.ts
 server/src/modules/run-dispatch/adapters/postgres.test.ts
+server/src/modules/run-dispatch/domain/policy.test.ts
 server/src/services/chat-channels/run-origin-cross-task.test.ts
 server/src/services/execution-recovery-attempt.test.ts
 server/src/services/fresh-continuation-fallback.test.ts
@@ -390,4 +400,5 @@ server/src/__tests__/tool-gateway.test.ts :: hides fixture tools from agents unl
 server/src/__tests__/managed-repository-checkout.test.ts :: pins the GitHub CLI default repository to origin so pull requests never target a fork's parent
 server/src/__tests__/managed-repository-checkout.test.ts :: leaves the GitHub CLI default alone for a checkout that is not on GitHub
 server/src/__tests__/recovery-stale-issue-lock-sweep.test.ts :: keeps a legacy run with a remote child process_detached when its controller is gone
+server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parked continuation once the policy bounced the work back to the executor
 ```

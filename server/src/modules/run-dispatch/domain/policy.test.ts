@@ -466,6 +466,24 @@ describe("decideQueuedRunStaleness", () => {
     expect(decideQueuedRunStaleness(facts, NOW)).toEqual({ stale: false });
   });
 
+  // Soatrix: after a reviewer requests changes, the execution policy bounces
+  // the task back to the executor (in_progress + changes_requested) while the
+  // continuation summary still carries the wait-for-review advice written when
+  // the earlier run ended in_review. That queued continuation run is the
+  // executor's requested next move and must claim, or the signoff flow stalls
+  // (e2e signoff-policy "changes requested: reviewer bounces back to executor").
+  it("does not cancel a parked continuation once the policy bounced the work back to the executor", () => {
+    const facts: QueuedRunFacts = {
+      ...baseStalenessFacts(),
+      continuationParkApplies: true,
+      continuationParksExecutor: true,
+      continuationSummaryBody: "Wait for reviewer feedback or approval before continuing executor work.",
+      wakeReason: "issue_continuation_needed",
+      issueExecutionChangesRequested: true,
+    };
+    expect(decideQueuedRunStaleness(facts, NOW)).toEqual({ stale: false });
+  });
+
   it("allows a comment wake to bypass the ownership, terminal-status, and review-participant checks", () => {
     const facts: QueuedRunFacts = {
       ...baseStalenessFacts(),
