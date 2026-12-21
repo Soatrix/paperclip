@@ -35,14 +35,37 @@ const CLAUDE_PROVIDER_ERROR_STATUS_RE = /(?:\bapi error|\berror code):\s*(\d{3})
 /** LiteLLM wraps NVIDIA NIM failures (a DEGRADED function, a rate limit) as
  * `BadRequestError` / `RateLimitError` wrapping `Nvidia_nimException`. A
  * degraded function cannot be invoked right now but may recover, so it is a
- * transient gateway condition: back off briefly and retry rather than failing
- * the run. Mirrors the server-side NIM handling in
- * provider-rate-limit-deadline.js so a degraded NIM function is retried with
- * the bounded per-minute cooldown instead of failing the run outright. */
+ * transient gateway condition: back off and retry rather than failing the run.
+ * Mirrors the server-side NIM handling in provider-rate-limit-deadline.js. */
 export function isNvidiaNimDegradedError(message: string | null | undefined): boolean {
   if (typeof message !== "string") return false;
   const lower = message.toLowerCase();
   return lower.includes("nvidia_nim") && lower.includes("degraded");
+}
+
+/** The wait a refusal the provider itself marks DEGRADED needs before a retry.
+ * The NIM 400 carries no reset time, so the transient retry would otherwise
+ * re-invoke the dead function on the bounded schedule and every retry returns
+ * the same 400. It waits the outage-scale cooldown the server already applies
+ * to this refusal (rateLimitDefaultCooldownMs with the provider limit default),
+ * reported as the run's transientRetryNotBefore. */
+export const CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS = 60 * 60_000;
+
+/**
+ * When a failed run's refusal is the DEGRADED NIM signature, the time a retry
+ * should wait out; null for any other failure, whose retry cadence is unchanged.
+ */
+export function claudeNimDegradedRetryNotBefore(
+  input: {
+    parsed?: Record<string, unknown> | null;
+    stdout?: string | null;
+    stderr?: string | null;
+    errorMessage?: string | null;
+  },
+  now = new Date(),
+): Date | null {
+  if (!isNvidiaNimDegradedError(buildClaudeTransientHaystack(input))) return null;
+  return new Date(now.getTime() + CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS);
 }
 // Token-shaped strings never belong in typed provider evidence. The run's own
 // streams already carry the provider text, but the typed record is read by
