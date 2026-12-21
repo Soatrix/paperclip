@@ -27,10 +27,9 @@ export function isPerMinuteRateLimitMessage(message: string | null | undefined):
 
 /**
  * LiteLLM surfaces NVIDIA NIM failures as `BadRequestError` / `RateLimitError`
- * wrapping `Nvidia_nimException`. A DEGRADED function cannot be invoked right
- * now but may recover, and a NIM rate limit is a per-minute gateway window, so
- * both are transient: back off briefly and retry rather than failing the run or
- * parking it for the default hour-long cooldown.
+ * wrapping `Nvidia_nimException`. A NIM rate limit is a per-minute gateway
+ * window, so it is transient: back off briefly and retry rather than failing
+ * the run or parking it for the default hour-long cooldown.
  */
 export function isNvidiaNimError(message: string | null | undefined): boolean {
   if (typeof message !== "string") return false;
@@ -41,8 +40,23 @@ export function isNvidiaNimError(message: string | null | undefined): boolean {
   );
 }
 
+/**
+ * A NIM function the provider itself marks DEGRADED ("DEGRADED function cannot
+ * be invoked") is a provider-side health outage, not a per-minute window: it
+ * has stayed failed across days while every re-invocation returns the same 400.
+ * Retrying it on the per-minute cadence does not catch a recovery — it only
+ * multiplies the failures — so such a refusal waits the default outage-scale
+ * cooldown instead.
+ */
+export function isNvidiaNimDegradedError(message: string | null | undefined): boolean {
+  if (typeof message !== "string") return false;
+  const lower = message.toLowerCase();
+  return lower.includes("nvidia_nim") && lower.includes("degraded");
+}
+
 /** The cooldown to assume for a rate limit that reported no reset time. */
 export function rateLimitDefaultCooldownMs(message: string | null | undefined, defaultCooldownMs: number): number {
+  if (isNvidiaNimDegradedError(message)) return defaultCooldownMs;
   return (isPerMinuteRateLimitMessage(message) || isNvidiaNimError(message))
     ? Math.min(defaultCooldownMs, ELAPSED_RATE_LIMIT_BACKOFF_MS)
     : defaultCooldownMs;
