@@ -40,4 +40,4 @@ Talk does not tell a bot who is in a room. To make "mention everyone" work, list
 
 ## Test
 
-Run `pnpm --filter @paperclipai/plugin-nextcloud-talk test`.
+Run `pnpm -C packages/plugins/plugin-nextcloud-talk test`.

@@ -365,7 +365,7 @@ ARG PAPERCLIP_BUILD_COMMIT=""
 RUN pnpm --filter @paperclipai/ui build
 RUN pnpm --filter @paperclipai/plugin-sdk build
 # Ready to install from the Plugins page. The bundle needs no node_modules.
-RUN pnpm --filter @paperclipai/plugin-nextcloud-talk build
+RUN pnpm -C packages/plugins/plugin-nextcloud-talk build
 # The server build runs scripts/write-build-stamp.mjs, which stamps the built
 # commit into dist/build-info.json. The build context has no .git, so the
 # script reads PAPERCLIP_BUILD_COMMIT instead. Docker exposes an ARG to the

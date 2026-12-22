@@ -55,6 +55,7 @@ export const PROGRAM_DURATION_WEIGHTS = {
   "packages/plugins/sandbox-providers/novita/tsconfig.test.json": 3.9,
   "packages/plugins/sandbox-providers/cloudflare/tsconfig.test.json": 3.8,
   "packages/plugins/sandbox-providers/boxd/tsconfig.test.json": 3.7,
+  "packages/plugins/plugin-nextcloud-talk/tsconfig.json": 1.7,
   "packages/plugins/examples/plugin-orchestration-smoke-example/tsconfig.test.json": 1.6,
   "packages/kv-demo-mcp-server/tsconfig.test.json": 1.5,
   "scripts/scale-ramp/tsconfig.json": 0.4,
@@ -91,6 +92,7 @@ export const PROGRAMS = [
   "packages/paperclip-runner/tsconfig.surfaces.test.json",
   "packages/paperclip-runner/tsconfig.test.json",
   "packages/plugins/examples/plugin-orchestration-smoke-example/tsconfig.test.json",
+  "packages/plugins/plugin-nextcloud-talk/tsconfig.json",
   "packages/plugins/plugin-workspace-diff/tsconfig.test.json",
   "packages/plugins/sdk/tsconfig.test.json",
   ...SANDBOX_PROVIDERS.map((directory) => `${directory}/tsconfig.test.json`),
@@ -183,6 +185,9 @@ export function selectTestPrograms(changedFiles, programs = PROGRAMS) {
     }
     if (program === "packages/plugins/examples/plugin-orchestration-smoke-example/tsconfig.test.json") {
       return sdkOrSharedChanged || hasPrefix(changedFiles, ["packages/plugins/examples/plugin-orchestration-smoke-example/"]);
+    }
+    if (program === "packages/plugins/plugin-nextcloud-talk/tsconfig.json") {
+      return sdkOrSharedChanged || hasPrefix(changedFiles, ["packages/plugins/plugin-nextcloud-talk/"]);
     }
     if (program === "packages/plugins/plugin-workspace-diff/tsconfig.test.json") {
       return sdkOrSharedChanged || hasPrefix(changedFiles, ["packages/plugins/plugin-workspace-diff/"]);
