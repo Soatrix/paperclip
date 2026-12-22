@@ -1165,6 +1165,16 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             if (!parsedBlock || parsedBlock.type !== "tool_result") continue;
             outputIdleTracker?.noteToolResult();
             toolLoop.noteToolResult(parsedBlock.content ?? null);
+            // The tracker completes a round on the tool_result, so the
+            // threshold is reached on the result of the final identical call —
+            // re-check the detection here as well. Checking only on the next
+            // tool_use would miss a loop whose stream ends (or is cut by the
+            // wall clock) right after the threshold round, finishing the run
+            // as an ordinary unparsed failure instead of claude_tool_loop.
+            if (!toolLoopStop) {
+              toolLoopStop = toolLoop.loopDetected();
+              if (toolLoopStop) signalRunProcessStop();
+            }
           }
         }
       };
