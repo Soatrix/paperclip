@@ -218,6 +218,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     const pendingFocusRef = useRef(false);
     const composingRef = useRef(false);
     const pendingUpgradeRef = useRef(false);
+    const upgradeStartedRef = useRef(Boolean(loadedEditor));
     const loadingStartedRef = useRef(Boolean(loadedEditor));
     const mountedRef = useRef(true);
     const latestValueRef = useRef(value);
@@ -241,9 +242,13 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
         return;
       }
       pendingUpgradeRef.current = false;
+      // Focus and typing ask for the editor again; restarting a handoff that is
+      // about to finish would leave the textarea in place for good.
+      if (upgradeStartedRef.current) return;
+      upgradeStartedRef.current = true;
       handingOffRef.current = true;
       setHandingOff(true);
-      setEditor((current: MarkdownEditorComponent | null) => current ?? mod);
+      setEditor(() => mod);
     }, []);
 
     const startLoading = useCallback(() => {

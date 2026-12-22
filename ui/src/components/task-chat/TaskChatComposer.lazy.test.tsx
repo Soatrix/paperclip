@@ -179,6 +179,28 @@ describe("TaskChatComposer lazy MarkdownEditor shell", () => {
     expect(upgraded.value).toBe("typed after");
   });
 
+  it("finishes the swap when the user types just as the editor becomes ready", async () => {
+    mockControl.holdReady = true;
+    await act(async () => root.render(
+      <ThemeProvider><TaskChatComposer onAdd={vi.fn()} workMode="standard" /></ThemeProvider>,
+    ));
+    const fallback = container.querySelector<HTMLTextAreaElement>('[data-testid="lazy-markdown-editor-fallback"]')!;
+    await act(async () => fallback.focus());
+    mockControl.holdReady = false;
+    await act(async () => setTextareaValue(fallback, "first"));
+
+    // Both happen before React commits the swap.
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+      fallback.focus();
+      setTextareaValue(fallback, "first second");
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(container.querySelector('[data-testid="lazy-markdown-editor-fallback"]')).toBeNull();
+    const upgraded = container.querySelector<HTMLTextAreaElement>('[data-testid="upgraded-markdown-editor"]')!;
+    expect(upgraded.value).toBe("first second");
+  });
+
   it("submits via Enter directly from the fallback textarea before the rich editor chunk resolves", async () => {
     const onAdd = vi.fn().mockResolvedValue(undefined);
     const agentMap = new Map([["agent-1", { id: "agent-1", name: "Helper", icon: "bot" }]]);
