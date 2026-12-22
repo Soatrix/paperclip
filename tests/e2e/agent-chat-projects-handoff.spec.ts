@@ -161,11 +161,19 @@ test("plan approval hands the preserved revision to an assigned project task", a
       }, { timeout: 30_000 })
       .toBe(1);
     await page.reload();
-    await expect(
-      page
-        .getByRole("status", { name: "System notice" })
-        .filter({ hasText: new RegExp(`Task ${task.identifier}.*finished\\.`) }),
-    ).toHaveCount(1);
+    // The agent chat shell renders system comments as a collapsed one-liner
+    // titled from the server presentation ("Task AGEAAA-1 finished"), not as
+    // the issue thread's role="status" card. Expand the row to check the body
+    // keeps the linked task.
+    const notice = page
+      .getByTestId("task-chat-system-notice")
+      .filter({
+        hasText: new RegExp(`Task ${task.identifier} finished`),
+      });
+    await expect(notice).toHaveCount(1);
+    await notice.getByRole("button").click();
+    await expect(page.getByTestId("task-chat-system-notice-details"))
+      .toContainText(new RegExp(`Task ${task.identifier}.*finished`));
     const plan = await json(
       await request.get(`/api/issues/${task.id}/documents/plan`),
     );

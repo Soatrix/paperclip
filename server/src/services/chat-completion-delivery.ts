@@ -369,6 +369,16 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
     const [comment] = await tx.insert(issueComments).values({
       companyId: head.handoff.companyId, issueId: head.handoff.conversationId, body,
       origin: "comment", authorType: "system", metadata: null,
+      // The chat shell collapses system comments to a one-liner titled from the
+      // presentation; without it the row falls back to "System update" plus the
+      // raw markdown body. The linked task stays in the body behind the expand.
+      presentation: {
+        kind: "system_notice", tone: "success", density: "compact",
+        title: ready.length === 1
+          ? `Task ${ready[0].identifier ?? ready[0].id} finished`
+          : `${ready.length} tasks finished`,
+        detailsDefaultOpen: false,
+      },
     }).returning();
     await tx.update(deliveries).set({ status: "delivered", responseCommentId: comment.id, error: null })
       .where(and(inArray(deliveries.id, ready.map(row => row.deliveryId)),
