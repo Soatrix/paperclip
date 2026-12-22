@@ -80,6 +80,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const packageDirs = ['.',
     ...workspaces.map((workspace) => path.relative(root, workspace.path).split(path.sep).join('/') || '.'),
     ...readPluginsUnder(path.join(root, 'packages/plugins/sandbox-providers')).map((directory) => path.relative(root, directory).split(path.sep).join('/')),
+    'packages/plugins/plugin-nextcloud-talk',
     'packages/plugins/examples/plugin-orchestration-smoke-example',
   ];
   const plan = cachePlan({

@@ -5,6 +5,8 @@ packages:
   # Keep sandbox-provider plugins installable as standalone packages without
   # forcing root pnpm-lock.yaml churn for their third-party deps.
   - "!packages/plugins/sandbox-providers/**"
+  # Same reason: this plugin uses only the SDK and the root build tools.
+  - "!packages/plugins/plugin-nextcloud-talk"
   - packages/plugins/examples/*
   # Keep this smoke fixture installable as a local plugin example without
   # forcing PRs to commit pnpm-lock.yaml for a new workspace importer.
