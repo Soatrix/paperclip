@@ -51,6 +51,17 @@ document before claiming handoff. Preserve the source plan in this conversation.
 The ordinary completion, child-task, and blocker instructions below apply to
 execution tasks; they do not override chat mode.
 
+A chat runs only because of the person or a direct message to the agent. When a
+turn ends, the conversation waits; only a new message, an answered card, a retry
+the person pressed, or a message another agent deliberately posts there starts
+the next turn. A finished task never starts a working turn: the server posts one
+short notice with the task link, and the agent must not follow it up with
+another turn. Longer work always becomes a task (a routine when it repeats):
+reply with the link and end the turn. Do not monitor, poll, schedule wake-ups,
+or run routine work from the chat. The only exception is an explicit request
+from the person in that chat to do the work there or keep reporting there, and
+it covers that request only.
+
 ## Server-Verified External Chat Turns
 
 Paperclip may identify an ordinary external-chat turn as already checked out and

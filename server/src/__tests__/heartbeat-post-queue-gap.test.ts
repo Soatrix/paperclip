@@ -253,14 +253,9 @@ describe.skipIf(!support.supported)("heartbeat post-queue gap and claimed-run pr
     expect(phases).toContain("conversation");
   });
 
-  it("still runs chat_completion when wakeReason is chat_task_completed", async () => {
+  it("does not admit a chat_task_completed wake on a conversation", async () => {
     const fixture = await seedFixture({ conversation: true, wakeReason: CHAT_COMPLETION_WAKE_REASON });
-    const sentinel = new Error("stop-before-native-runtime-selection");
-    const heartbeat = heartbeatService(db, {
-      beforeNativeRuntimeSelection: async () => {
-        throw sentinel;
-      },
-    });
+    const heartbeat = heartbeatService(db, {});
 
     const run = await heartbeat.wakeup(fixture.agentId, {
       source: "on_demand",
@@ -269,11 +264,9 @@ describe.skipIf(!support.supported)("heartbeat post-queue gap and claimed-run pr
       payload: { issueId: fixture.issueId },
       contextSnapshot: { issueId: fixture.issueId, wakeReason: CHAT_COMPLETION_WAKE_REASON },
     });
-    expect(run).toBeTruthy();
-    await heartbeat.drainActiveRunExecutions();
-
-    const phases = recordedPhases.get(run!.id) ?? [];
-    expect(phases).toContain("chat_completion");
+    // A finished chat-created task never starts a working turn: the wake is
+    // skipped outright, and the delivery outbox posts the server notice.
+    expect(run).toBeNull();
   });
 
   it("releases a prefetched claimed run back to queued if scheduling suppression activates right before executeRunAttempt", async () => {

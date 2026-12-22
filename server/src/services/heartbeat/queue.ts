@@ -4004,7 +4004,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       (reason === "onboarding_chat_greeting" && opts.manualUserWake === true
         && opts.requestedByActorType === "user" && source === "on_demand") ||
       hasInteractionContinuationWakeContext(enrichedContextSnapshot) ||
-      reason === CHAT_COMPLETION_WAKE_REASON || isManualContextCompactionWake() ||
+      // chat_task_completed is deliberately absent: a finished chat-created
+      // task posts a server notice and must not wake a working turn, even
+      // while the conversation is waiting for its person.
+      isManualContextCompactionWake() ||
       isHumanAnnotationQuestionWake(),
     );
     // Keep each request's own server-derived origin, including coalesced wakes.

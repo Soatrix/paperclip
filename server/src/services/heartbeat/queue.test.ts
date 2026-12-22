@@ -626,7 +626,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       .toHaveLength(1);
   });
 
-  it("delivers a real task completion to its waiting conversation", async () => {
+  it("delivers a real task completion to its waiting conversation as a server notice", async () => {
     const f = await waitingConversationFixture();
     const [source] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agent.id,
       status: "succeeded", finishedAt: new Date(), contextSnapshot: { issueId: f.issue.id, conversationSessionGeneration: 0 } }).returning();
@@ -639,12 +639,16 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     });
     expect(recorded).toBe(true);
     await chatCompletionDeliveryService(db, { wakeup: (agentId, options) => f.queue.enqueueWakeup(agentId, options) }).sweepPending();
+    // A finished chat-created task posts one server notice and never starts
+    // a run: the conversation stays waiting for its person.
     const [delivery] = await db.select().from(chatCompletionDeliveries).where(eq(chatCompletionDeliveries.companyId, f.company.id));
-    expect(delivery).toMatchObject({ status: "queued" });
-    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, delivery.targetRunId!));
-    expect(run).toMatchObject({ agentId: f.agent.id, status: "queued" });
-    expect(run.contextSnapshot).toMatchObject({ issueId: f.issue.id, wakeReason: "chat_task_completed" });
+    expect(delivery).toMatchObject({ status: "delivered", targetRunId: null });
+    const [notice] = await db.select().from(issueComments).where(eq(issueComments.issueId, f.issue.id));
+    expect(notice).toMatchObject({ authorType: "system", authorAgentId: null });
+    expect(notice!.body).toContain(task.identifier ?? task.id);
     expect(f.deps.executeRun).not.toHaveBeenCalled();
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id));
+    expect(runs).toHaveLength(1);
   });
 
   async function fixture(status = "running") {
