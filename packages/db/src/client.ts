@@ -1081,6 +1081,8 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   // renumbered to fork 0572/0573 (fork numbers are append-only).
   "0572_heavy_morlun.sql",
   "0573_thankful_roxanne_simpson.sql",
+  // Soatrix: upstream 0573_narrow_jasper_sitwell renumbered to 0577.
+  "0577_narrow_jasper_sitwell.sql",
 ]);
 
 async function applyPendingMigrationsManually(
