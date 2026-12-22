@@ -44,7 +44,16 @@ test("nightly workflow only runs on Soatrix/paperclip", () => {
 
 test("nightly workflow has PostgreSQL service for tests", () => {
   const content = readFileSync(workflowPath, "utf8");
-  // The workflow runs tests that need PostgreSQL; it should have the service
-  // Note: the workflow uses setup-ci-dependencies which provides shared Postgres
-  // but we don't explicitly declare a service here since the action handles it
+  if (!content.includes("services:")) {
+    throw new Error("Missing services section");
+  }
+  if (!content.includes("postgres:")) {
+    throw new Error("Missing postgres service");
+  }
+  if (!content.includes("postgres:18")) {
+    throw new Error("Missing postgres:18 image");
+  }
+  if (!content.includes("PAPERCLIP_TEST_POSTGRES_ADMIN_URL")) {
+    throw new Error("Missing PAPERCLIP_TEST_POSTGRES_ADMIN_URL");
+  }
 });
