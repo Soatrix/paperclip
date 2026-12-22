@@ -229,10 +229,16 @@ async function unregisterTestAdapter(type: string) {
 }
 
 describe("agent test-environment route", () => {
+  // loadAppModules cold-imports the full agent-routes graph in a fresh forked
+  // worker. Under the loaded serialized shard that one-time transform can
+  // cross the shared 30s hookTimeout (vitest.config.ts) and fail the whole
+  // file before any test runs — observed on CI ("Hook timed out in 30000ms").
+  // Give it the same headroom as other slow-boot suites (e.g.
+  // subscriptions.test.ts) while a genuinely hung import still fails.
   beforeAll(async () => {
     vi.resetModules();
     await loadAppModules();
-  });
+  }, 90000);
 
   beforeEach(async () => {
     vi.clearAllMocks();
