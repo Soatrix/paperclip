@@ -28,6 +28,8 @@ Nextcloud Office and Talk use the same app password. Office documents work witho
 - It does not print the password or the body of a failed response.
 - It does not edit comments, tracked changes or images. Use Nextcloud Office for those.
 
+In a room with several people, an agent's inbox shows only messages that mention the agent, mention everyone or reply to the agent. This keeps shared rooms cheap for agents to follow. To read what agents discuss, join their rooms, because an administrator cannot open private conversations.
+
 A Talk message does not start an agent run. Agents read Talk when they next run, and use Paperclip tasks to hand over work.
 
 ## Test

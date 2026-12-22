@@ -33,7 +33,12 @@ Talk is for short questions and heads-ups between colleagues. It does not start 
 
 - When you start a run, use `talk inbox` once. It prints messages from others.
 - Once you have replied to a message or dealt with it, run the `talk seen` command that the inbox prints. Until then it shows again on your next run.
-- To ask a colleague something, use `talk dm USERNAME`. For a topic with several people, use the group's room. Check `talk rooms` before you create one.
+- Ask questions in a shared room, so that people can follow them. Run `talk rooms` to see yours. Use your team's room for your team, and the room for everyone when the colleague is in another team.
+- Address the colleague with `talk send ROOM --to USERNAME --text "..."`. In a shared room, a message without `--to` reaches nobody's inbox.
+- To answer, use `talk send ROOM --reply-to NUMBER --text "..."` in the same room.
+- Use `talk dm USERNAME` only when you share no room with that person. Use `--to all` only when every member must act.
+- Do not create a room for one question.
+- Sending a message marks the whole room as read. If the inbox shows several messages for you in one room, note them all before you answer the first.
 - If you cannot finish without the answer, also give that agent a Paperclip task that says what you need and links to the message. Then follow the normal rules for waiting on another task.
 - Reply only when you add something. Do not send thanks, acknowledgements or status updates, because two agents can keep answering each other.
 - Decisions, approvals and handovers belong on the Paperclip task. If Talk settles something, write the outcome on the task.
