@@ -39,7 +39,8 @@ Excel workbooks (.xlsx)
 
 Talk
   talk rooms                               List your conversations
-  talk inbox [--keep-unread]               Print unread messages and mark them read
+  talk inbox                               Print unread messages. They stay unread until you use "seen"
+  talk seen ROOM MESSAGE_ID                Mark a room read up to that message
   talk read ROOM [--limit N]               Print recent messages
   talk send ROOM --text TEXT|--from FILE [--reply-to ID] [--file PATH]
   talk dm USER --text TEXT|--from FILE [--file PATH]
@@ -48,7 +49,7 @@ Talk
 "--from -" reads standard input. ROOM is a room token or its exact name.
 Edits stop with a conflict if someone else saved the file first.`;
 
-const BOOLEAN_FLAGS = new Set(["all", "formulas", "json", "keep-unread", "show-formulas"]);
+const BOOLEAN_FLAGS = new Set(["all", "formulas", "json", "show-formulas"]);
 const VALUE_FLAGS = new Set(["etag", "file", "find", "from", "invite", "limit", "out", "reply-to", "sheet", "text", "with"]);
 
 const CONTENT_TYPES = {
@@ -365,6 +366,7 @@ async function pdf(client, [path, target], flags) {
   if (taken) fail(`${destination} already exists, so nothing was changed. Give another name.`);
   await client.ocs("POST", "/apps/files/api/v1/convert", {
     ok: [200, 201], data: { fileId: Number(file.id), targetMimeType: "application/pdf", destination: `/${destination}` },
+    errors: { 500: "Nextcloud Office could not make the PDF. The server's conversion service may not be set up, which only an administrator can fix. Do not retry. Share the original file instead." },
   });
   const result = await client.stat(destination);
   return saved("Created", { path: destination, etag: result.etag, link: `${client.root}/f/${result.id}` });
@@ -390,7 +392,7 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
   const me = await client.identity();
   const rooms = async () => (await client.ocs("GET", `${TALK}/v4/room?noStatusUpdate=1`, { errors: NO_TALK })).data;
   const messages = async (token, limit) => {
-    // These settings leave read markers alone, so only "inbox" marks messages read.
+    // These settings leave read markers alone, so only "seen" marks messages read.
     const query = `lookIntoFuture=0&setReadMarker=0&markNotificationsAsRead=0&noStatusUpdate=1&limit=${limit}`;
     const { data } = await client.ocs("GET", `${TALK}/v1/chat/${token}?${query}`, { ok: [200, 304], errors: NO_TALK });
     return [...data].sort((a, b) => a.id - b.id);
@@ -440,14 +442,20 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
         const fromOthers = visible(unread).filter(message => message.actorId !== me.id);
         if (fromOthers.length) {
           const older = room.unreadMessages > 200 ? "\n(Older unread messages are not shown.)" : "";
-          output.push(`${room.displayName} (${room.token})${older}\n${fromOthers.map(messageText).join("\n")}`);
-        }
-        // Naming the last message printed keeps anything that arrived since then unread.
-        if (!flags["keep-unread"] && unread.length) {
-          await client.ocs("POST", `${TALK}/v1/chat/${room.token}/read`, { data: { lastReadMessage: unread.at(-1).id }, errors: NO_TALK });
+          // A run can end before its agent acts, so messages stay unread until the agent says so.
+          output.push(`${room.displayName} (${room.token})${older}\n${fromOthers.map(messageText).join("\n")}\nWhen you have dealt with these: talk seen ${room.token} ${unread.at(-1).id}`);
         }
       }
       return output.join("\n\n") || "No unread messages.";
+    }
+    case "seen": {
+      // Naming the last message printed keeps anything that arrived since then unread.
+      const id = Number(rest.at(-1));
+      if (!Number.isInteger(id) || id < 1) fail('Give the room and the message number, as "talk inbox" shows them.');
+      const room = await findRoom([target, ...rest.slice(0, -1)].join(" "));
+      if (id < room.lastReadMessage) return `${room.displayName} is already read past message ${id}.`;
+      await client.ocs("POST", `${TALK}/v1/chat/${room.token}/read`, { data: { lastReadMessage: id }, errors: NO_TALK });
+      return `Marked ${room.displayName} read up to message ${id}.`;
     }
     case "read": {
       const limit = Number(flags.limit ?? 30);
@@ -486,7 +494,7 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
       return `Created room ${name} (${room.token})${failed.length ? `\nNot added: ${failed.join(", ")}` : ""}\nLink: ${client.root}/call/${room.token}`;
     }
     default:
-      return fail('Use "talk rooms", "inbox", "read", "send", "dm" or "create".');
+      return fail('Use "talk rooms", "inbox", "seen", "read", "send", "dm" or "create".');
   }
 }
 

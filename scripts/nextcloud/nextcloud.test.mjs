@@ -17,7 +17,7 @@ const env = {
 const escape = text => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
 // A small Nextcloud that keeps files and Talk messages in memory.
-function fakeNextcloud({ uid = "agent-one", conversions = [] } = {}) {
+function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFails = false } = {}) {
   const files = new Map();
   const folders = new Set(["", "Team"]);
   const rooms = [];
@@ -53,6 +53,7 @@ function fakeNextcloud({ uid = "agent-one", conversions = [] } = {}) {
       return ocs({ version: { string: "32.0.1" }, capabilities: { files: { file_conversions: conversions }, richdocuments: { version: "9.0.0" }, spreed: { version: "22.0.0" } } });
     }
     if (path === "/ocs/v2.php/apps/files/api/v1/convert") {
+      if (conversionFails) return ocs([], 500);
       save(body.destination.slice(1), "%PDF");
       return ocs({ path: body.destination }, 201);
     }
@@ -275,7 +276,11 @@ test("PDF copies need support on the server and never replace a file", async () 
     cloud.save("Team/a.docx", "x");
     await command(cloud, ["pdf", "Team/a.docx"]);
   }, /does not offer/);
-  const cloud = fakeNextcloud({ conversions: [{ from: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", to: "application/pdf" }] });
+  const conversions = [{ from: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", to: "application/pdf" }];
+  const broken = fakeNextcloud({ conversions, conversionFails: true });
+  broken.save("Team/a.docx", "x");
+  await assert.rejects(command(broken, ["pdf", "Team/a.docx"]), /only an administrator can fix/);
+  const cloud = fakeNextcloud({ conversions });
   cloud.save("Team/a.docx", "x");
   assert.match(await command(cloud, ["pdf", "Team/a.docx"]), /^Created Team\/a\.pdf/);
   await assert.rejects(command(cloud, ["pdf", "Team/a.docx"]), /already exists/);
@@ -295,7 +300,7 @@ test("Talk messages can be sent, read and replied to", async () => {
   assert.equal(cloud.calls.some(call => call.path.includes("files_sharing")), false);
 });
 
-test("the Talk inbox shows unread messages from others once", async () => {
+test("the Talk inbox shows messages from others until they are marked seen", async () => {
   const cloud = fakeNextcloud();
   const message = (id, actorId, text, extra) => ({ id, actorId, actorDisplayName: actorId, message: text, timestamp: 1798000000, systemMessage: "", messageType: "comment", ...extra });
   cloud.rooms.push({
@@ -307,10 +312,13 @@ test("the Talk inbox shows unread messages from others once", async () => {
       message(13, "agent-two", "joined", { systemMessage: "user_added" }),
     ],
   });
-  assert.match(await command(cloud, ["talk", "inbox", "--keep-unread"]), /Can @Agent One check/);
   const inbox = await command(cloud, ["talk", "inbox"]);
-  assert.match(inbox, /^Leads \(abc\)\n\[12\] .* UTC agent-two <agent-two>: Can @Agent One check\?$/);
+  assert.match(inbox, /^Leads \(abc\)\n\[12\] .* UTC agent-two <agent-two>: Can @Agent One check\?\nWhen you have dealt with these: talk seen abc 13$/);
+  assert.equal(await command(cloud, ["talk", "inbox"]), inbox);
+  assert.equal(await command(cloud, ["talk", "seen", "abc", "13"]), "Marked Leads read up to message 13.");
   assert.equal(cloud.rooms[0].lastReadMessage, 13);
+  assert.match(await command(cloud, ["talk", "seen", "Leads", "11"]), /already read past/);
+  await assert.rejects(command(cloud, ["talk", "seen", "abc"]), /message number/);
   assert.equal(await command(cloud, ["talk", "inbox"]), "No unread messages.");
 });
 
