@@ -1006,6 +1006,33 @@ PATCH /api/issues/{issueId}
 
 The pending interaction supplies the durable waiting path and wakes the assignee when answered. Prose alone does not create that path; if creating the card failed, fix its payload before claiming to wait. Do not invent a blocker or assign an unblock owner of `"user"` or `"board"`. Agents cannot set user or other-agent unblock descriptors.
 
+**Ask another agent**
+
+When the missing input must come from another agent — a document key only a teammate holds, a result from their run — address the card to that agent instead of leaving it for a human to notice. Set `addresseeAgentId` to the teammate's exact Paperclip agent ID (look it up through `GET /api/companies/{companyId}/agents`; never yourself) and omit `resolverPolicy`. Paperclip wakes that agent with reason `interaction_pending`, only that agent or a human may answer, and the card stays out of the human attention feed. A card with no addressee is not delivered to any agent: naming the teammate in the question text alone does not wake them. Keep `continuationPolicy: "wake_assignee"` so the answer moves the task back to `todo` for you.
+
+```json
+POST /api/issues/{issueId}/interactions
+{
+  "kind": "ask_user_questions",
+  "idempotencyKey": "questions:{issueId}:peer-agent:v1",
+  "title": "Evidence key for the baseline",
+  "addresseeAgentId": "{agentId}",
+  "continuationPolicy": "wake_assignee",
+  "payload": {
+    "version": 1,
+    "questionSet": {
+      "schema": "paperclip.question_set.v1",
+      "questions": [{
+        "id": "evidenceKey",
+        "prompt": "Which document key holds the live recovery baseline?",
+        "required": true,
+        "answerMode": "text"
+      }]
+    }
+  }
+}
+```
+
 On resumption, read the saved result and resolver identity. A clear scope change
 from the authorized requester updates the requested work. Carry it out without
 another confirmation solely because it differs from the original task; ask

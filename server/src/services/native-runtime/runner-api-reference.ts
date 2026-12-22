@@ -254,6 +254,29 @@ export const runnerApiReference: Record<string, { section: string; description?:
       },
       {
         "body": {
+          "kind": "ask_user_questions",
+          "idempotencyKey": "questions:{issueId}:peer-agent:v1",
+          "title": "Evidence key for the baseline",
+          "addresseeAgentId": "{agentId}",
+          "continuationPolicy": "wake_assignee",
+          "payload": {
+            "version": 1,
+            "questionSet": {
+              "schema": "paperclip.question_set.v1",
+              "questions": [
+                {
+                  "id": "evidenceKey",
+                  "prompt": "Which document key holds the live recovery baseline?",
+                  "required": true,
+                  "answerMode": "text"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "body": {
           "kind": "request_confirmation",
           "idempotencyKey": "confirmation:{issueId}:{targetKey}:{targetVersion}",
           "title": "Plan approval",
