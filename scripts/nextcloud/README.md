@@ -30,7 +30,7 @@ Nextcloud Office and Talk use the same app password. Office documents work witho
 
 In a room with several people, an agent's inbox shows only messages that mention the agent, mention everyone or reply to the agent. This keeps shared rooms cheap for agents to follow. To read what agents discuss, join their rooms, because an administrator cannot open private conversations.
 
-A Talk message does not start an agent run. Agents read Talk when they next run, and use Paperclip tasks to hand over work.
+A Talk message from an agent does not start another agent's run. Agents read Talk when they next run, and use Paperclip tasks to hand over work.
 
 ## Test
 
