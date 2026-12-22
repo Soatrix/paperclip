@@ -105,6 +105,45 @@ export function claudeRouterCooldownRetryNotBefore(
   const windowMs = Number.isInteger(parsed) && parsed > 0 ? parsed * 1000 : CLAUDE_ROUTER_COOLDOWN_DEFAULT_WINDOW_MS;
   return new Date(now.getTime() + windowMs + CLAUDE_ROUTER_RETRY_WINDOW_BUFFER_MS);
 }
+
+/** A rate-limit refusal that reaches the client after the gateway's router
+ * already failed to serve the request ("litellm.RateLimitError:
+ * Nvidia_nimException - Error code: 429 - {'status': 429, 'title': 'Too Many
+ * Requests'}") carries no retry window: the deployments the router tried were
+ * saturated too. A retry that re-parks on the bounded schedule keeps the
+ * per-minute gateway windows saturated — that re-parking is what regenerates
+ * the 429 storm. So the retry instead waits the saturation scale the router
+ * itself states when every deployment is cooling down ("Try again in 150
+ * seconds"), honoring a window when the refusal states one. Mirrors the
+ * server-side per-minute handling in provider-rate-limit-deadline.js. */
+const CLAUDE_RATE_LIMIT_RETRY_WINDOW_RE = /try again in\s+(\d+)\s*seconds?/i;
+/** The saturation window the gateway's own refusal states when every
+ * deployment for the model group is cooling down, used when a plain 429
+ * states no window of its own. */
+export const CLAUDE_WINDOWLESS_RATE_LIMIT_COOLDOWN_MS = 150_000;
+
+/**
+ * The time a retry should wait out for a rate-limit refusal that no more
+ * specific reset parse reported: the stated window plus the retry pad when
+ * the refusal states one, else the gateway's saturation window. Null for any
+ * other failure, whose retry cadence is unchanged.
+ */
+export function claudeRateLimitRetryNotBefore(
+  input: {
+    parsed?: Record<string, unknown> | null;
+    stdout?: string | null;
+    stderr?: string | null;
+    errorMessage?: string | null;
+  },
+  now = new Date(),
+): Date | null {
+  const haystack = buildClaudeTransientHaystack(input);
+  if (!CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack)) return null;
+  const seconds = haystack.match(CLAUDE_RATE_LIMIT_RETRY_WINDOW_RE)?.[1];
+  const parsed = seconds !== undefined ? Number.parseInt(seconds, 10) : Number.NaN;
+  const windowMs = Number.isInteger(parsed) && parsed > 0 ? parsed * 1000 : CLAUDE_WINDOWLESS_RATE_LIMIT_COOLDOWN_MS;
+  return new Date(now.getTime() + windowMs + CLAUDE_ROUTER_RETRY_WINDOW_BUFFER_MS);
+}
 // Token-shaped strings never belong in typed provider evidence. The run's own
 // streams already carry the provider text, but the typed record is read by
 // other services and must not embed a credential that leaked into an error.

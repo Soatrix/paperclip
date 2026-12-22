@@ -617,6 +617,7 @@ describe("claude_local rate limit provider failure evidence", () => {
   }
 
   it("records a typed rate-limit provider failure for a proxied 429 failure", async () => {
+    const startedAt = Date.now();
     const outcome = await runCase({ stdout: jsonl(init, failure(NIM_429, 429)) });
     expect(outcome.errorCode).toBe("claude_transient_upstream");
     const resultJson = outcome.resultJson as Record<string, unknown>;
@@ -627,12 +628,16 @@ describe("claude_local rate limit provider failure evidence", () => {
       phase: "turn",
       category: "rate_limit",
       httpStatus: 429,
-      retryability: "unknown",
+      retryability: "transient",
     });
-    // A NIM 429 is a per-minute gateway window: no run-level wait, the bounded
-    // transient retry cadence applies as before.
-    expect(resultJson.retryNotBefore).toBeUndefined();
-    expect(resultJson.transientRetryNotBefore).toBeUndefined();
+    // A windowless NIM 429 is the gateway passing through saturation: the
+    // retry waits the router's own saturation window instead of re-parking on
+    // the bounded schedule that keeps the per-minute gateway windows full.
+    expect(resultJson.retryNotBefore).toBe(resultJson.transientRetryNotBefore);
+    const retryNotBefore = Date.parse(resultJson.transientRetryNotBefore as string);
+    expect(retryNotBefore).toBeGreaterThanOrEqual(startedAt + 155 * 1000);
+    expect(retryNotBefore).toBeLessThanOrEqual(Date.now() + 165 * 1000);
+    expect(Date.parse((providerFailure as { retryAt: string }).retryAt)).toBe(retryNotBefore);
   });
 
   it("records a typed rate-limit provider failure for a proxied 400 degraded NIM failure", async () => {

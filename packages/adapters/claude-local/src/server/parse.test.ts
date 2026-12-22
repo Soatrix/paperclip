@@ -6,6 +6,7 @@ import {
   extractClaudeRetryNotBefore,
   claudeNimDegradedRetryNotBefore,
   claudeRouterCooldownRetryNotBefore,
+  claudeRateLimitRetryNotBefore,
   CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS,
   isClaudeContextWindowExhaustedText,
   isClaudeProviderQuotaError,
@@ -373,6 +374,40 @@ describe("claudeRouterCooldownRetryNotBefore", () => {
       "litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'detail': \"Function id '948fe171': DEGRADED function cannot be invoked\"}";
     expect(claudeRouterCooldownRetryNotBefore({ errorMessage: nimDegraded }, now)).toBeNull();
     expect(claudeRouterCooldownRetryNotBefore({}, now)).toBeNull();
+  });
+});
+
+describe("claudeRateLimitRetryNotBefore", () => {
+  // The windowless plain NIM 429: the gateway's router already failed to serve
+  // the request on the deployments it tried, and the passed-through refusal
+  // names no window. Its re-park on the bounded schedule is what kept the
+  // per-minute gateway windows saturated (the 2026-12-22 429 storm).
+  const windowlessNim429 =
+    "API Error: 429 {\"error\":{\"message\":\"litellm.RateLimitError: RateLimitError: Nvidia_nimException - Error code: 429 - {'status': 429, 'title': 'Too Many Requests'}\"}}";
+
+  it("waits the gateway's saturation window for a windowless plain 429", () => {
+    const now = new Date("2026-12-22T08:00:00.000Z");
+    for (const surface of [{ errorMessage: windowlessNim429 }, { stderr: windowlessNim429 }, { stdout: windowlessNim429 }]) {
+      expect(claudeRateLimitRetryNotBefore(surface, now)?.toISOString()).toBe("2026-12-22T08:02:40.000Z");
+    }
+  });
+
+  it("honors a stated retry window on a plain rate-limit refusal", () => {
+    const now = new Date("2026-12-22T08:00:00.000Z");
+    const stated =
+      "API Error: 429 {\"error\":{\"message\":\"litellm.RateLimitError: Nvidia_nimException - Error code: 429 - Rate limit exceeded, try again in 45 seconds.\"}}";
+    expect(claudeRateLimitRetryNotBefore({ errorMessage: stated }, now)?.toISOString()).toBe("2026-12-22T08:00:55.000Z");
+  });
+
+  it("leaves non-rate-limit refusals on their existing retry cadence", () => {
+    const now = new Date("2026-12-22T08:00:00.000Z");
+    expect(claudeRateLimitRetryNotBefore({ errorMessage: "API Error: 503 Service Unavailable" }, now)).toBeNull();
+    expect(claudeRateLimitRetryNotBefore({ errorMessage: "API Error: 529 overloaded_error" }, now)).toBeNull();
+    expect(claudeRateLimitRetryNotBefore({ errorMessage: "Invalid request_error: Unknown parameter 'foo'." }, now)).toBeNull();
+    const nimDegraded =
+      "litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'detail': \"Function id '948fe171': DEGRADED function cannot be invoked\"}";
+    expect(claudeRateLimitRetryNotBefore({ errorMessage: nimDegraded }, now)).toBeNull();
+    expect(claudeRateLimitRetryNotBefore({}, now)).toBeNull();
   });
 });
 
