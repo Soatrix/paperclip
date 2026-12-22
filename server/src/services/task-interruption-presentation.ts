@@ -3,6 +3,7 @@ import { ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON, environmentProviderWaitMessage 
 import { ANTIGRAVITY_SWARM_UNAVAILABLE } from "./antigravity-swarm-refusal.js";
 import { STORAGE_UNAVAILABLE_WAIT_RETRY_REASON } from "../storage/storage-unavailable.js";
 import { AGENT_DIRECTORY_WAIT_RETRY_REASON, INTERRUPTED_PREPARATION_RETRY_REASON } from "./execution-recovery-attempt.js";
+import { SERVER_SHUTDOWN_INTERRUPTED_CODE } from "./legacy-shutdown-before-dispatch.js";
 import { boundSetupCommandFailure, readSetupCommandFailure } from "./workspace-setup-command-failure.js";
 import { and, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { unidentifiedLocalLaunchRefusals } from "./native-local-process-stop.js";
@@ -749,6 +750,26 @@ function applyRedactedFailureDisclosures(
   });
 }
 
+/** A run whose attempt ended only because its server process stopped: a
+ * graceful shutdown marked it interrupted, or a later server found it
+ * process-lost and recorded that its owner was another server boot. The
+ * server-restart lane continues such runs instead of retrying a failed
+ * attempt (see `isServerReplacementInterruption` in
+ * server-replacement-interruption.ts), so reporting them as "Couldn't finish
+ * this attempt" counts one restart as one failed attempt per interrupted
+ * task. Runs without positive restart evidence — a process lost while its
+ * own server is still up — are not covered and keep reporting. */
+export function isServerReplacementInterruptionRun(
+  run: Pick<ProjectionRun, "status" | "errorCode" | "resultJson">,
+): boolean {
+  if (run.status === "interrupted" && run.errorCode === SERVER_SHUTDOWN_INTERRUPTED_CODE) return true;
+  if (run.status !== "failed" || run.errorCode !== "process_lost") return false;
+  const diagnostic = run.resultJson?.processLossDiagnostic;
+  const verdict = diagnostic && typeof diagnostic === "object" && !Array.isArray(diagnostic)
+    ? (diagnostic as Record<string, unknown>).controllerReplaced : undefined;
+  return verdict === true;
+}
+
 async function emitTaskInterruptionFailures(params: {
   db: Db;
   companyId: string;
@@ -771,6 +792,9 @@ async function emitTaskInterruptionFailures(params: {
     // failed attempt — only unexpected cancellations are reported, matching
     // reportRunFailure in run-failure-report.ts.
     if (run?.status === "cancelled" && !isUnexpectedRunCancellation(run as Run)) return [];
+    // A server shutdown or restart interrupted this run; the server-restart
+    // lane continues it, so it is not a failed attempt to report.
+    if (run && isServerReplacementInterruptionRun(run)) return [];
     const runStatus = HEARTBEAT_RUN_STATUSES.find(status => status === run?.status);
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,
