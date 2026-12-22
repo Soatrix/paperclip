@@ -66,6 +66,8 @@ const CONTENT_TYPES = {
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 
+const CONVERSION_TIMEOUT_MS = 90_000;
+
 function fail(message) {
   throw new NextcloudError(message);
 }
@@ -200,10 +202,40 @@ export function createClient(env, request = fetch) {
     });
   }
 
+  async function download(path) {
+    // A web server that compresses the download can alter its ETag header, so ask for the
+    // ETag first. If the file changes in between, a later save fails instead of overwriting.
+    const file = await stat(path);
+    if (file.folder) fail("That is a folder, not a file.");
+    const response = await send("GET", await davPath(path), { headers: { Accept: "*/*" } });
+    return { ...file, content: Buffer.from(await response.arrayBuffer()) };
+  }
+
+  // Nextcloud gives its Office server only 5 seconds per conversion, too little when that server is
+  // busy or has been idle. This asks the same server directly, without the Nextcloud sign-in.
+  // It returns nothing if the server is unreachable, too slow or does not accept requests from here.
+  async function convertToPdf(path, office) {
+    const server = office?.config?.public_wopi_url || office?.config?.wopi_url;
+    if (!server?.startsWith("https://")) return undefined;
+    const { content } = await download(path);
+    const body = new FormData();
+    body.append("data", new Blob([content]), basename(path));
+    try {
+      const response = await request(`${server.replace(/\/+$/, "")}/cool/convert-to/pdf`, {
+        method: "POST", body, redirect: "error", signal: AbortSignal.timeout(CONVERSION_TIMEOUT_MS),
+      });
+      if (response.status !== 200) return undefined;
+      const pdf = Buffer.from(await response.arrayBuffer());
+      return pdf.subarray(0, 5).toString("latin1") === "%PDF-" ? pdf : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   const stat = async path => (await propfind(await davPath(path), 0))[0] ?? fail("Nextcloud sent an answer that could not be read.");
 
   return {
-    root, identity, ocs, stat,
+    root, identity, ocs, stat, download, convertToPdf,
 
     async list(path) {
       const [self, ...entries] = await propfind(await davPath(path), 1);
@@ -216,15 +248,6 @@ export function createClient(env, request = fetch) {
       const file = await stat(path);
       const entries = await propfind(`/remote.php/dav/versions/${encodeURIComponent(id)}/versions/${file.id}`, 1);
       return entries.filter(entry => !entry.folder);
-    },
-
-    async download(path) {
-      // A web server that compresses the download can alter its ETag header, so ask for the
-      // ETag first. If the file changes in between, a later save fails instead of overwriting.
-      const file = await stat(path);
-      if (file.folder) fail("That is a folder, not a file.");
-      const response = await send("GET", await davPath(path), { headers: { Accept: "*/*" } });
-      return { ...file, content: Buffer.from(await response.arrayBuffer()) };
     },
 
     // Without an ETag this only creates. With one it only replaces that exact version.
@@ -381,7 +404,10 @@ async function pdf(client, [path, target], wait) {
       });
       break;
     } catch (error) {
-      if (error.status !== 500 || attempt === PDF_ATTEMPTS) throw error;
+      if (error.status !== 500) throw error;
+      const content = await client.convertToPdf(source, capabilities.capabilities.richdocuments);
+      if (content) return saved("Created", await client.upload(destination, content));
+      if (attempt === PDF_ATTEMPTS) throw error;
       await wait(PDF_WAIT_MS);
     }
   }
