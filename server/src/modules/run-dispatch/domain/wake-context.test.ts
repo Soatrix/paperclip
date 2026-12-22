@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowsDependencyBlockedWake,
   allowsIssueInteractionWake,
   deriveCommentId,
   extractWakeCommentIds,
@@ -118,3 +119,20 @@ describe("wake context", () => {
    expect(isNonAssigneeWorkspaceBusyRetry("ai_connection_pool_wait", { aiConnectionBusyDeferredWhileAssignee: false })).toBe(true);
    expect(isNonAssigneeWorkspaceBusyRetry("ai_connection_pool_wait", { aiConnectionBusyDeferredWhileAssignee: true })).toBe(false);
  });
+
+describe("allowsDependencyBlockedWake", () => {
+  const reasons = new Set(["issue_commented"]);
+  const card = { wakeReason: "interaction_pending", interactionId: "interaction-1" };
+
+  it("runs a verified card addressed to this agent while the task is blocked", () => {
+    expect(allowsDependencyBlockedWake(card, reasons, false, false, false, true)).toBe(true);
+    // Without the server's verification the wake waits for the blockers.
+    expect(allowsDependencyBlockedWake(card, reasons, false, false, false, false)).toBe(false);
+  });
+
+  it("keeps the comment-wake and verified-response exceptions", () => {
+    expect(allowsDependencyBlockedWake({ wakeReason: "issue_commented", commentId: "c1" }, reasons, false)).toBe(true);
+    expect(allowsDependencyBlockedWake(card, reasons, true, false, false, false)).toBe(true);
+    expect(allowsDependencyBlockedWake(card, reasons, false, true, false, false)).toBe(true);
+  });
+});

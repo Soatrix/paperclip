@@ -185,6 +185,7 @@ import { resumeIfPauseAlreadyReleased } from "../issue-tree-resume.js";
 import {
   ISSUE_PAUSED_ERROR_CODE,
   ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+  isVerifiedAddressedInteractionWake,
   isVerifiedIssueTreeControlInteractionWake,
   pauseSuppressionResult,
 } from "../issue-tree-control.js";
@@ -2076,6 +2077,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             await isVerifiedDependencyInteractionResponse(db, { companyId: run.companyId,
               issueId, agentId: run.agentId, context }),
             monitorWakeVerified,
+            await isVerifiedAddressedInteractionWake(db, { companyId: run.companyId,
+              issueId, agentId: run.agentId, contextSnapshot: context }),
           )
         ) {
           await cancelQueuedRunForBlockedDependencies(
@@ -5825,6 +5828,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 contextSnapshot: enrichedContextSnapshot, requestedByActorType: opts.requestedByActorType }),
               await isVerifiedDependencyInteractionResponse(tx, { companyId: issue.companyId,
                 issueId: issue.id, agentId, context: enrichedContextSnapshot }),
+              false,
+              await isVerifiedAddressedInteractionWake(tx as unknown as Db, { companyId: issue.companyId,
+                issueId: issue.id, agentId, contextSnapshot: enrichedContextSnapshot }),
             );
 
           if (blockedInteractionWake) {
