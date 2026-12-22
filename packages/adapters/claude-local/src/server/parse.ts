@@ -67,6 +67,44 @@ export function claudeNimDegradedRetryNotBefore(
   if (!isNvidiaNimDegradedError(buildClaudeTransientHaystack(input))) return null;
   return new Date(now.getTime() + CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS);
 }
+
+/** The gateway's router cools down a deployment that fails and, once every
+ * deployment for the model group is cooling down, refuses further requests:
+ * "No deployments available for selected model, Try again in 150 seconds. All
+ * deployments for selected model are in cooldown." The refusal states the wait
+ * until the soonest cooldown expires, so the retry honors it instead of
+ * re-parking on the bounded schedule while the router is parked. Mirrors the
+ * server-side handling in provider-rate-limit-deadline.js. */
+const CLAUDE_ROUTER_COOLDOWN_RE =
+  /(?:no deployments available for selected model|all deployments (?:for|of) (?:the )?(?:selected|requested) model (?:are|is) (?:currently )?in cooldown)/i;
+const CLAUDE_ROUTER_RETRY_WINDOW_RE = /try again in\s+(\d+)\s*seconds?/i;
+/** The router's own default deployment cooldown, used when the refusal names no window. */
+export const CLAUDE_ROUTER_COOLDOWN_DEFAULT_WINDOW_MS = 60_000;
+/** The pad added to a stated window, so the retry does not race its expiry. */
+export const CLAUDE_ROUTER_RETRY_WINDOW_BUFFER_MS = 10_000;
+
+/**
+ * When a failed run's refusal is the router-cooldown signature, the time a
+ * retry should wait out: the stated window plus a small pad, or the router's
+ * default cooldown when no window is stated. Null for any other failure,
+ * whose retry cadence is unchanged.
+ */
+export function claudeRouterCooldownRetryNotBefore(
+  input: {
+    parsed?: Record<string, unknown> | null;
+    stdout?: string | null;
+    stderr?: string | null;
+    errorMessage?: string | null;
+  },
+  now = new Date(),
+): Date | null {
+  const haystack = buildClaudeTransientHaystack(input);
+  if (!CLAUDE_ROUTER_COOLDOWN_RE.test(haystack)) return null;
+  const seconds = haystack.match(CLAUDE_ROUTER_RETRY_WINDOW_RE)?.[1];
+  const parsed = seconds !== undefined ? Number.parseInt(seconds, 10) : Number.NaN;
+  const windowMs = Number.isInteger(parsed) && parsed > 0 ? parsed * 1000 : CLAUDE_ROUTER_COOLDOWN_DEFAULT_WINDOW_MS;
+  return new Date(now.getTime() + windowMs + CLAUDE_ROUTER_RETRY_WINDOW_BUFFER_MS);
+}
 // Token-shaped strings never belong in typed provider evidence. The run's own
 // streams already carry the provider text, but the typed record is read by
 // other services and must not embed a credential that leaked into an error.

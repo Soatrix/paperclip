@@ -4,8 +4,10 @@ import {
   isNvidiaNimDegradedError,
   isNvidiaNimError,
   isPerMinuteRateLimitMessage,
+  isRouterCooldownNoDeploymentsError,
   rateLimitDefaultCooldownMs,
   resolveRateLimitDeadline,
+  routerCooldownRetryWindowMs,
 } from "./provider-rate-limit-deadline.js";
 
 const HOUR = 60 * 60_000;
@@ -79,5 +81,41 @@ describe("NVIDIA NIM errors via LiteLLM", () => {
     expect(isNvidiaNimDegradedError("429 Too Many Requests")).toBe(false);
     expect(isNvidiaNimDegradedError(null)).toBe(false);
     expect(rateLimitDefaultCooldownMs("429 Too Many Requests", HOUR)).toBe(HOUR);
+  });
+});
+
+describe("LiteLLM router cooldown refusals", () => {
+  const ROUTER_COOLDOWN =
+    "litellm.RouterRateLimitError: No deployments available for selected model, Try again in 150 seconds. All deployments for selected model are in cooldown. Passed model=soatrix-reasoning. pre-call-checks=False, cooldown_list=['906e7a03-be43-4fbb-8aac-3211bfe4b9ef', '32d81b5b-8735-4ea2-be7b-053e2a719dc1']";
+
+  // The refusal states the wait until the soonest deployment cooldown expires;
+  // holding the agent for the outage-scale default would park it far past the
+  // router's own recovery.
+  it("waits the stated window instead of the outage-scale default", () => {
+    expect(isRouterCooldownNoDeploymentsError(ROUTER_COOLDOWN)).toBe(true);
+    expect(routerCooldownRetryWindowMs(ROUTER_COOLDOWN)).toBe(160_000);
+    expect(rateLimitDefaultCooldownMs(ROUTER_COOLDOWN, HOUR)).toBe(160_000);
+    const observedAt = new Date("2026-12-22T08:00:00.000Z");
+    const deadline = resolveRateLimitDeadline(null, observedAt, rateLimitDefaultCooldownMs(ROUTER_COOLDOWN, HOUR));
+    expect(deadline.resetAt.toISOString()).toBe("2026-12-22T08:02:40.000Z");
+    expect(deadline.estimated).toBe(true);
+  });
+
+  it("uses the router's default cooldown when the refusal names no window", () => {
+    const unstated =
+      "litellm.RouterRateLimitError: No deployments available for selected model. Passed model=soatrix-reasoning. pre-call-checks=False, cooldown_list=[]";
+    expect(routerCooldownRetryWindowMs(unstated)).toBe(70_000);
+    expect(rateLimitDefaultCooldownMs(unstated, HOUR)).toBe(70_000);
+  });
+
+  it("never lengthens a shorter default", () => {
+    expect(rateLimitDefaultCooldownMs(ROUTER_COOLDOWN, 10_000)).toBe(10_000);
+  });
+
+  it("does not treat other rate-limit refusals as router cooldowns", () => {
+    expect(isRouterCooldownNoDeploymentsError("429 Too Many Requests")).toBe(false);
+    expect(isRouterCooldownNoDeploymentsError("litellm.RateLimitError: Nvidia_nimException - Error code: 429")).toBe(false);
+    expect(isRouterCooldownNoDeploymentsError(null)).toBe(false);
+    expect(routerCooldownRetryWindowMs("429 Too Many Requests")).toBeNull();
   });
 });

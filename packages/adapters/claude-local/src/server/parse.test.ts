@@ -5,6 +5,7 @@ import {
   detectClaudeLoginRequired,
   extractClaudeRetryNotBefore,
   claudeNimDegradedRetryNotBefore,
+  claudeRouterCooldownRetryNotBefore,
   CLAUDE_NIM_DEGRADED_OUTAGE_COOLDOWN_MS,
   isClaudeContextWindowExhaustedText,
   isClaudeProviderQuotaError,
@@ -339,6 +340,39 @@ describe("claudeNimDegradedRetryNotBefore", () => {
     expect(claudeNimDegradedRetryNotBefore({ errorMessage: "API Error: 503 Service Unavailable" }, now)).toBeNull();
     expect(claudeNimDegradedRetryNotBefore({ errorMessage: "Invalid request_error: Unknown parameter 'foo'." }, now)).toBeNull();
     expect(claudeNimDegradedRetryNotBefore({}, now)).toBeNull();
+  });
+});
+
+describe("claudeRouterCooldownRetryNotBefore", () => {
+  const routerCooldown =
+    "API Error: 429 {\"error\":{\"message\":\"litellm.RouterRateLimitError: No deployments available for selected model, Try again in 150 seconds. All deployments for selected model are in cooldown. Passed model=soatrix-reasoning. pre-call-checks=False, cooldown_list=['906e7a03-be43-4fbb-8aac-3211bfe4b9ef', '32d81b5b-8735-4ea2-be7b-053e2a719dc1']\"}}";
+
+  // The refusal states the wait until the soonest deployment cooldown expires,
+  // so the retry waits that window (plus a small pad) instead of re-parking on
+  // the bounded schedule while the router is parked.
+  it("waits the stated retry window after an all-deployments-cooling-down refusal", () => {
+    const now = new Date("2026-12-22T08:00:00.000Z");
+    for (const surface of [{ errorMessage: routerCooldown }, { stderr: routerCooldown }, { stdout: routerCooldown }]) {
+      expect(claudeRouterCooldownRetryNotBefore(surface, now)?.toISOString()).toBe("2026-12-22T08:02:40.000Z");
+    }
+  });
+
+  it("falls back to the router's default cooldown when the refusal names no window", () => {
+    const now = new Date("2026-12-22T08:00:00.000Z");
+    const unstated =
+      "litellm.RouterRateLimitError: No deployments available for selected model. Passed model=soatrix-reasoning. pre-call-checks=False, cooldown_list=[]";
+    expect(claudeRouterCooldownRetryNotBefore({ errorMessage: unstated }, now)?.toISOString()).toBe("2026-12-22T08:01:10.000Z");
+  });
+
+  it("leaves every other refusal on its existing retry cadence", () => {
+    const now = new Date("2026-12-22T08:00:00.000Z");
+    expect(claudeRouterCooldownRetryNotBefore({ errorMessage: "API Error: 429 Too Many Requests" }, now)).toBeNull();
+    expect(claudeRouterCooldownRetryNotBefore({ errorMessage: "API Error: 503 Service Unavailable" }, now)).toBeNull();
+    expect(claudeRouterCooldownRetryNotBefore({ errorMessage: "Invalid request_error: Unknown parameter 'foo'." }, now)).toBeNull();
+    const nimDegraded =
+      "litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'detail': \"Function id '948fe171': DEGRADED function cannot be invoked\"}";
+    expect(claudeRouterCooldownRetryNotBefore({ errorMessage: nimDegraded }, now)).toBeNull();
+    expect(claudeRouterCooldownRetryNotBefore({}, now)).toBeNull();
   });
 });
 
