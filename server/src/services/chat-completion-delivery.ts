@@ -334,13 +334,13 @@ function noticeLink(task: { identifier: string | null; id: string }) {
   return `/${prefix ? `${prefix}/issues` : "issues"}/${identifier}`;
 }
 
-async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<ReturnType<typeof loadAudience>>>): Promise<void> {
+async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<ReturnType<typeof loadAudience>>>): Promise<boolean> {
   const noticed = await connection.transaction(async tx => {
     // The source lock orders this with reset/supersede flows; a reset conversation
     // fails current() below and its deliveries are superseded instead of noticed.
     const [source] = await tx.select({ id: issues.id }).from(issues)
       .where(and(eq(issues.id, head.handoff.conversationId), eq(issues.companyId, head.handoff.companyId))).for("update");
-    if (!source) return;
+    if (!source) return false;
     const rows = await tx.select({ delivery: deliveries, task: issues }).from(deliveries)
       .innerJoin(handoffs, and(eq(handoffs.taskId, deliveries.taskId), eq(handoffs.companyId, deliveries.companyId)))
       .innerJoin(issues, and(eq(issues.id, deliveries.taskId), eq(issues.companyId, deliveries.companyId)))
@@ -362,7 +362,7 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
       ready.push({ deliveryId: row.delivery.id, identifier: row.task.identifier,
         id: row.task.id, link: noticeLink(row.task) });
     }
-    if (ready.length === 0) return;
+    if (ready.length === 0) return false;
     const body = ready.length === 1
       ? `Task [${ready[0].identifier ?? ready[0].id}](${ready[0].link}) finished.`
       : `${ready.length} tasks finished:\n\n${ready.map(task => `- [${task.identifier ?? task.id}](${task.link})`).join("\n")}`;
@@ -381,9 +381,9 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
       details: { commentId: comment.id, taskCount: ready.length },
     });
     if (publication) publishActivity(publication);
-    return;
+    return true;
   });
-  if (noticed !== undefined) await notifyDeliveryWork(connection, DELIVERY_QUEUES.chatCompletion, `company:${head.handoff.companyId}`);
+  if (noticed) await notifyDeliveryWork(connection, DELIVERY_QUEUES.chatCompletion, `company:${head.handoff.companyId}`);
 }
 
 export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentId: string, options: {
