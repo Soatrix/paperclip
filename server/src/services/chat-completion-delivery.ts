@@ -1,6 +1,8 @@
 import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { notifyNativeResponsePresentation } from "./native-response-presentation-notifications.js";
 import { readNativeResponsePresentationCandidates } from "./native-runtime/native-response-presentation-query.js";
+import { persistActivity, publishActivity } from "./activity-log.js";
+import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { agents, agentWakeupRequests, chatCompletionDeliveries as deliveries, chatTaskHandoffs as handoffs,
   heartbeatRunEvents, heartbeatRuns, issueComments, issueDocuments, issueThreadInteractions, issues, type Db } from "@paperclipai/db";
@@ -321,6 +323,69 @@ export async function acknowledgeChatCompletionReply(tx: Connection, runId: stri
     .where(and(eq(deliveries.targetRunId, runId), eq(deliveries.status, "queued")));
 }
 
+/** A finished chat-created task posts one short server notice with the task link
+ * and never starts an agent run: the conversation stays waiting for its person.
+ * Tasks that finish together share one notice; each task is noticed once. */
+const MAX_NOTICE_TASKS = 10;
+
+function noticeLink(task: { identifier: string | null; id: string }) {
+  const identifier = task.identifier ?? task.id;
+  const prefix = task.identifier ? task.identifier.slice(0, task.identifier.lastIndexOf("-")) : null;
+  return `/${prefix ? `${prefix}/issues` : "issues"}/${identifier}`;
+}
+
+async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<ReturnType<typeof loadAudience>>>): Promise<void> {
+  const noticed = await connection.transaction(async tx => {
+    // The source lock orders this with reset/supersede flows; a reset conversation
+    // fails current() below and its deliveries are superseded instead of noticed.
+    const [source] = await tx.select({ id: issues.id }).from(issues)
+      .where(and(eq(issues.id, head.handoff.conversationId), eq(issues.companyId, head.handoff.companyId))).for("update");
+    if (!source) return;
+    const rows = await tx.select({ delivery: deliveries, task: issues }).from(deliveries)
+      .innerJoin(handoffs, and(eq(handoffs.taskId, deliveries.taskId), eq(handoffs.companyId, deliveries.companyId)))
+      .innerJoin(issues, and(eq(issues.id, deliveries.taskId), eq(issues.companyId, deliveries.companyId)))
+      .where(and(eq(deliveries.companyId, head.handoff.companyId),
+        eq(handoffs.conversationId, head.handoff.conversationId),
+        eq(handoffs.agentId, head.handoff.agentId),
+        eq(handoffs.sessionGeneration, head.handoff.sessionGeneration),
+        inArray(deliveries.status, ["pending", "queued"]), isNull(deliveries.targetRunId)))
+      .orderBy(asc(deliveries.createdAt), asc(deliveries.id))
+      .limit(MAX_NOTICE_TASKS);
+    const ready: { deliveryId: string; identifier: string | null; id: string; link: string }[] = [];
+    for (const row of rows) {
+      const audience = await loadAudience(tx, row.delivery.id);
+      if (!audience || !current(audience)) {
+        await tx.update(deliveries).set({ status: "superseded" }).where(eq(deliveries.id, row.delivery.id));
+        continue;
+      }
+      if (await deliverByEarlierReply(tx, audience, null)) continue;
+      ready.push({ deliveryId: row.delivery.id, identifier: row.task.identifier,
+        id: row.task.id, link: noticeLink(row.task) });
+    }
+    if (ready.length === 0) return;
+    const body = ready.length === 1
+      ? `Task [${ready[0].identifier ?? ready[0].id}](${ready[0].link}) finished.`
+      : `${ready.length} tasks finished:\n\n${ready.map(task => `- [${task.identifier ?? task.id}](${task.link})`).join("\n")}`;
+    const [comment] = await tx.insert(issueComments).values({
+      companyId: head.handoff.companyId, issueId: head.handoff.conversationId, body,
+      origin: "comment", authorType: "system",
+      metadata: { kind: "chat_completion_notice", taskCount: ready.length },
+    }).returning();
+    await tx.update(deliveries).set({ status: "delivered", responseCommentId: comment.id, error: null })
+      .where(and(inArray(deliveries.id, ready.map(row => row.deliveryId)),
+        inArray(deliveries.status, ["pending", "queued"])));
+    await notifyStatusCardIssueChange(tx, head.handoff.companyId);
+    const { publication } = await persistActivity(tx as unknown as Db, {
+      companyId: head.handoff.companyId, actorType: "system", actorId: "chat_completion_delivery",
+      action: "issue.comment_added", entityType: "issue", entityId: head.handoff.conversationId,
+      details: { commentId: comment.id, taskCount: ready.length },
+    });
+    if (publication) publishActivity(publication);
+    return;
+  });
+  if (noticed !== undefined) await notifyDeliveryWork(connection, DELIVERY_QUEUES.chatCompletion, `company:${head.handoff.companyId}`);
+}
+
 export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentId: string, options: {
   source: "automation"; triggerDetail: "system"; reason: string; idempotencyKey: string; allowRunCoalescing: boolean;
   requestedByActorType: "system"; requestedByActorId: string; payload: Record<string, unknown>; contextSnapshot: Record<string, unknown>;
@@ -387,7 +452,14 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
         });
 
 
-        if (advanced && claimed.attempts + 1 < MAX_ATTEMPTS) await deliver(id);
+        if (advanced && claimed.attempts + 1 < MAX_ATTEMPTS) {
+          await deliver(id);
+          return;
+        }
+        // The turn ended without a reply to this delivery: fall back to the
+        // server notice. No retry ever starts another agent run.
+        if (await deliverByEarlierReply(db, row, runId)) return;
+        await deliverByGroupedNotice(db, row);
         return;
       }
       if (wakes.some(w => ["queued", "claimed", "deferred_issue_execution", "coalesced"].includes(w.status))) return;
@@ -419,20 +491,9 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
         await notifyDeliveryWork(db, DELIVERY_QUEUES.chatCompletion);
         return;
       }
-      const run = await heartbeat.wakeup(row.handoff.agentId, {
-        source: "automation", triggerDetail: "system", reason: CHAT_COMPLETION_WAKE_REASON, idempotencyKey: key, allowRunCoalescing: false,
-        requestedByActorType: "system", requestedByActorId: "chat_completion_delivery",
-        payload: { issueId: row.handoff.conversationId, chatCompletionDeliveryIds: [id] },
-        contextSnapshot: { issueId: row.handoff.conversationId, taskId: row.handoff.conversationId,
-          wakeReason: CHAT_COMPLETION_WAKE_REASON, chatCompletionDeliveryIds: [id], conversationSessionGeneration: row.handoff.sessionGeneration },
-      });
-      if (!run) {
-        const receipts = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests)
-          .where(and(eq(agentWakeupRequests.companyId, claimed.companyId), eq(agentWakeupRequests.idempotencyKey, key)));
-        if (!receipts.length) throw new Error("Completion wake returned no run or durable receipt");
-      }
-      if (run) await db.update(deliveries).set({ targetRunId: run.id, status: "queued" })
-        .where(and(eq(deliveries.id, id), inArray(deliveries.status, [...pending]), sql`${deliveries.targetRunId} is null`));
+      // A finished task never starts a working turn: post the grouped server
+      // notice instead of waking the agent. The conversation stays waiting.
+      await deliverByGroupedNotice(db, row);
     } catch (error) {
       const receipts = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests)
         .where(and(eq(agentWakeupRequests.companyId, claimed.companyId), eq(agentWakeupRequests.idempotencyKey, `chat-completion:${id}:${claimed.attempts}`)));
