@@ -179,6 +179,13 @@ writing one here.
   (e2e regression: `signoff-policy.spec.ts` "changes requested: reviewer
   bounces back to executor"). Tests: `run-dispatch/domain/policy.test.ts`.
 
+### Agent-to-agent interrupts
+- An agent can post a comment with `interrupt: true` to stop another agent's
+  live run and continue it at once with that comment. Upstream allows only users
+  to do this. The comment's wake is saved before the stop, runtimes that need a
+  person to continue are refused, and agents can interrupt a task once every 10
+  minutes. Tests: `agent-comment-interrupt-routes.test.ts`.
+
 ### Authorization and chat provenance
 - A continued ancestor's message from another task withholds chat tools without
   failing the run's provenance (`738ede15c`; ported to upstream's SQL walk in
@@ -485,4 +492,7 @@ server/src/__tests__/managed-repository-checkout.test.ts :: pins the GitHub CLI 
 server/src/__tests__/managed-repository-checkout.test.ts :: leaves the GitHub CLI default alone for a checkout that is not on GitHub
 server/src/__tests__/recovery-stale-issue-lock-sweep.test.ts :: keeps a legacy run with a remote child process_detached when its controller is gone
 server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parked continuation once the policy bounced the work back to the executor
+server/src/__tests__/agent-comment-interrupt-routes.test.ts :: stops the run and continues with the comment (earlier queued messages=%s)
+server/src/__tests__/agent-comment-interrupt-routes.test.ts :: refuses a second agent interrupt during the cooldown without posting, then allows it
+ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused textarea and its keystrokes until the mounted editor is ready
 ```

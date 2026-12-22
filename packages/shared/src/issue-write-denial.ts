@@ -230,8 +230,8 @@ export function describeIssueWriteDenial(
         description:
           `A run is live on ${issue} and holds its execution lock. Changing the status ` +
           `would release that lock without stopping the run, so the run would keep ` +
-          `going with no task bound to it. Agents cannot stop or interrupt another ` +
-          `agent's run, so this status change is refused.`,
+          `going with no task bound to it. Agents cannot stop another agent's ` +
+          `run with a status change, so it is refused.`,
         whoCanAct:
           `A user, or the run of ${assignee} that holds the lock.`,
         sanctionedPath:
@@ -239,7 +239,8 @@ export function describeIssueWriteDenial(
           `Reply now and send the person to ${taskLink}. To stop the live run they use its ` +
           `Stop or Interrupt control there; to hold this task and the tasks under it, they ` +
           `open the parent task and choose More task actions, then Pause subtree. To pass ` +
-          `a request to the running agent, comment on the task instead.`,
+          `a request to the running agent, comment on the task instead; add interrupt: true to ` +
+          `that comment only when it must not wait for the run to finish.`,
       };
     }
 

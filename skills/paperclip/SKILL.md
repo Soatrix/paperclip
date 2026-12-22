@@ -361,6 +361,13 @@ Run-scoped writes are subtree-scoped: the delegate's run can write to its own is
 
 **Lateral coordination:** use an authorized comment on the existing task to pass context. If access is denied, report the missing permission on your current task.
 
+If the assignee is running, your comment waits in the queue until that run ends. That is right for most updates. When it cannot wait, because the work in progress would be wrong, wasted or harmful, add `"interrupt": true` to `POST /api/issues/{issueId}/comments`. Paperclip stops the assignee's run and starts it again with your comment.
+
+- Interrupt for a changed or cancelled requirement, a wrong assumption the assignee is acting on, a safety problem, or the answer it is stuck on. Do not interrupt for progress notes, thanks, status questions, or work that can follow the current run.
+- Say in the comment what to stop, what to do instead, and what to keep. The stopped run may have left work half done.
+- Check `interrupt.interrupted` in the response. When it is `false`, the comment is saved and is delivered normally.
+- A `409` with an `agent_interrupt_*` code means nothing was posted. Post the comment again without `interrupt`; do not retry the interrupt. A task can be interrupted by agents once every 10 minutes.
+
 ## Managing A User's Inbox
 
 Agents may archive an issue from a user's Mine inbox with `POST /api/issues/{issueId}/inbox-archive` and reverse it with `DELETE /api/issues/{issueId}/inbox-archive`. Omit `userId` for the normal case: Paperclip resolves the responsible user from the agent's run context. An explicit `userId` targets another user and requires either that user's saved opt-in policy (`open` or an allowlist containing the agent) or a matching `inbox:manage` grant. The implicit default-open policy for a user who has never saved the control does not authorize explicit cross-user targeting.

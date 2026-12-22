@@ -3,11 +3,13 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type DragEvent,
   type KeyboardEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import type {
   MarkdownEditorProps,
   MarkdownEditorRef,
@@ -203,6 +205,13 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     } = props;
 
     const [Editor, setEditor] = useState<MarkdownEditorComponent | null>(() => loadedEditor);
+    // The rich editor mounts over several frames. Keep the textarea live and
+    // the editor hidden until the editor can take the focus; otherwise nothing
+    // is focused in between and keystrokes are lost.
+    const [handingOff, setHandingOff] = useState(false);
+    const handingOffRef = useRef(false);
+    const editorHostRef = useRef<HTMLDivElement>(null);
+    const transferringFocusRef = useRef(false);
     const [uploadError, setUploadError] = useState<string | null>(null);
     const innerRef = useRef<MarkdownEditorRef>(null);
     const fallbackRef = useRef<HTMLTextAreaElement>(null);
@@ -210,6 +219,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     const pendingFocusRef = useRef(false);
     const composingRef = useRef(false);
     const pendingUpgradeRef = useRef(false);
+    const upgradeStartedRef = useRef(Boolean(loadedEditor));
     const loadingStartedRef = useRef(Boolean(loadedEditor));
     const mountedRef = useRef(true);
     const latestValueRef = useRef(value);
@@ -233,7 +243,13 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
         return;
       }
       pendingUpgradeRef.current = false;
-      setEditor((current: MarkdownEditorComponent | null) => current ?? mod);
+      // Focus and typing ask for the editor again; restarting a handoff that is
+      // about to finish would leave the textarea in place for good.
+      if (upgradeStartedRef.current) return;
+      upgradeStartedRef.current = true;
+      handingOffRef.current = true;
+      setHandingOff(true);
+      setEditor(() => mod);
     }, []);
 
     const startLoading = useCallback(() => {
@@ -283,7 +299,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     // When the rich editor mounts after the user focused or interacted with the
     // fallback textarea (or called ref.focus()), seamlessly transfer focus.
     useEffect(() => {
-      if (!Editor) return;
+      if (!Editor || handingOff) return;
       if (!focusedFallbackRef.current && !pendingFocusRef.current) return;
       focusedFallbackRef.current = false;
       pendingFocusRef.current = false;
@@ -295,13 +311,52 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
         innerRef.current?.focus();
       });
       return () => cancelAnimationFrame(frame);
-    }, [Editor]);
+    }, [Editor, handingOff]);
+
+    useLayoutEffect(() => {
+      if (!Editor || !handingOff) return;
+      let frame: number | null = null;
+      let cancelled = false;
+      const tryHandOff = () => {
+        if (cancelled) return;
+        frame = null;
+        const host = editorHostRef.current;
+        const editable = host?.querySelector<HTMLElement>(
+          latestReadOnlyRef.current ? "[contenteditable], textarea" : '[contenteditable="true"], textarea',
+        );
+        if (!host || !editable || composingRef.current) {
+          frame = requestAnimationFrame(tryHandOff);
+          return;
+        }
+        handingOffRef.current = false;
+        if (focusedFallbackRef.current) {
+          // Show the editor first: a hidden element cannot take focus.
+          host.className = "contents";
+          transferringFocusRef.current = true;
+          editable.focus({ preventScroll: true });
+          transferringFocusRef.current = false;
+          // Puts the caret at the end of the text.
+          innerRef.current?.focus();
+          focusedFallbackRef.current = false;
+          pendingFocusRef.current = false;
+        }
+        // Remove the textarea in this same task. Left to a later render, the
+        // user could focus it in between and it would vanish under them.
+        flushSync(() => setHandingOff(false));
+      };
+      // flushSync cannot run inside an effect.
+      queueMicrotask(tryHandOff);
+      return () => {
+        cancelled = true;
+        if (frame !== null) cancelAnimationFrame(frame);
+      };
+    }, [Editor, handingOff]);
 
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
-          if (innerRef.current) {
+          if (innerRef.current && !fallbackRef.current) {
             innerRef.current.focus();
             return;
           }
@@ -311,7 +366,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
         },
         insertMarkdown: (markdown: string) => {
           if (latestReadOnlyRef.current) return;
-          if (innerRef.current) {
+          if (innerRef.current && !fallbackRef.current) {
             innerRef.current.insertMarkdown(markdown);
             return;
           }
@@ -373,7 +428,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
               const url = await imageUploadHandler(file);
               const alt = (file.name || "image").replace(/[[\]]/g, "\\$&");
               const markdown = `\n\n![${alt}](${url})\n\n`;
-              if (innerRef.current) {
+              if (innerRef.current && !fallbackRef.current) {
                 innerRef.current.insertMarkdown(markdown);
               } else {
                 const next = `${latestValueRef.current}${markdown}`;
@@ -422,39 +477,18 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
       [onDropFile],
     );
 
+    // During a handoff the textarea owns the draft; the hidden editor only follows it.
+    const handleEditorChange = useCallback((next: string) => {
+      if (!handingOffRef.current) latestOnChangeRef.current(next);
+    }, []);
+
     const uploadErrorNotice = uploadError ? (
       <p className="mt-1 px-1 text-xs text-destructive" role="alert">
         {uploadError}
       </p>
     ) : null;
 
-    if (Editor) {
-      return (
-        <>
-          <Editor
-            ref={innerRef}
-            value={value}
-            onChange={onChange}
-            ariaLabel={ariaLabel}
-            placeholder={placeholder}
-            className={className}
-            contentClassName={contentClassName}
-            onBlur={onBlur}
-            imageUploadHandler={imageUploadHandler ? editorImageUploadHandler : undefined}
-            onDropFile={onDropFile ? editorDropFileHandler : undefined}
-            fileDropTarget={fileDropTarget}
-            bordered={bordered}
-            onSubmit={onSubmit}
-            submitKey={submitKey}
-            readOnly={readOnly}
-            {...restProps}
-          />
-          {uploadErrorNotice}
-        </>
-      );
-    }
-
-    return (
+    const fallback = Editor && !handingOff ? null : (
       <div
         {...(canDropFile && !readOnly ? { [FILE_DROP_TARGET_ATTRIBUTE]: "" } : {})}
         className={cn(
@@ -481,6 +515,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
             if (!readOnly) startLoading();
           }}
           onBlur={() => {
+            if (transferringFocusRef.current) return;
             focusedFallbackRef.current = false;
             pendingFocusRef.current = false;
             onBlur?.();
@@ -542,8 +577,36 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
             contentClassName,
           )}
         />
-        {uploadErrorNotice}
       </div>
+    );
+
+    return (
+      <>
+        {fallback}
+        {Editor ? (
+          <div ref={editorHostRef} className={handingOff ? "hidden" : "contents"}>
+            <Editor
+              ref={innerRef}
+              value={value}
+              onChange={handleEditorChange}
+              ariaLabel={ariaLabel}
+              placeholder={placeholder}
+              className={className}
+              contentClassName={contentClassName}
+              onBlur={onBlur}
+              imageUploadHandler={imageUploadHandler ? editorImageUploadHandler : undefined}
+              onDropFile={onDropFile ? editorDropFileHandler : undefined}
+              fileDropTarget={fileDropTarget}
+              bordered={bordered}
+              onSubmit={onSubmit}
+              submitKey={submitKey}
+              readOnly={readOnly}
+              {...restProps}
+            />
+          </div>
+        ) : null}
+        {uploadErrorNotice}
+      </>
     );
   },
 );
