@@ -37,6 +37,9 @@ vi.mock("../services/index.js", () => ({
     importBundle: vi.fn(),
   }),
   companyService: () => mockCompanyService,
+  // Soatrix: the fork's companyRoutes eagerly instantiates the fork-only
+  // DeleteService (Soatrix #54); upstream's mock predates it.
+  DeleteService: vi.fn(),
   feedbackService: () => ({
     listIssueVotesForUser: vi.fn(),
     listFeedbackTraces: vi.fn(),
