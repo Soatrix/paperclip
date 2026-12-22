@@ -15,12 +15,14 @@ import {
   agentWakeupRequests,
   heartbeatRuns,
   issueComments,
+  issueThreadInteractions,
   issueTreeHoldMembers,
   issueTreeHolds,
   issues,
 } from "@paperclipai/db";
 import {
   ISSUE_STATUSES,
+  isUuidLike,
   type IssueStatus,
   type IssueTreeControlMode,
   type IssueTreeControlPreview,
@@ -254,6 +256,47 @@ export async function isVerifiedIssueTreeControlInteractionWake(
     commentId,
     comment,
   });
+}
+
+/**
+ * A card (`addresseeAgentId`) wakes its addressee with wake reason
+ * `interaction_pending`, which is not one of the comment wake reasons above and
+ * carries no comment id, so the pure comment-wake classifiers never accept it.
+ * The wake reason string alone also proves nothing: any run could carry it.
+ * This verifies the wake against current server state instead — the interaction
+ * must still be pending, belong to this issue, and name this agent as its
+ * addressee. An answered, cancelled or expired card, or one addressed to
+ * someone else, fails here, so the ordinary ownership gates stay in charge of
+ * cancelling that wake.
+ */
+export async function isVerifiedAddressedInteractionWake(
+  dbOrTx: Pick<Db, "select">,
+  input: {
+    companyId: string;
+    issueId: string;
+    agentId?: string | null;
+    contextSnapshot: Record<string, unknown> | null | undefined;
+  },
+): Promise<boolean> {
+  if (readNonEmptyStringFromRecord(input.contextSnapshot, "wakeReason") !== "interaction_pending") {
+    return false;
+  }
+  const interactionId = readNonEmptyStringFromRecord(input.contextSnapshot, "interactionId");
+  if (!interactionId || !isUuidLike(interactionId) || !input.agentId) return false;
+  const [row] = await dbOrTx
+    .select({ id: issueThreadInteractions.id })
+    .from(issueThreadInteractions)
+    .where(
+      and(
+        eq(issueThreadInteractions.companyId, input.companyId),
+        eq(issueThreadInteractions.issueId, input.issueId),
+        eq(issueThreadInteractions.id, interactionId),
+        eq(issueThreadInteractions.addresseeAgentId, input.agentId),
+        eq(issueThreadInteractions.status, "pending"),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
 }
 
 function normalizeReleasePolicy(

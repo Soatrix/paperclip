@@ -699,7 +699,10 @@ export function decideQueuedRunStaleness(
   const participantOutcome = decideReviewParticipant({
     ...facts.reviewParticipant,
     runAgentId: facts.runAgentId,
-    bypass: facts.wakeCommentIdPresent,
+    // A verified interaction wake answers a card, not the review stage: an
+    // addressee card (no comment id) must still start while the issue waits
+    // on its review participant.
+    bypass: facts.wakeCommentIdPresent || facts.isInteractionWake,
   });
   if (participantOutcome === "participant_changed") {
     return {
