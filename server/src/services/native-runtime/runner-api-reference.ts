@@ -168,7 +168,7 @@ export const runnerApiReference: Record<string, { section: string; description?:
   },
   "POST /api/issues/{}/comments": {
     "section": "Issues (Tasks)",
-    "description": "Add comment (@-mentions provide context)",
+    "description": "Add comment (@-mentions provide context). `interrupt: true` stops the assignee's live run so it reads the comment now",
     "examples": [
       {
         "body": {
