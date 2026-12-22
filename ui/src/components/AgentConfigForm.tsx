@@ -1063,6 +1063,8 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   // resolution catches that case and resolves no login environment. The Test
   // mutation surfaces the same case as a fail-closed error.
   const savedDefaultEnvironmentId = isCreate ? null : props.agent.defaultEnvironmentId ?? null;
+  const fieldsAdapterNeedsNoManagedSandbox =
+    getCapabilities(fieldsAdapterType).needsNoManagedSandbox === true;
   const { effectiveLoginEnvironmentId, savedLoginEnvironmentId } = useMemo(() => {
     const resolve = (agentDefaultEnvironmentId: string | null) => {
       try {
@@ -1077,6 +1079,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
           // visible ids so the resolver redirects that stale local default to the
           // managed sandbox instead of the hidden local id.
           visibleEnvironmentIds: environments.map((environment) => environment.id),
+          needsNoManagedSandbox: fieldsAdapterNeedsNoManagedSandbox,
         });
       } catch {
         return null;
@@ -1092,6 +1095,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     instanceSettings?.defaultEnvironmentId,
     environments,
     experimentalSettings?.enableManagedSandboxOnly,
+    fieldsAdapterNeedsNoManagedSandbox,
   ]);
   const effectiveLoginEnvironment = useMemo(
     () => environments.find((environment) => environment.id === effectiveLoginEnvironmentId) ?? null,
@@ -1528,6 +1532,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
         // visible ids so the resolver redirects that stale local default to the
         // managed sandbox instead of sending the hidden local id to the server.
         visibleEnvironmentIds: environmentList.map((environment) => environment.id),
+        needsNoManagedSandbox: getCapabilities(adapterType).needsNoManagedSandbox === true,
       });
       const adapterConfig = buildAdapterConfigForTest(adapterConfigPatch);
       const agentId = isCreate ? undefined : props.agent.id;
@@ -1556,7 +1561,30 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
             : adapterConfig.provider === "acpx" && adapterConfig.acpxAgent === "claude" ? "claude_local"
               : adapterType
           : adapterType;
-        return testAgentSetup({ companyId: selectedCompanyId, adapterType, providerAdapter, adapterConfig, agentId, aiConnection, environmentId, ...testRunnerSelection });
+        let resolvedEnvironment = environmentId
+          ? environmentList.find((environment) => environment.id === environmentId)
+          : undefined;
+        if (environmentId && !resolvedEnvironment) {
+          try {
+            environmentList = await queryClient.ensureQueryData(companyEnvironmentsQuery(selectedCompanyId));
+            resolvedEnvironment = environmentList.find((environment) => environment.id === environmentId);
+          } catch {
+            throw new Error(
+              "Could not load environment details to determine how to test this agent. Retry the test.",
+            );
+          }
+        }
+        return testAgentSetup({
+          companyId: selectedCompanyId,
+          adapterType,
+          providerAdapter,
+          adapterConfig,
+          agentId,
+          aiConnection,
+          environmentId,
+          environmentDriver: resolvedEnvironment?.driver ?? null,
+          ...testRunnerSelection,
+        });
       }
       return agentsApi.testEnvironment(selectedCompanyId, adapterType, { adapterConfig, agentId, aiConnection, environmentId, ...testRunnerSelection });
     },
