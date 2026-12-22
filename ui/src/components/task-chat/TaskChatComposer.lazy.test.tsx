@@ -189,16 +189,35 @@ describe("TaskChatComposer lazy MarkdownEditor shell", () => {
     mockControl.holdReady = false;
     await act(async () => setTextareaValue(fallback, "first"));
 
-    // Both happen before React commits the swap.
+    // The next key arrives in the same turn as the swap, wherever the focus is.
     await act(async () => {
       vi.advanceTimersByTime(20);
-      fallback.focus();
-      setTextareaValue(fallback, "first second");
+      setTextareaValue(document.activeElement as HTMLTextAreaElement, "first second");
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(container.querySelector('[data-testid="lazy-markdown-editor-fallback"]')).toBeNull();
     const upgraded = container.querySelector<HTMLTextAreaElement>('[data-testid="upgraded-markdown-editor"]')!;
     expect(upgraded.value).toBe("first second");
+  });
+
+  it("never removes the textarea after the user has clicked into it", async () => {
+    mockControl.holdReady = true;
+    await act(async () => root.render(
+      <ThemeProvider><TaskChatComposer onAdd={vi.fn()} workMode="standard" /></ThemeProvider>,
+    ));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const fallback = container.querySelector<HTMLTextAreaElement>('[data-testid="lazy-markdown-editor-fallback"]')!;
+    expect(container.querySelector('[data-testid="editor-starting"]')).not.toBeNull();
+    mockControl.holdReady = false;
+    await act(async () => setTextareaValue(fallback, "draft"));
+
+    // The swap runs in one frame and the click arrives right after it. The
+    // textarea must be gone by then, so the click cannot land on it.
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+      expect(fallback.isConnected).toBe(false);
+    });
+    expect(container.querySelector<HTMLTextAreaElement>('[data-testid="upgraded-markdown-editor"]')!.value).toBe("draft");
   });
 
   it("submits via Enter directly from the fallback textarea before the rich editor chunk resolves", async () => {
