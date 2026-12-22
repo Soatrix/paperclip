@@ -34,8 +34,10 @@ vi.mock("@/context/SidebarContext", () => ({
   useSidebar: () => ({ isMobile: false }),
 }));
 
+let mockStreamlinedUiEnabled = false;
+
 vi.mock("@/hooks/useStreamlinedUiEnabled", () => ({
-  useStreamlinedUiEnabled: () => ({ enabled: false }),
+  useStreamlinedUiEnabled: () => ({ enabled: mockStreamlinedUiEnabled }),
 }));
 
 vi.mock("@/hooks/useWorkspaceIsolationControls", () => ({
@@ -153,6 +155,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   mockPanelVisible = true;
+  mockStreamlinedUiEnabled = false;
   vi.clearAllMocks();
   vi.mocked(instanceSettingsApi.getExperimental).mockResolvedValue({
     enableClassicTaskInterface: false,
@@ -459,5 +462,132 @@ describe("IssueProperties lazy query gating", () => {
     await flush();
     await setSearchInput("blocker");
     expect(vi.mocked(issuesApi.list).mock.calls.filter((call) => call[1]?.q === "blocker")).toHaveLength(1);
+  });
+});
+
+describe("IssueProperties streamlined relationship more buttons", () => {
+  it("expands hidden blocked-by items in place instead of opening the add-task picker", async () => {
+    mockStreamlinedUiEnabled = true;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties
+              issue={makeIssue({
+                blockedBy: [
+                  makeIssue({ id: "blocker-1", identifier: "ABC-201", title: "First blocker", status: "in_progress" }),
+                  makeIssue({ id: "blocker-2", identifier: "ABC-202", title: "Second blocker", status: "todo" }),
+                  makeIssue({ id: "blocker-3", identifier: "ABC-203", title: "Third blocker", status: "blocked" }),
+                ],
+              })}
+              onUpdate={vi.fn()}
+              sidePanelContentOnly
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    // Two-item preview: the third blocker stays hidden until "more" is used.
+    expect(container.textContent).toContain("ABC-201");
+    expect(container.textContent).not.toContain("ABC-203");
+
+    const moreButton = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "+1 more");
+    expect(moreButton).toBeTruthy();
+
+    await act(async () => {
+      moreButton!.click();
+    });
+    await flush();
+
+    // The full existing list renders in place...
+    expect(container.textContent).toContain("ABC-203");
+    // ...and the add-task picker stayed closed (no picker search input).
+    expect(document.body.querySelector('input[placeholder="Search tasks..."]')).toBeNull();
+
+    // "Show less" collapses back to the preview.
+    const showLess = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "Show less");
+    expect(showLess).toBeTruthy();
+    await act(async () => {
+      showLess!.click();
+    });
+    await flush();
+    expect(container.textContent).not.toContain("ABC-203");
+  });
+
+  it("expands hidden subtasks in place instead of opening the picker", async () => {
+    mockStreamlinedUiEnabled = true;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties
+              issue={makeIssue()}
+              childIssues={[
+                makeIssue({ id: "child-1", identifier: "ABC-301", title: "First subtask", status: "done" }),
+                makeIssue({ id: "child-2", identifier: "ABC-302", title: "Second subtask", status: "in_progress" }),
+                makeIssue({ id: "child-3", identifier: "ABC-303", title: "Third subtask", status: "todo" }),
+              ]}
+              onUpdate={vi.fn()}
+              sidePanelContentOnly
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain("ABC-301");
+    expect(container.textContent).not.toContain("ABC-303");
+
+    const moreButton = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "+1 more");
+    expect(moreButton).toBeTruthy();
+
+    await act(async () => {
+      moreButton!.click();
+    });
+    await flush();
+
+    expect(container.textContent).toContain("ABC-303");
+    expect(document.body.querySelector('input[placeholder="Search tasks..."]')).toBeNull();
+  });
+
+  it("keeps the add-blocker task picker on the Blocked-by edit trigger", async () => {
+    mockStreamlinedUiEnabled = true;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties
+              issue={makeIssue({
+                blockedBy: [
+                  makeIssue({ id: "blocker-1", identifier: "ABC-201", title: "First blocker", status: "blocked" }),
+                  makeIssue({ id: "blocker-2", identifier: "ABC-202", title: "Second blocker", status: "todo" }),
+                  makeIssue({ id: "blocker-3", identifier: "ABC-203", title: "Third blocker", status: "todo" }),
+                ],
+              })}
+              onUpdate={vi.fn()}
+              sidePanelContentOnly
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const editTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Edit blocked by"]');
+    expect(editTrigger).toBeTruthy();
+
+    await act(async () => {
+      editTrigger!.click();
+    });
+    await flush();
+
+    // The edit trigger still opens the add-blocker task picker.
+    expect(document.body.querySelector('input[aria-label="Search tasks to add as blockers"]')).not.toBeNull();
   });
 });
