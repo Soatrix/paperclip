@@ -9,6 +9,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import type {
   MarkdownEditorProps,
   MarkdownEditorRef,
@@ -315,7 +316,9 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     useLayoutEffect(() => {
       if (!Editor || !handingOff) return;
       let frame: number | null = null;
+      let cancelled = false;
       const tryHandOff = () => {
+        if (cancelled) return;
         frame = null;
         const host = editorHostRef.current;
         const editable = host?.querySelector<HTMLElement>(
@@ -337,10 +340,14 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
           focusedFallbackRef.current = false;
           pendingFocusRef.current = false;
         }
-        setHandingOff(false);
+        // Remove the textarea in this same task. Left to a later render, the
+        // user could focus it in between and it would vanish under them.
+        flushSync(() => setHandingOff(false));
       };
-      tryHandOff();
+      // flushSync cannot run inside an effect.
+      queueMicrotask(tryHandOff);
       return () => {
+        cancelled = true;
         if (frame !== null) cancelAnimationFrame(frame);
       };
     }, [Editor, handingOff]);
