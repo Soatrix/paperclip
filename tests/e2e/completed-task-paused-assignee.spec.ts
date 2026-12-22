@@ -9,6 +9,8 @@ async function json<T = Record<string, any>>(response: APIResponse): Promise<T> 
 for (const classic of [false, true]) {
   test(`${classic ? "classic" : "task chat"}: paused assignee warnings follow the task's current status without resuming the agent`, async ({ page, request }, testInfo) => {
     page.setDefaultTimeout(10_000);
+    // A busy CI runner can take over ten seconds to serve the first page load.
+    page.setDefaultNavigationTimeout(30_000);
     const settings = await json(await request.get("/api/instance/settings/experimental"));
     const company = await json(await request.post("/api/companies", {
       data: { name: `Completed task status ${randomUUID()}` },

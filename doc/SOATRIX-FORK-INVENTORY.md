@@ -57,12 +57,49 @@ remove its entries here in the same commit and say why in the PR.
 
 ## How to integrate upstream without losing fork behavior
 
-1. Merge upstream into a branch from fork master (keep ancestry; never reset).
-2. For every file that both sides changed since the merge base, compare the
-   result with a three-way merge (`git merge-file fork base upstream`). A file
+Integrate the whole outstanding range in one merge, up to the current upstream
+HEAD, however many commits that is. Do not cap, split or cherry-pick it: a
+later upstream commit often fixes an earlier one, so a partial range creates
+conflicts and failures that upstream has already resolved. If CI fails on
+upstream code, look for a newer upstream fix and merge the new HEAD before
+writing one here.
+
+1. Set `BASE` to the last integrated upstream commit (the Baseline above) and
+   `TARGET` to upstream HEAD, and branch from fork master. If
+   `git merge-base HEAD $TARGET` is not `BASE`, an earlier integration was
+   squash-merged and git no longer knows that `BASE` is in the tree. Record it
+   first, then merge:
+
+   ```sh
+   git merge -s ours --no-edit $BASE   # ancestry only, changes no file
+   git merge --no-ff $TARGET
+   ```
+
+   Without the first command git compares against a much older base. For
+   `eab0d82b25..ca238ab680` (11 commits) that gave 47 conflicting files and
+   silently duplicated upstream code in two more; with it there were none.
+   Use `-s ours` only for a `BASE` that master already contains, never for
+   `TARGET`, because it discards every change it is given. Merge the pull
+   request with a merge commit, not a squash, so the ancestry is kept. Never
+   reset.
+2. Keep the fork's changes. A file that upstream did not change between `BASE`
+   and `TARGET` must come out identical to fork master, so this must list only
+   this inventory, renumbered migrations and deliberate adaptations that the
+   pull request explains:
+
+   ```sh
+   comm -23 <(git diff --name-only origin/master HEAD | sort) \
+            <(git diff --name-only $BASE $TARGET | sort)
+   ```
+
+   For every file that both sides changed since `BASE`, compare the result
+   with a three-way merge (`git merge-file fork base upstream`). A file
    whose result equals one side exactly lost the other side's change. PR #24's
    first attempt lost upstream code in 9 files this way and lost the fork's
    chat-provenance rule in one file, which caused most of its CI failures.
+   When upstream ships its own fix for something the fork already patched,
+   keep the fork's version unless upstream's covers the same behavior and the
+   fork's guarded test still passes; record the change here.
 3. Never delete a test to make CI pass. When an upstream test reads a workflow
    that the fork retired, point it at `.github/retired-workflows/` instead.
    When upstream edits a retired workflow, git reports a modify/delete
@@ -182,6 +219,10 @@ remove its entries here in the same commit and say why in the PR.
   `CLAUDE_CONFIG_DIR/skills` so they load at user scope; the prompt bundle's
   `--add-dir` alone cannot contribute skills there. Tests:
   `packages/adapters/claude-local/src/server/execute.managed-skills.test.ts`.
+- The Nextcloud agent skill lives in `scripts/nextcloud/` and covers files,
+  Office documents and Talk. It is a fork-only addition that no other code
+  imports. Tests: `scripts/nextcloud/nextcloud.test.mjs`, run in the
+  `ci / policy` job through `soatrix-nextcloud-skill.test.mjs`.
 
 ### Database
 - Backups use `pg_dump` (client 18 from the PostgreSQL repository) instead of
@@ -329,6 +370,7 @@ tests/runner-e2e/reliability-testops.test.mjs
 tests/runner-e2e/workflow-image-only.test.ts
 tests/runner-e2e/workflow-security.test.ts
 tests/runner-e2e/workflow-target.test.ts
+scripts/nextcloud/nextcloud.test.mjs
 ```
 
 ## Guarded fork tests

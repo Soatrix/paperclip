@@ -21,7 +21,7 @@ for (const match of source.matchAll(/^(GET|POST|PATCH|PUT|DELETE) (\/api\/[^\s]+
     // question or waiting examples do not displace existing confirmation flows.
     const variant = body.kind ?? body.status ?? "";
     const examples = entries[id].examples ??= [];
-    if (examples.filter(({ body: example }) => (example.kind ?? example.status ?? "") === variant).length < 2) {
+    if (examples.filter(({ body: example }) => (example.kind ?? example.status ?? "") === variant).length < 3) {
       examples.push({ body });
     }
   } catch { /* Narrative/pseudocode blocks are not executable examples. */ }

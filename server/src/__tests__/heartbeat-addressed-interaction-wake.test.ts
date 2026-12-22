@@ -92,6 +92,15 @@ describeEmbeddedPostgres("addressed interaction wake context", () => {
     ]);
   });
 
+  it("offers the decision route for an addressed decision-view card", async () => {
+    const { companyId, manager, issueId, interactionId, context } = await seed({ kind: "request_decision_view" });
+    const addressed = await readAddressedInteractionWake({ db, companyId, agentId: manager.id, issueId, contextSnapshot: context });
+    expect(addressed?.kind).toBe("request_decision_view");
+    expect(addressed?.answerPaths).toEqual([
+      `/api/issues/${issueId}/interactions/${interactionId}/decision`,
+    ]);
+  });
+
   it.each([
     { name: "the card is answered", card: { status: "answered" }, agent: "manager" },
     { name: "the card is addressed to someone else", card: { addressee: "other" as const }, agent: "manager" },
