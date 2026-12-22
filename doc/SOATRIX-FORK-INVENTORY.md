@@ -13,8 +13,11 @@ PR #66 likewise squash-merged upstream through `0bb512cd` (2026-12-21); PR
 #67 likewise squash-merged upstream through `ab0dab4808` (2026-12-21); PR
 #69 likewise squash-merged upstream through `eab0d82b25` (2026-12-22); PR
 #74 merged upstream through `0bc8f6fc833f` (2026-12-22, a real merge, which
-moved git's merge-base with upstream off `76e76061fa`); this merge
-integrates upstream through `8f02f0d03b` (2026-12-22). Until PR #74 the
+moved git's merge-base with upstream off `76e76061fa`); PR #84 merged
+upstream through `8f02f0d03b` (2026-12-22, a real merge); this merge
+integrates upstream through `29bc22ddac` (2026-12-22, 36 commits, which
+includes the task-named `b412ef4716da` — upstream gained two commits between
+task creation and merge). Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
 `eab0d82b25`, and every integration re-conflicted on fork-patched regions:
@@ -23,9 +26,10 @@ touch that region (check `git diff <previous baseline>..<target> --
 <file>`), taking upstream's side when the fork never patched it, and merging
 both when they overlap. From PR #74 on the merge-base is the previous
 integration point, so a merge only conflicts where both sides changed a file
-since it. The PR #74 batch (`eab0d82b25` through `0bc8f6fc833f`) and this
-batch (`0bc8f6fc833f` through `8f02f0d03b`) add no migrations, so no
-renumbering was needed here. Fork
+since it. The PR #74 batch (`eab0d82b25` through `0bc8f6fc833f`), the PR #84
+batch (`0bc8f6fc833f` through `8f02f0d03b`) and this batch (`8f02f0d03b`
+through `29bc22ddac`) add no migrations, so no renumbering was needed in any
+of them. Fork
 migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
 to_entities` are renumbered to `0567`/`0568` here because upstream claimed
 0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
