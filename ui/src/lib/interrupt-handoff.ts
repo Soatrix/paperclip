@@ -12,14 +12,15 @@ import { parseAgentMentionHref } from "@paperclipai/shared";
  * `operatorInterruptCancelOptions`): an operator-triggered interrupt cancels the
  * active run with `errorCode: "operator_interrupted"` and
  * `resultJson.operatorInterrupted = true` /
- * `resultJson.interruptionSource = "issue_comment_interrupt"`.
+ * `resultJson.interruptionSource = "issue_comment_interrupt"`. Another agent's
+ * interrupting comment uses `errorCode: "agent_interrupted"` with the same source.
  */
 
 // --- Run interruption ---------------------------------------------------------
 
 /**
  * Whether a run's terminal record reflects an intentional operator interrupt
- * (a board comment that cancelled the active run) rather than an unexplained
+ * (a user's or agent's comment that cancelled the active run) rather than an unexplained
  * failure or a plain control-plane cancel.
  */
 export function isOperatorInterruptedRun(
@@ -73,7 +74,7 @@ export function resolveRunStatusPresentation(
     return {
       label: "interrupted",
       className: "text-amber-700 dark:text-amber-300",
-      srHint: "interrupted by a user comment",
+      srHint: "interrupted by a comment",
     };
   }
   return {

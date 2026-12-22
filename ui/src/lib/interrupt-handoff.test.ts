@@ -39,7 +39,7 @@ describe("resolveRunStatusPresentation", () => {
     const p = resolveRunStatusPresentation("cancelled", { operatorInterrupted: true });
     expect(p.label).toBe("interrupted");
     expect(p.className).toContain("amber");
-    expect(p.srHint).toMatch(/user comment/);
+    expect(p.srHint).toMatch(/interrupted by a comment/);
   });
 
   it("renders a plain cancel as muted 'cancelled'", () => {

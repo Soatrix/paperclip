@@ -2063,7 +2063,7 @@ function buildRunStatusToast(
   }
   // Interrupt is an intentional conversation control. Its caller gives
   // feedback; the terminal event must not announce a cancelled/failed run.
-  if (errorCode === "operator_interrupted") return null;
+  if (errorCode === "operator_interrupted" || errorCode === "agent_interrupted") return null;
   if (status === "cancelled" && errorCode === "provider_limit_wait") return null;
   if (
     errorCode === "workspace_busy" ||
