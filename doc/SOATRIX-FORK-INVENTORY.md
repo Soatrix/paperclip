@@ -15,9 +15,11 @@ PR #66 likewise squash-merged upstream through `0bb512cd` (2026-12-21); PR
 #74 merged upstream through `0bc8f6fc833f` (2026-12-22, a real merge, which
 moved git's merge-base with upstream off `76e76061fa`); PR #84 merged
 upstream through `8f02f0d03b` (2026-12-22, a real merge); this merge
-integrates upstream through `29bc22ddac` (2026-12-22, 36 commits, which
-includes the task-named `b412ef4716da` — upstream gained two commits between
-task creation and merge). Until PR #74 the
+integrates upstream through `6dfa6a5952` (2026-12-22, 53 commits: the
+task-named `b412ef4716da` batch grew to 36 commits through `29bc22ddac`
+between task creation and merge, and 17 more commits landed through
+`6dfa6a5952` while the merge was in flight, plus fork master's own PR #82).
+Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
 `eab0d82b25`, and every integration re-conflicted on fork-patched regions:
@@ -26,10 +28,16 @@ touch that region (check `git diff <previous baseline>..<target> --
 <file>`), taking upstream's side when the fork never patched it, and merging
 both when they overlap. From PR #74 on the merge-base is the previous
 integration point, so a merge only conflicts where both sides changed a file
-since it. The PR #74 batch (`eab0d82b25` through `0bc8f6fc833f`), the PR #84
-batch (`0bc8f6fc833f` through `8f02f0d03b`) and this batch (`8f02f0d03b`
-through `29bc22ddac`) add no migrations, so no renumbering was needed in any
-of them. Fork
+since it. The PR #74 batch (`eab0d82b25` through `0bc8f6fc833f`) and the PR
+#84 batch (`0bc8f6fc833f` through `8f02f0d03b`) add no migrations. This batch
+(`8f02f0d03b` through `6dfa6a5952`) carries upstream's
+`0573_narrow_jasper_sitwell`, renumbered to fork `0577` (fork numbers are
+append-only; fork 0572-0576 hold upstream's 0568-0572, so upstream's 0573
+clashed) — its `client.ts` top-level-statements entry follows the new name
+(it builds `CREATE INDEX CONCURRENTLY`), and its snapshot lands as
+`meta/0577_snapshot.json` patched with the fork's soft-delete columns from
+`0576` so `migration-snapshot-drift.test.ts` still compares the merged
+schema. Fork
 migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
 to_entities` are renumbered to `0567`/`0568` here because upstream claimed
 0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
