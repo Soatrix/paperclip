@@ -77,6 +77,7 @@ import { verifyIssueMonitorWake } from "../../../services/issue-monitors.js";
 import { readPredecessorRetirementFallback } from "../../../services/native-runtime/predecessor-retirement.js";
 import {
   issueTreeControlService,
+  isVerifiedAddressedInteractionWake,
   isVerifiedIssueTreeControlInteractionWake,
   ISSUE_PAUSED_ERROR_CODE,
   ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
@@ -785,10 +786,19 @@ export function createPostgresRunDispatchAdapter(
           })().then((rows) => rows[0] ?? null);
 
     const wakeCommentId = deriveCommentId(context);
-    const isInteractionWake = allowsIssueInteractionWake(
-      context,
-      ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
-    );
+    const isInteractionWake =
+      allowsIssueInteractionWake(context, ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS) ||
+      // A card addressed to a non-assignee wakes with reason `interaction_pending`,
+      // which no comment wake reason covers and which carries no comment id.
+      // Verify the card against current state: still pending, on this issue,
+      // addressed to this agent. An answered card fails here and the ownership
+      // gate below cancels the wake as usual.
+      (await isVerifiedAddressedInteractionWake(dbOrTx, {
+        companyId: input.companyId,
+        issueId,
+        agentId: input.agentId,
+        contextSnapshot: context,
+      }));
     const resumeIntent = context.resumeIntent === true || context.followUpRequested === true;
     const wakeReason = readNonEmptyString(context.wakeReason);
     const retryReason =
