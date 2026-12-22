@@ -135,18 +135,45 @@ test("plan approval hands the preserved revision to an assigned project task", a
         { timeout: 60_000 },
       )
       .toBe(1);
-    // Task completion is delivered back to the chat as another real turn.
-    await idle(request, f.chatPath, 3);
     const task = (
       await json(await request.get(`/api/companies/${f.company.id}/issues`))
     )[0];
     expect(task.parentId).toBeNull();
     expect(task.projectId).toBeTruthy();
     expect(task.assigneeAgentId).toBe(f.agent.id);
-    const completion = page.getByText("Delegated work completed:", { exact: false });
-    await expect(completion.getByRole("link").and(page.locator(
-      `a[href="/${f.company.issuePrefix}/issues/${task.identifier}"]`,
-    ))).toBeVisible();
+    // Task completion is reported by one server notice; no completion turn runs.
+    // The notice is swept shortly after the done transition, so poll the API
+    // first (the delivery guarantee under test), then check the person's
+    // thread renders it after a reload — live-event timing must not race
+    // this assertion.
+    await expect
+      .poll(async () => {
+        const comments = await json(
+          await request.get(`/api/issues/${chat.id}/comments`),
+        );
+        return comments.filter(
+          (comment: any) =>
+            comment.authorType === "system" &&
+            comment.authorAgentId === null &&
+            comment.body.includes("finished") &&
+            comment.body.includes(task.identifier),
+        ).length;
+      }, { timeout: 30_000 })
+      .toBe(1);
+    await page.reload();
+    // The agent chat shell renders system comments as a collapsed one-liner
+    // titled from the server presentation ("Task AGEAAA-1 finished"), not as
+    // the issue thread's role="status" card. Expand the row to check the body
+    // keeps the linked task.
+    const notice = page
+      .getByTestId("task-chat-system-notice")
+      .filter({
+        hasText: new RegExp(`Task ${task.identifier} finished`),
+      });
+    await expect(notice).toHaveCount(1);
+    await notice.getByRole("button").click();
+    await expect(page.getByTestId("task-chat-system-notice-details"))
+      .toContainText(new RegExp(`Task ${task.identifier}.*finished`));
     const plan = await json(
       await request.get(`/api/issues/${task.id}/documents/plan`),
     );
@@ -229,11 +256,10 @@ test("shared questions resume and existing project reuse creates no project card
       }),
     );
     expect(ordinaryChild.parentId).toBe(task.id);
-    // The delegated task finishes on its own and wakes the conversation with
-    // a completion reporting turn. Wait for that turn to post its reply and
-    // settle before reading status, or this read can catch the conversation
-    // mid-turn.
-    await idle(request, f.chatPath, 4);
+    // The delegated task finishes on its own and posts a server notice; the
+    // conversation stays waiting. Wait for the handoff turn to settle before
+    // reading status, or this read can catch the conversation mid-turn.
+    await idle(request, f.chatPath, 3);
     expect(
       (await json(await request.get(`/api/issues/${chat.id}`))).status,
     ).toBe("in_review");

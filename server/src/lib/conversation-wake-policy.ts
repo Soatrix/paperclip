@@ -27,7 +27,10 @@ export function isConversationExecutionWake(
     reason === "issue_blockers_resolved" ||
     reason === "issue_children_completed" ||
     reason === "issue_blocker_stalled" ||
-    reason === "issue_unblock_requested"
+    reason === "issue_unblock_requested" ||
+    // A finished chat-created task posts a server notice; it must never
+    // wake a working turn in the conversation, even as a replayed receipt.
+    reason === "chat_task_completed"
   );
 }
 
