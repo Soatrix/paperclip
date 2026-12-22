@@ -770,6 +770,14 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
                 and ${setupFailureBeforeProviderWorkSql("sr")}))))
         and not (${issues.status} = 'blocked' and ra.cause not in ('configuration_incomplete', 'dot_remote_workspace_access_unavailable', 'ownership_owner_unprovable')
           and ${latestRunRefusedAtDispatch(at)}))`,
+      // A resolved reconciliation hold that still blocks dispatch (the
+      // execution gate's own predicate) refuses every queued wake: claiming
+      // and waking here would only churn activity and refusals. The task
+      // waits on the hold's settlement, which the disposition pass continues
+      // automatically from saved work.
+      sql`not exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
+        and issue_recovery_actions.source_issue_id = ${issues.id}
+        and ${effectiveReconciliationHoldPredicate()})`,
       // An assignee that cannot take work (paused, being set up, held) is
       // its own wait; the predicate names it when anything else asks.
       sql`exists (select 1 from agents a where a.id = ${issues.assigneeAgentId} and a.company_id = ${issues.companyId}
