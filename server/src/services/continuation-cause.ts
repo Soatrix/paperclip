@@ -52,6 +52,7 @@ export const PERSON_OWNED_FAILURE_CODES = [
   // request contract or an action-required credential). A fresh run opens the
   // same session and is refused the same way, so it waits for the fix.
   "native_provider_startup_rejected", "native_provider_runtime_missing",
+  "dot_remote_workspace_access_unavailable",
   // Budget stops.
   "budget_blocked", "budget_hard_stop", "budget_exceeded",
   // Provider usage limits that wait (and resume) as designed.
