@@ -1196,18 +1196,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
     }
   }, [checkMention, hasMentionOptions]);
 
-  const hasMentionOptions = Boolean(mentions?.length);
-  const hadMentionOptions = useRef(hasMentionOptions);
-  useEffect(() => {
-    const becameAvailable = hasMentionOptions && !hadMentionOptions.current;
-    hadMentionOptions.current = hasMentionOptions;
-    // Input may have arrived before the directory loaded. The caret can
-    // stay still after that, so there may be no further selection event.
-    if (becameAvailable && containerRef.current?.contains(document.activeElement)) {
-      checkMention();
-    }
-  }, [checkMention, hasMentionOptions]);
-
   useEffect(() => {
     if (!hasMentionOptions && slashCommands.length === 0) return;
 

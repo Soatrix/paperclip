@@ -7,7 +7,6 @@ import { environmentRuntimeService } from "../services/environment-runtime.js";
 import { assertAttachedPortableTask, syncAttachedPluginTaskLeaseIdentity } from "../services/plugin-task-ownership.js";
 import { environmentService } from "../services/environments.js";
 import { remoteTerminationReceipt } from "../services/remote-execution-termination.js";
-import { assertAttachedPortableTask } from "../services/plugin-task-ownership.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
