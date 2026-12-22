@@ -368,8 +368,7 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
       : `${ready.length} tasks finished:\n\n${ready.map(task => `- [${task.identifier ?? task.id}](${task.link})`).join("\n")}`;
     const [comment] = await tx.insert(issueComments).values({
       companyId: head.handoff.companyId, issueId: head.handoff.conversationId, body,
-      origin: "comment", authorType: "system",
-      metadata: { kind: "chat_completion_notice", taskCount: ready.length },
+      origin: "comment", authorType: "system", metadata: null,
     }).returning();
     await tx.update(deliveries).set({ status: "delivered", responseCommentId: comment.id, error: null })
       .where(and(inArray(deliveries.id, ready.map(row => row.deliveryId)),
@@ -383,7 +382,9 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
     if (publication) publishActivity(publication);
     return true;
   });
-  if (noticed) await notifyDeliveryWork(connection, DELIVERY_QUEUES.chatCompletion, `company:${head.handoff.companyId}`);
+  if (!noticed) return false;
+  await notifyDeliveryWork(connection, DELIVERY_QUEUES.chatCompletion, `company:${head.handoff.companyId}`);
+  return true;
 }
 
 export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentId: string, options: {

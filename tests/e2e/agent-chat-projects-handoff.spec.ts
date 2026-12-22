@@ -135,18 +135,18 @@ test("plan approval hands the preserved revision to an assigned project task", a
         { timeout: 60_000 },
       )
       .toBe(1);
-    // Task completion is delivered back to the chat as another real turn.
-    await idle(request, f.chatPath, 3);
     const task = (
       await json(await request.get(`/api/companies/${f.company.id}/issues`))
     )[0];
     expect(task.parentId).toBeNull();
     expect(task.projectId).toBeTruthy();
     expect(task.assigneeAgentId).toBe(f.agent.id);
-    const completion = page.getByText("Delegated work completed:", { exact: false });
-    await expect(completion.getByRole("link").and(page.locator(
-      `a[href="/${f.company.issuePrefix}/issues/${task.identifier}"]`,
-    ))).toBeVisible();
+    // Task completion is reported by one server notice; no completion turn runs.
+    await expect(
+      page.getByRole("article", {
+        name: new RegExp(`Task ${task.identifier}.*finished\\.`),
+      }),
+    ).toHaveCount(1);
     const plan = await json(
       await request.get(`/api/issues/${task.id}/documents/plan`),
     );
@@ -229,11 +229,10 @@ test("shared questions resume and existing project reuse creates no project card
       }),
     );
     expect(ordinaryChild.parentId).toBe(task.id);
-    // The delegated task finishes on its own and wakes the conversation with
-    // a completion reporting turn. Wait for that turn to post its reply and
-    // settle before reading status, or this read can catch the conversation
-    // mid-turn.
-    await idle(request, f.chatPath, 4);
+    // The delegated task finishes on its own and posts a server notice; the
+    // conversation stays waiting. Wait for the handoff turn to settle before
+    // reading status, or this read can catch the conversation mid-turn.
+    await idle(request, f.chatPath, 3);
     expect(
       (await json(await request.get(`/api/issues/${chat.id}`))).status,
     ).toBe("in_review");

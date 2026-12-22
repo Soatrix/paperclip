@@ -257,7 +257,7 @@ const support = await getEmbeddedPostgresTestSupport();
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id));
     expect(comments).toHaveLength(1);
     expect(comments[0]).toMatchObject({ authorType: "system", authorAgentId: null, authorUserId: null,
-      metadata: { kind: "chat_completion_notice", taskCount: 2 } });
+      metadata: null });
     const body = comments[0]!.body;
     expect(body).toContain(String(first.task.identifier ?? first.task.id));
     expect(body).toContain(String(second.task.identifier ?? second.task.id));
