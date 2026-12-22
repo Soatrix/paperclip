@@ -268,6 +268,9 @@ test.describe("Onboarding wizard", () => {
     await expect(codeField).toBeEditable();
 
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+    // The reloaded page can still be fetching through the mocked routes. An error
+    // from one of them after this point would fail the next test instead.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
   test("connect step blocks the hire when the environment probe fails after account connection", async ({
@@ -343,8 +346,6 @@ test.describe("Onboarding wizard", () => {
     expect(hireCalled).toBe(false);
 
     expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
-    // The agent save can still be in the mocked route when the message appears.
-    await page.unrouteAll({ behavior: "wait" });
   });
 
   test("duplicate name drafts can select Copilot before connecting a GitHub account", async ({ page }) => {
