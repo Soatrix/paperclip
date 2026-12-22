@@ -301,6 +301,7 @@ export function chatCompletionInstruction(context: Record<string, unknown>) {
 /** Called under the comment transaction, before insertion. An event can publish only once. */
 export async function existingChatCompletionReply(tx: Connection, runId: string, issueId: string) {
   const [run] = await tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+  console.error(`[soaa927dbg] gate runId=${runId} run=${run ? "found" : "missing"} idsLen=${run ? ids(run).length : "?"} ids=${run ? JSON.stringify(ids(run)) : "?"}`);
   if (!run || ids(run).length === 0) return null;
   const rows = await tx.select().from(deliveries).where(and(eq(deliveries.companyId, run.companyId), inArray(deliveries.id, ids(run))));
   for (const delivery of rows) {
@@ -308,9 +309,11 @@ export async function existingChatCompletionReply(tx: Connection, runId: string,
     // row so a concurrent reopen cannot leave us with its pre-commit snapshot.
     await tx.select({ id: issues.id }).from(issues).where(and(eq(issues.id, delivery.taskId), eq(issues.companyId, run.companyId))).for("update");
     const row = await loadAudience(tx, delivery.id);
+    console.error(`[soaa927dbg] gate delivery=${delivery.id} status=${delivery.status} targetRunId=${delivery.targetRunId} responseCommentId=${delivery.responseCommentId} row=${row ? JSON.stringify({ sourceId: row.source?.id, handoffAgentId: row.handoff.agentId, taskStatus: row.task.status, deliveryStatus: row.delivery.status }) : "null"} current=${row ? current(row) : "?"}`);
     if (!row || row.source?.id !== issueId || row.handoff.agentId !== run.agentId || !current(row)) throw new Error("chat_completion_superseded");
     if (row.delivery.responseCommentId) {
       const [comment] = await tx.select().from(issueComments).where(and(eq(issueComments.id, row.delivery.responseCommentId), eq(issueComments.issueId, issueId)));
+      console.error(`[soaa927dbg] gate commentLookup id=${row.delivery.responseCommentId} issueId=${issueId} found=${comment ? comment.id : "null"}`);
       if (comment) return comment;
     }
     if (row.delivery.status !== "queued" || row.delivery.targetRunId !== runId) throw new Error("chat_completion_superseded");

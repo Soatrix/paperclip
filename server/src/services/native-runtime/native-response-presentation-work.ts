@@ -47,6 +47,7 @@ export function nativeResponsePresentationWork(db: Db) {
     const scope = { companyId: entry.companyId, issueId: entry.issueId, runId: entry.id };
     // This entry passed discovery. Recheck current evidence and deadlines in one prepared read.
     const [current] = await measureRunPhase("response.resolve", () => readNativeResponsePresentationCandidates(db, scope, undefined, { skipPrecheck: true }));
+    console.error(`[soaa927dbg] check entry=${entry.id} current=${current ? JSON.stringify({ id: current.id, taskReply: (current as { taskReply?: unknown }).taskReply, nextAttemptAt: current.nextAttemptAt, publicationNextAttemptAt: current.publicationNextAttemptAt, dueAt: dueAt(current), now: Date.now() }) : "null"}`);
     if (!current) return null;
     if (dueAt(current) > Date.now()) return { ...entry, dueAt: dueAt(current) };
     if (signal?.aborted) throw new Error("Native response presentation recovery stopped");
@@ -54,14 +55,18 @@ export function nativeResponsePresentationWork(db: Db) {
     let failure: unknown = null;
     try {
       // A successful publication commits the run’s reply receipt with its comment.
-      if (await recoverCommittedNativeChatResponse(db, { ...scope, onlyWhenDue: true })) return null;
+      const recovered = await recoverCommittedNativeChatResponse(db, { ...scope, onlyWhenDue: true });
+      console.error(`[soaa927dbg] check entry=${entry.id} recovered=${recovered}`);
+      if (recovered) return null;
     } catch (error) {
+      console.error(`[soaa927dbg] check entry=${entry.id} recovery threw name=${(error as Error)?.name} msg=${(error as Error)?.message}`);
       // Ordinary task replies own a durable, bounded retry below. Other
       // presentation classes keep the coordinator's in-memory backoff.
       if (!current.taskReply) throw error;
       failure = error;
     }
     const [remaining] = await measureRunPhase("response.resolve", () => readNativeResponsePresentationCandidates(db, scope, undefined, { skipPrecheck: true }));
+    console.error(`[soaa927dbg] check entry=${entry.id} remaining=${remaining ? JSON.stringify({ taskReply: remaining.taskReply, dueAt: dueAt(remaining), recoveryStartedAt }) : "null"}`);
     // A published reply settles its retry receipt in the same write that
     // records the comment, so a vanished candidate needs no cleanup here.
     if (!remaining) return null;
@@ -74,6 +79,7 @@ export function nativeResponsePresentationWork(db: Db) {
       companyId: entry.companyId, issueId: entry.issueId, runId: entry.id,
       reason: failure ? "publication_error" : "publication_refused", error: failure,
     });
+    console.error(`[soaa927dbg] check entry=${entry.id} attempt=${JSON.stringify(attempt)}`);
     return attempt?.state === "retrying" ? { ...entry, dueAt: attempt.nextAttemptAt } : null;
   }
   function register(coordinator: ReturnType<typeof createDeliveryWorkCoordinator>, canRun: () => boolean) {
