@@ -17,12 +17,12 @@ const env = {
 const escape = text => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
 // A small Nextcloud that keeps files and Talk messages in memory.
-function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFails = false } = {}) {
+function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures = 0, conversionStatus = 500 } = {}) {
   const files = new Map();
   const folders = new Set(["", "Team"]);
   const rooms = [];
   const calls = [];
-  const state = { files, folders, rooms, calls, beforePut: undefined, locks: new Set() };
+  const state = { files, folders, rooms, calls, beforePut: undefined, locks: new Set(), waits: [] };
   let nextId = 100;
   const ocs = (data, status = 200) => Response.json({ ocs: { meta: { status: "ok" }, data } }, { status });
   const save = (path, content) => {
@@ -53,7 +53,7 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFails = 
       return ocs({ version: { string: "32.0.1" }, capabilities: { files: { file_conversions: conversions }, richdocuments: { version: "9.0.0" }, spreed: { version: "22.0.0" } } });
     }
     if (path === "/ocs/v2.php/apps/files/api/v1/convert") {
-      if (conversionFails) return ocs([], 500);
+      if (conversionFailures-- > 0) return ocs([], conversionStatus);
       save(body.destination.slice(1), "%PDF");
       return ocs({ path: body.destination }, 201);
     }
@@ -120,7 +120,11 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFails = 
   return state;
 }
 
-const command = (cloud, args, input = "") => run(args, { env, request: cloud.request, stdin: () => Buffer.from(input) });
+const command = (cloud, args, input = "") => run(args, {
+  env, request: cloud.request, stdin: () => Buffer.from(input), wait: async ms => { cloud.waits.push(ms); },
+});
+
+const conversionCalls = cloud => cloud.calls.filter(call => call.path.endsWith("/convert")).length;
 
 const REPORT = `# Quarterly *plan*
 
@@ -281,13 +285,28 @@ test("PDF copies need support on the server and never replace a file", async () 
     await command(cloud, ["pdf", "Team/a.docx"]);
   }, /does not offer/);
   const conversions = [{ from: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", to: "application/pdf" }];
-  const broken = fakeNextcloud({ conversions, conversionFails: true });
+  const broken = fakeNextcloud({ conversions, conversionFailures: Infinity });
   broken.save("Team/a.docx", "x");
   await assert.rejects(command(broken, ["pdf", "Team/a.docx"]), /only an administrator can fix/);
+  assert.equal(conversionCalls(broken), 3);
   const cloud = fakeNextcloud({ conversions });
   cloud.save("Team/a.docx", "x");
   assert.match(await command(cloud, ["pdf", "Team/a.docx"]), /^Created Team\/a\.pdf/);
   await assert.rejects(command(cloud, ["pdf", "Team/a.docx"]), /already exists/);
+});
+
+test("a slow first PDF copy is tried again, but a refused one is not", async () => {
+  const conversions = [{ from: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", to: "application/pdf" }];
+  const slow = fakeNextcloud({ conversions, conversionFailures: 2 });
+  slow.save("Team/a.docx", "x");
+  assert.match(await command(slow, ["pdf", "Team/a.docx"]), /^Created Team\/a\.pdf/);
+  assert.equal(conversionCalls(slow), 3);
+  assert.deepEqual(slow.waits, [15_000, 15_000]);
+  const refused = fakeNextcloud({ conversions, conversionFailures: 1, conversionStatus: 403 });
+  refused.save("Team/a.docx", "x");
+  await assert.rejects(command(refused, ["pdf", "Team/a.docx"]), /not allowed to do that/);
+  assert.equal(conversionCalls(refused), 1);
+  assert.deepEqual(refused.waits, []);
 });
 
 test("Talk messages can be sent, read and replied to", async () => {
