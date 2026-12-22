@@ -307,6 +307,33 @@ describe("decideQueuedRunStaleness", () => {
       .toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
   });
 
+  it("starts a verified card wake addressed to a non-assignee and cancels it when the card is gone", () => {
+    // The addressee of a pending card is not the task's assignee; a verified
+    // addressed-interaction wake owns its turn anyway.
+    const card = { ...baseStalenessFacts(), runAgentId: "addressee",
+      issueAssigneeAgentId: "assignee", isInteractionWake: true,
+      wakeReason: "interaction_pending" };
+    expect(decideQueuedRunStaleness(card, NOW)).toEqual({ stale: false });
+    // Without the server's verification (card answered, cancelled, or
+    // addressed to someone else) the ordinary ownership gate cancels the wake.
+    expect(decideQueuedRunStaleness({ ...card, isInteractionWake: false }, NOW))
+      .toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
+  });
+
+  it("answers a verified card while the issue waits on its review participant", () => {
+    const reviewer: ReviewParticipantFacts = { isInReview: true, hasParticipant: true, participantIsAgent: true,
+      participantAgentId: "reviewer", currentStageType: "review",
+      currentParticipant: { type: "agent", agentId: "reviewer" } };
+    const card = { ...baseStalenessFacts(), runAgentId: "addressee",
+      issueAssigneeAgentId: "assignee", issueStatus: "in_review", isInteractionWake: true,
+      wakeReason: "interaction_pending", reviewParticipant: reviewer };
+    expect(decideQueuedRunStaleness(card, NOW)).toEqual({ stale: false });
+    // Ownership is decided before the participant rule, so an unverified wake
+    // on a non-assignee never reaches the participant gate.
+    expect(decideQueuedRunStaleness({ ...card, isInteractionWake: false }, NOW))
+      .toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
+  });
+
   it("is not stale when every rule passes", () => {
     expect(decideQueuedRunStaleness(baseStalenessFacts(), NOW)).toEqual({
       stale: false,
