@@ -19,6 +19,8 @@ import { TaskChatComposer } from "./TaskChatComposer";
 const mockControl = vi.hoisted(() => ({
   mounts: 0,
   focusCalls: 0,
+  /** Keeps the mounted editor without an editable element, as Lexical does at first. */
+  holdReady: false,
 }));
 
 vi.mock("@/components/MarkdownEditor", async () => {
@@ -51,6 +53,7 @@ vi.mock("@/components/MarkdownEditor", async () => {
       }),
       [onChange, value],
     );
+    if (mockControl.holdReady) return <div data-testid="editor-starting" />;
     return (
       <textarea
         data-testid="upgraded-markdown-editor"
@@ -87,6 +90,7 @@ describe("TaskChatComposer lazy MarkdownEditor shell", () => {
     window.history.replaceState({}, "", "/");
     mockControl.mounts = 0;
     mockControl.focusCalls = 0;
+    mockControl.holdReady = false;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -147,6 +151,32 @@ describe("TaskChatComposer lazy MarkdownEditor shell", () => {
     expect(upgraded?.placeholder).toBe("Work with Helper");
     expect(mockControl.mounts).toBe(1);
     expect(mockControl.focusCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps the focused textarea and its keystrokes until the mounted editor is ready", async () => {
+    mockControl.holdReady = true;
+    await act(async () => root.render(
+      <ThemeProvider><TaskChatComposer onAdd={vi.fn()} workMode="standard" /></ThemeProvider>,
+    ));
+    const fallback = container.querySelector<HTMLTextAreaElement>('[data-testid="lazy-markdown-editor-fallback"]')!;
+    await act(async () => fallback.focus());
+
+    // The editor has mounted but cannot take text yet.
+    expect(container.querySelector('[data-testid="editor-starting"]')).not.toBeNull();
+    expect(document.activeElement).toBe(fallback);
+    await act(async () => setTextareaValue(fallback, "typed during the swap"));
+
+    mockControl.holdReady = false;
+    await act(async () => {
+      setTextareaValue(fallback, "typed during the swap!");
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    const upgraded = container.querySelector<HTMLTextAreaElement>('[data-testid="upgraded-markdown-editor"]')!;
+    expect(container.querySelector('[data-testid="lazy-markdown-editor-fallback"]')).toBeNull();
+    expect(document.activeElement).toBe(upgraded);
+    expect(upgraded.value).toBe("typed during the swap!");
+    await act(async () => setTextareaValue(upgraded, "typed after"));
+    expect(upgraded.value).toBe("typed after");
   });
 
   it("submits via Enter directly from the fallback textarea before the rich editor chunk resolves", async () => {
