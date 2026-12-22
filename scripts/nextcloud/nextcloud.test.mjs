@@ -94,6 +94,9 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFails = 
     const match = /\/(v4\/room|v1\/chat)\/(\w+)(?:\/(participants|read))?$/.exec(path);
     const room = rooms.find(entry => entry.token === match?.[2]);
     if (!room) return ocs([], 404);
+    if (match[3] === "participants" && method === "GET") {
+      return ocs(room.people.map(actorId => ({ actorType: "users", actorId })));
+    }
     if (match[3] === "participants") {
       if (body.newParticipant === "nobody") return ocs([], 404);
       room.people.push(body.newParticipant);
@@ -110,7 +113,8 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFails = 
       return ocs(message, 201);
     }
     assert.equal(url.searchParams.get("setReadMarker"), "0");
-    const recent = room.messages.slice(-Number(url.searchParams.get("limit"))).reverse();
+    const before = Number(url.searchParams.get("lastKnownMessageId") ?? Infinity);
+    const recent = room.messages.filter(entry => entry.id < before).slice(-Number(url.searchParams.get("limit"))).reverse();
     return recent.length ? ocs(recent) : new Response(null, { status: 304 });
   };
   return state;
@@ -320,6 +324,36 @@ test("the Talk inbox shows messages from others until they are marked seen", asy
   assert.match(await command(cloud, ["talk", "seen", "Leads", "11"]), /already read past/);
   await assert.rejects(command(cloud, ["talk", "seen", "abc"]), /message number/);
   assert.equal(await command(cloud, ["talk", "inbox"]), "No unread messages.");
+});
+
+test("a shared room puts only messages addressed to the agent in the inbox", async () => {
+  const cloud = fakeNextcloud();
+  const message = (id, text, extra) => ({ id, actorId: "agent-two", actorDisplayName: "agent-two", message: text, timestamp: 1798000000, systemMessage: "", messageType: "comment", messageParameters: [], ...extra });
+  const mention = value => ({ messageParameters: { mention: value } });
+  const everyone = { token: "all", displayName: "Everyone", type: 2, unreadMessages: 4, lastReadMessage: 0, people: ["agent-one", "agent-two"], messages: [
+    message(1, "{mention}, look", mention({ type: "user", id: "agent-three", name: "Three" })),
+    message(2, "{mention}, note", mention({ type: "call", name: "Everyone" })),
+    message(3, "an answer", { parent: { id: 1, actorId: "agent-one" } }),
+    message(4, "chatter"),
+  ] };
+  // The mention is far enough back that it is on the second page of messages.
+  const busy = { token: "busy", displayName: "Busy", type: 2, unreadMessages: 260, lastReadMessage: 5, people: [], messages:
+    Array.from({ length: 260 }, (_, index) => message(index + 6, "chatter", index === 10 ? mention({ type: "user", id: "agent-one", name: "One" }) : {})) };
+  const quiet = { token: "quiet", displayName: "Quiet", type: 2, unreadMessages: 1, lastReadMessage: 0, people: [], messages: [message(7, "chatter"), message(9, "Welcome {mention}", { actorId: "sample", ...mention({ type: "call", name: "Quiet" }) })] };
+  const direct = { token: "dm", displayName: "agent-two", type: 1, unreadMessages: 1, lastReadMessage: 0, people: [], messages: [message(8, "hello")] };
+  cloud.rooms.push(everyone, busy, quiet, direct);
+  const inbox = await command(cloud, ["talk", "inbox"]);
+  assert.deepEqual([...inbox.matchAll(/^\[(\d+)\]/gm)].map(match => match[1]), ["2", "3", "16", "8"]);
+  assert.match(inbox, /\(2 more not addressed to you\. To see the discussion: talk read all\)/);
+  assert.match(inbox, /talk seen busy 265/);
+  assert.equal(quiet.lastReadMessage, 9);
+  assert.match(inbox, /\[2\].*: @all, note/);
+  assert.deepEqual([everyone.lastReadMessage, busy.lastReadMessage, direct.lastReadMessage], [0, 5, 0]);
+
+  assert.match(await command(cloud, ["talk", "send", "Everyone", "--to", "agent-two,all", "--text", "Hi"]), /Sent message/);
+  assert.equal(everyone.messages.at(-1).message, '@"agent-two" @all Hi');
+  await assert.rejects(command(cloud, ["talk", "send", "Everyone", "--to", "agent-nine", "--text", "Hi"]), /Not in Everyone: agent-nine\. Nothing was sent/);
+  assert.equal(everyone.messages.length, 5);
 });
 
 test("the wrong account, a missing account and bad paths stop before any change", async () => {

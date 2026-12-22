@@ -39,18 +39,20 @@ Excel workbooks (.xlsx)
 
 Talk
   talk rooms                               List your conversations
-  talk inbox                               Print unread messages. They stay unread until you use "seen"
+  talk inbox                               Print unread messages meant for you. They stay unread until you use "seen"
   talk seen ROOM MESSAGE_ID                Mark a room read up to that message
   talk read ROOM [--limit N]               Print recent messages
-  talk send ROOM --text TEXT|--from FILE [--reply-to ID] [--file PATH]
+  talk send ROOM --text TEXT|--from FILE [--to USER[,USER]] [--reply-to ID] [--file PATH]
   talk dm USER --text TEXT|--from FILE [--file PATH]
   talk create NAME --invite USER[,USER]
 
 "--from -" reads standard input. ROOM is a room token or its exact name.
+In a room with several people, the inbox prints only messages that mention you or reply to you.
+"--to" mentions people, so the message reaches their inbox. "--to all" reaches everyone in the room.
 Edits stop with a conflict if someone else saved the file first.`;
 
 const BOOLEAN_FLAGS = new Set(["all", "formulas", "json", "show-formulas"]);
-const VALUE_FLAGS = new Set(["etag", "file", "find", "from", "invite", "limit", "out", "reply-to", "sheet", "text", "with"]);
+const VALUE_FLAGS = new Set(["etag", "file", "find", "from", "invite", "limit", "out", "reply-to", "sheet", "text", "to", "with"]);
 
 const CONTENT_TYPES = {
   ".csv": "text/csv; charset=utf-8",
@@ -381,7 +383,8 @@ function messageText(message) {
   const text = message.message.replace(/\{([\w-]+)\}/g, (whole, key) => {
     const value = Array.isArray(parameters) ? undefined : parameters[key];
     if (!value) return whole;
-    return value.type === "user" || value.type === "call" ? `@${value.name}` : value.link ? `${value.name} (${value.link})` : value.name;
+    if (value.type === "call") return "@all";
+    return value.type === "user" || value.type === "user-group" ? `@${value.name}` : value.link ? `${value.name} (${value.link})` : value.name;
   });
   const reply = message.parent?.id ? ` (reply to ${message.parent.id})` : "";
   const time = new Date(message.timestamp * 1000).toISOString().slice(0, 16).replace("T", " ");
@@ -391,12 +394,28 @@ function messageText(message) {
 async function talk(client, [action, target, ...rest], flags, stdin) {
   const me = await client.identity();
   const rooms = async () => (await client.ocs("GET", `${TALK}/v4/room?noStatusUpdate=1`, { errors: NO_TALK })).data;
-  const messages = async (token, limit) => {
+  const messages = async (token, limit, before) => {
     // These settings leave read markers alone, so only "seen" marks messages read.
-    const query = `lookIntoFuture=0&setReadMarker=0&markNotificationsAsRead=0&noStatusUpdate=1&limit=${limit}`;
+    const query = `lookIntoFuture=0&setReadMarker=0&markNotificationsAsRead=0&noStatusUpdate=1&limit=${limit}${before ? `&lastKnownMessageId=${before}` : ""}`;
     const { data } = await client.ocs("GET", `${TALK}/v1/chat/${token}?${query}`, { ok: [200, 304], errors: NO_TALK });
     return [...data].sort((a, b) => a.id - b.id);
   };
+  const unreadIn = async room => {
+    const found = [];
+    for (let page = 0, before; page < 5; page += 1) {
+      const list = await messages(room.token, 200, before);
+      found.unshift(...list.filter(message => message.id > room.lastReadMessage));
+      if (list.length < 200 || list[0].id <= room.lastReadMessage) return { found, complete: true };
+      before = list[0].id;
+    }
+    return { found, complete: false };
+  };
+  const isDirect = room => ["direct", "former direct"].includes(ROOM_TYPES[room.type]);
+  const isForMe = message => message.parent?.actorId === me.id
+    || Object.values(message.messageParameters ?? {}).some(value =>
+      value.type === "call" || value.type === "user-group" || (value.type === "user" && value.id === me.id));
+  const markRead = (room, id) =>
+    client.ocs("POST", `${TALK}/v1/chat/${room.token}/read`, { data: { lastReadMessage: id }, errors: NO_TALK });
   const visible = list => list.filter(message => !message.systemMessage && message.messageType !== "comment_deleted");
   const findRoom = async name => {
     if (!name) fail("Give the room token or name.");
@@ -423,7 +442,10 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
     if (replyTo !== undefined && !Number.isInteger(replyTo)) fail("--reply-to needs a message number.");
     const { data } = await client.ocs("POST", `${TALK}/v1/chat/${room.token}`, {
       ok: [201], data: { message, ...(replyTo && { replyTo }) },
-      errors: { ...NO_TALK, 403: "This conversation is read-only." },
+      errors: {
+        ...NO_TALK, 403: "This conversation is read-only.",
+        ...(replyTo && { 400: `Nothing was sent. Message ${replyTo} is not in ${room.displayName}, or it cannot be replied to.` }),
+      },
     });
     return `Sent message ${data.id} to ${room.displayName} (${room.token})\nLink: ${client.root}/call/${room.token}#message_${data.id}`;
   };
@@ -437,13 +459,19 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
     case "inbox": {
       const output = [];
       for (const room of (await rooms()).filter(entry => entry.unreadMessages > 0 && ROOM_TYPES[entry.type] !== "updates")) {
-        const recent = await messages(room.token, Math.min(room.unreadMessages + 20, 200));
-        const unread = recent.filter(message => message.id > room.lastReadMessage);
-        const fromOthers = visible(unread).filter(message => message.actorId !== me.id);
-        if (fromOthers.length) {
-          const older = room.unreadMessages > 200 ? "\n(Older unread messages are not shown.)" : "";
+        const { found, complete } = await unreadIn(room);
+        // Nextcloud writes welcome messages as "sample" in each new account.
+        const fromOthers = visible(found).filter(message => message.actorId !== me.id && message.actorId !== "sample");
+        const forMe = isDirect(room) ? fromOthers : fromOthers.filter(isForMe);
+        if (forMe.length) {
+          const older = complete ? "" : "\n(Older unread messages are not shown.)";
+          const others = fromOthers.length - forMe.length;
+          const rest = others ? `\n(${others} more not addressed to you. To see the discussion: talk read ${room.token})` : "";
           // A run can end before its agent acts, so messages stay unread until the agent says so.
-          output.push(`${room.displayName} (${room.token})${older}\n${fromOthers.map(messageText).join("\n")}\nWhen you have dealt with these: talk seen ${room.token} ${unread.at(-1).id}`);
+          output.push(`${room.displayName} (${room.token})${older}\n${forMe.map(messageText).join("\n")}${rest}\nWhen you have dealt with these: talk seen ${room.token} ${found.at(-1).id}`);
+        } else if (found.length && !isDirect(room)) {
+          // Nothing here is for this agent. Clearing it keeps a busy room from hiding a later mention.
+          await markRead(room, found.at(-1).id);
         }
       }
       return output.join("\n\n") || "No unread messages.";
@@ -454,7 +482,7 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
       if (!Number.isInteger(id) || id < 1) fail('Give the room and the message number, as "talk inbox" shows them.');
       const room = await findRoom([target, ...rest.slice(0, -1)].join(" "));
       if (id < room.lastReadMessage) return `${room.displayName} is already read past message ${id}.`;
-      await client.ocs("POST", `${TALK}/v1/chat/${room.token}/read`, { data: { lastReadMessage: id }, errors: NO_TALK });
+      await markRead(room, id);
       return `Marked ${room.displayName} read up to message ${id}.`;
     }
     case "read": {
@@ -466,7 +494,17 @@ async function talk(client, [action, target, ...rest], flags, stdin) {
     }
     case "send": {
       const text = await compose();
-      return post(await findRoom([target, ...rest].filter(Boolean).join(" ")), text);
+      const room = await findRoom([target, ...rest].filter(Boolean).join(" "));
+      const people = (flags.to ?? "").split(",").map(person => person.trim().replace(/^@/, "")).filter(Boolean);
+      const named = people.filter(person => person !== "all");
+      if (named.length) {
+        // Talk accepts a mention of someone outside the room, but that person never gets the message.
+        const { data } = await client.ocs("GET", `${TALK}/v4/room/${room.token}/participants`, { errors: NO_TALK });
+        const members = new Set(data.filter(entry => entry.actorType === "users").map(entry => entry.actorId));
+        const absent = named.filter(person => !members.has(person));
+        if (absent.length) fail(`Not in ${room.displayName}: ${absent.join(", ")}. Nothing was sent. Use a room that you share.`);
+      }
+      return post(room, [...people.map(person => (person === "all" ? "@all" : `@"${person}"`)), text].join(" "));
     }
     case "dm": {
       if (!target || target === me.id) fail("Give the username of the person to message.");
