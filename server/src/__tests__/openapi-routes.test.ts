@@ -8,6 +8,7 @@ import { LINK_PREVIEW_BATCH_LIMIT, MUSE_ASSET_VERSION, MUSE_PUBLIC_ROUTES } from
 import { COMPANY_IMPORT_TRANSFERS_ROUTE_PATH } from "@paperclipai/shared/company-import-transfer";
 import { errorHandler } from "../middleware/index.js";
 import { buildOpenApiSpec, openApiRoutes, applyPluginSettingsVisibility, buildOpenApiDocument } from "../routes/openapi.js";
+import { runnerApiReference } from "../services/native-runtime/runner-api-reference.js";
 import { mcpDiscoveryDocuments } from "../services/public-mcp/discovery.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1473,6 +1474,24 @@ describe("openapi routes", () => {
       properties: { primaryAgentId: { type: "string", format: "uuid" } },
     });
     expect(path.put.responses["422"]).toBeDefined();
+  });
+
+  it("teaches agent-addressed question cards on the interaction create route", () => {
+    const { spec } = loadSpecRoutes();
+    const create = spec.paths["/api/issues/{id}/interactions"].post;
+    expect(create.description).toContain("`addresseeAgentId`");
+    expect(create.description).toContain("`interaction_pending`");
+    expect(create.description).toContain("not delivered to any agent");
+    // The generated skill enrichment must carry the runnable agent-addressed
+    // example next to the human-directed ones, or a run copying the examples
+    // still has no way to route a card to a teammate.
+    const createEntry = runnerApiReference["POST /api/issues/{}/interactions"];
+    const addressedExamples = ((createEntry?.examples ?? []) as Array<{
+      body?: { addresseeAgentId?: unknown; kind?: string; continuationPolicy?: string };
+    }>).filter((example) => typeof example.body?.addresseeAgentId === "string");
+    expect(addressedExamples).toHaveLength(1);
+    expect(addressedExamples[0]?.body?.kind).toBe("ask_user_questions");
+    expect(addressedExamples[0]?.body?.continuationPolicy).toBe("wake_assignee");
   });
 
   it("documents Muse operator management separately from receiver credentials", () => {

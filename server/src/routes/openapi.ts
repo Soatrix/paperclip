@@ -9328,7 +9328,9 @@ registry.registerPath({
   tags: ["issues"],
   summary: "Create an issue thread interaction",
   description:
-    "Resolver policy defaults to canonical `anyone` for every interaction kind. `not_creator` and `human_only` are opt-in restrictions; deprecated `board_or_agents` and `board_only` inputs are accepted as compatibility aliases.",
+    "Resolver policy defaults to canonical `anyone` for every interaction kind. `not_creator` and `human_only` are opt-in restrictions; deprecated `board_or_agents` and `board_only` inputs are accepted as compatibility aliases. "
+    + "To ask another agent for information or a result (agent-to-agent question card), set `addresseeAgentId` to an invokable same-company agent other than yourself and omit `resolverPolicy`: Paperclip wakes that agent with reason `interaction_pending`, only the addressee or a human may resolve the card, and with `continuationPolicy: \"wake_assignee\"` the answer moves this task back to `todo` for its assignee. "
+    + "A card with neither addressee field is not delivered to any agent — it waits for a person to notice it on the board.",
   request: {
     params: z.object({ id: z.string() }),
     body: jsonBody(createIssueThreadInteractionSchema),
