@@ -484,4 +484,5 @@ server/src/__tests__/recovery-stale-issue-lock-sweep.test.ts :: keeps a legacy r
 server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parked continuation once the policy bounced the work back to the executor
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: stops the run and continues with the comment (earlier queued messages=%s)
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: refuses a second agent interrupt during the cooldown without posting, then allows it
+ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused textarea and its keystrokes until the mounted editor is ready
 ```
