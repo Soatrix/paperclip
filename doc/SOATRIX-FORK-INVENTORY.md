@@ -181,6 +181,10 @@ remove its entries here in the same commit and say why in the PR.
   `CLAUDE_CONFIG_DIR/skills` so they load at user scope; the prompt bundle's
   `--add-dir` alone cannot contribute skills there. Tests:
   `packages/adapters/claude-local/src/server/execute.managed-skills.test.ts`.
+- The Nextcloud agent skill lives in `scripts/nextcloud/` and covers files,
+  Office documents and Talk. It is a fork-only addition that no other code
+  imports. Tests: `scripts/nextcloud/nextcloud.test.mjs`, run in the
+  `ci / policy` job through `soatrix-nextcloud-skill.test.mjs`.
 
 ### Database
 - Backups use `pg_dump` (client 18 from the PostgreSQL repository) instead of
@@ -328,6 +332,7 @@ tests/runner-e2e/reliability-testops.test.mjs
 tests/runner-e2e/workflow-image-only.test.ts
 tests/runner-e2e/workflow-security.test.ts
 tests/runner-e2e/workflow-target.test.ts
+scripts/nextcloud/nextcloud.test.mjs
 ```
 
 ## Guarded fork tests
