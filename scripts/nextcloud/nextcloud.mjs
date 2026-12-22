@@ -3,6 +3,7 @@
 // It acts only as the agent whose app password is in the environment.
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, extname } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   OfficeError, appendRows, appendToDocx, createDocx, createXlsx, parseCsv, readDocx, readXlsx,
@@ -35,7 +36,7 @@ Excel workbooks (.xlsx)
   sheet set PATH B4=120 C4==SUM(B1:B4) [--sheet NAME]
   sheet append PATH --from FILE.csv [--sheet NAME] [--formulas]
 
-  pdf PATH [PDF_PATH]                      Save a PDF copy, made by Nextcloud Office
+  pdf PATH [PDF_PATH]                      Save a PDF copy, made by Nextcloud Office (can take a few minutes)
 
 Talk
   talk rooms                               List your conversations
@@ -132,7 +133,7 @@ export function createClient(env, request = fetch) {
     }
     if (ok.includes(response.status)) return response;
     // Response bodies can hold private data, so only the status is reported.
-    fail(errors[response.status] ?? {
+    const message = errors[response.status] ?? {
       401: "Nextcloud rejected the sign-in. The app password may have been revoked. Report this as a blocker.",
       403: "Your Nextcloud account is not allowed to do that. Report it. Do not look for another way in.",
       404: "Nextcloud has nothing there that you can see.",
@@ -140,7 +141,8 @@ export function createClient(env, request = fetch) {
       423: "The file is locked because someone has it open. Nothing was changed. Try again later.",
       429: "Nextcloud is limiting requests. Wait a few minutes.",
       507: "There is not enough storage space.",
-    }[response.status] ?? `Nextcloud answered with HTTP ${response.status}.`);
+    }[response.status] ?? `Nextcloud answered with HTTP ${response.status}.`;
+    throw Object.assign(new NextcloudError(message), { status: response.status });
   }
 
   async function ocs(method, path, { data, ...options } = {}) {
@@ -350,7 +352,12 @@ async function sheet(client, [action, path, ...cells], flags, stdin) {
   }
 }
 
-async function pdf(client, [path, target], flags) {
+// Nextcloud Office gives a conversion only a few seconds, and the first one after a quiet spell is often slower.
+// A failed try still wakes the conversion service, so a later one can succeed.
+const PDF_ATTEMPTS = 3;
+const PDF_WAIT_MS = 15_000;
+
+async function pdf(client, [path, target], wait) {
   const source = filePath(path);
   const destination = filePath(target ?? source.replace(/\.[^./]+$/, ".pdf"), ".pdf");
   if (destination === source) fail("That file is already a PDF.");
@@ -366,10 +373,18 @@ async function pdf(client, [path, target], flags) {
     throw error;
   });
   if (taken) fail(`${destination} already exists, so nothing was changed. Give another name.`);
-  await client.ocs("POST", "/apps/files/api/v1/convert", {
-    ok: [200, 201], data: { fileId: Number(file.id), targetMimeType: "application/pdf", destination: `/${destination}` },
-    errors: { 500: "Nextcloud Office could not make the PDF. The server's conversion service may not be set up, which only an administrator can fix. Do not retry. Share the original file instead." },
-  });
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await client.ocs("POST", "/apps/files/api/v1/convert", {
+        ok: [200, 201], data: { fileId: Number(file.id), targetMimeType: "application/pdf", destination: `/${destination}` },
+        errors: { 500: `Nextcloud Office could not make the PDF in ${PDF_ATTEMPTS} tries. Its conversion service may be overloaded or not set up, which only an administrator can fix. Do not retry. Share the original file instead.` },
+      });
+      break;
+    } catch (error) {
+      if (error.status !== 500 || attempt === PDF_ATTEMPTS) throw error;
+      await wait(PDF_WAIT_MS);
+    }
+  }
   const result = await client.stat(destination);
   return saved("Created", { path: destination, etag: result.etag, link: `${client.root}/f/${result.id}` });
 }
@@ -552,7 +567,7 @@ async function check(client) {
   ].join("\n");
 }
 
-export async function run(argv, { env = process.env, request = fetch, stdin = () => readFileSync(0) } = {}) {
+export async function run(argv, { env = process.env, request = fetch, stdin = () => readFileSync(0), wait = setTimeout } = {}) {
   const { positional: [command, ...args], flags } = parseArguments(argv);
   if (!command || command === "help") return USAGE;
   const client = createClient(env, request);
@@ -590,7 +605,7 @@ export async function run(argv, { env = process.env, request = fetch, stdin = ()
     case "link": return `${client.root}/f/${(await client.stat(filePath(args[0]))).id}`;
     case "doc": return doc(client, args, flags, stdin);
     case "sheet": return sheet(client, args, flags, stdin);
-    case "pdf": return pdf(client, args, flags);
+    case "pdf": return pdf(client, args, wait);
     case "talk": return talk(client, args, flags, stdin);
     default: return fail(`Unknown command "${command}". Run "help" to see the commands.`);
   }
