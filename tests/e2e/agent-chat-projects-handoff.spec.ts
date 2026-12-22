@@ -142,8 +142,25 @@ test("plan approval hands the preserved revision to an assigned project task", a
     expect(task.projectId).toBeTruthy();
     expect(task.assigneeAgentId).toBe(f.agent.id);
     // Task completion is reported by one server notice; no completion turn runs.
-    // System notices render as role="status" with a fixed "System notice"
-    // accessible name, so filter the notice by its body text.
+    // The notice is swept shortly after the done transition, so poll the API
+    // first (the delivery guarantee under test), then check the person's
+    // thread renders it after a reload — live-event timing must not race
+    // this assertion.
+    await expect
+      .poll(async () => {
+        const comments = await json(
+          await request.get(`/api/issues/${chat.id}/comments`),
+        );
+        return comments.filter(
+          (comment: any) =>
+            comment.authorType === "system" &&
+            comment.authorAgentId === null &&
+            comment.body.includes("finished") &&
+            comment.body.includes(task.identifier),
+        ).length;
+      }, { timeout: 30_000 })
+      .toBe(1);
+    await page.reload();
     await expect(
       page
         .getByRole("status", { name: "System notice" })
