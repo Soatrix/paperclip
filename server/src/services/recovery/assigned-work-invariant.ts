@@ -44,6 +44,10 @@ export const WAITING_REASONS = [
   "conversation",
   "awaiting_first_message",
   "board_confirmation",
+  /** A resolved reconciliation hold still blocks dispatch (the execution
+   * gate's own predicate); its owner settles it, or a person's Retry
+   * continues the task. Not repairable by a continuation wake. */
+  "execution_reconciliation",
 ] as const;
 export type WaitingReason = (typeof WAITING_REASONS)[number];
 
@@ -177,6 +181,10 @@ export type AssignedWorkFacts = {
   reviewPending: boolean;
   activeRecoveryAction: { cause: string; ownerType: string; resumeAt: Date | null;
     continuedBySweep?: boolean; id?: string } | null;
+  /** An execution-reconciliation hold that still blocks dispatch after the
+   * automatic disposition resolved it, so no active hold remains (the same
+   * predicate the execution gate checks; usually a no-replay record). */
+  reconciliationHoldBlocked?: boolean;
   /** A saved-work recovery the recovery queue still owes this task: the
    * task's saved files must be recovered before any run can start. */
   savedWorkRecovery?: SavedWorkRecoveryFact | null;
@@ -347,6 +355,11 @@ function waitingReason(facts: AssignedWorkFacts, now: Date): WaitingReason | nul
       return "provider_limit";
     }
   }
+  // A resolved reconciliation hold still blocks dispatch: the execution gate
+  // refuses every queued run for it (the same predicate it checks). Its owner
+  // — the fresh-continuation fallback, or the person its no-replay decision
+  // names — settles it; a continuation wake would only be refused again.
+  if (!action && facts.reconciliationHoldBlocked) return "execution_reconciliation";
   if (issue.isConversation) return "conversation";
   if (issue.awaitingFirstMessage) return "awaiting_first_message";
   if (issue.status === "blocked") {

@@ -488,6 +488,46 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(await recovery.assignedWork.report(f.companyId)).toMatchObject({ violationCount: 1, heldByRecoveryOwner: 1 });
   }, 60_000);
 
+  it("leaves a task blocked by a resolved no-replay reconciliation hold to the hold's owner instead of re-continuing it", async () => {
+    // Measured on staging (SOAA-891/933 shape): the automatic disposition
+    // settled a deploy-interrupted run into a resolved hold with
+    // automaticRecovery.replay = blocked, and the sweep then re-continued the
+    // blocked task on every backoff because listActiveForIssues no longer saw
+    // the hold — while the execution gate refused every queued run it woke.
+    const f = await seedCompany();
+    const issueId = await f.issue({ status: "blocked", blockedTransitionAt: new Date(Date.now() - 2 * HOUR) });
+    const run = await f.run(issueId, { createdAt: new Date(Date.now() - 4 * HOUR) });
+    await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: issueId,
+      kind: "active_run_watchdog", status: "resolved", outcome: "blocked", ownerType: "board",
+      cause: "legacy_execution_requires_reconciliation", fingerprint: `legacy-execution:${run.id}`,
+      evidence: { runId: run.id, originalFailureCode: "server_shutdown_interrupted",
+        automaticRecovery: { policy: "preserve_without_replay_v1", runId: run.id, replay: "blocked",
+          actionOutcome: "unknown", recordedAt: new Date(Date.now() - 2 * HOUR).toISOString() } },
+      nextAction: "Press Retry to continue the task in a fresh run.",
+      attemptCount: 1, resolvedAt: new Date(Date.now() - 2 * HOUR) });
+    const queue = wakeQueue();
+    const recovery = recoveryService(db, { enqueueWakeup: queue.enqueueWakeup });
+    expect(await recovery.assignedWork.checkIssue({ companyId: f.companyId, issueId }))
+      .toMatchObject({ outcome: "ok", verdict: { kind: "ok", clause: "waiting", reason: "execution_reconciliation" } });
+    expect(queue.calls).toHaveLength(0);
+    expect((await recovery.assignedWork.listSuspects({ companyId: f.companyId }, null, 100)).map(row => row.id)).not.toContain(issueId);
+    const [issue] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId));
+    expect(issue?.status).toBe("blocked");
+    expect(await db.select().from(activityLog).where(and(eq(activityLog.entityId, issueId),
+      eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION)))).toHaveLength(0);
+    expect(await recovery.assignedWork.report(f.companyId)).toMatchObject({ violationCount: 0 });
+
+    // An active hold of the same cause keeps its existing repair path.
+    await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: issueId,
+      kind: "active_run_watchdog", status: "active", ownerType: "board",
+      cause: "legacy_execution_requires_reconciliation", fingerprint: `legacy-execution:${run.id}:open`,
+      evidence: { runId: run.id, originalFailureCode: "server_shutdown_interrupted" },
+      nextAction: "Press Retry to continue the task in a fresh run.", attemptCount: 1 });
+    expect(await recovery.assignedWork.checkIssue({ companyId: f.companyId, issueId }))
+      .toMatchObject({ outcome: "left_to_hold_owner", verdict: { kind: "violation", reason: "recovery_block" } });
+    expect(queue.calls).toHaveLength(0);
+  }, 60_000);
+
   it("continues a refused Retry only after its pending question is actually resolved", async () => {
     // Nine staging tasks: a person's Retry, stopped by a deploy during setup,
     // certified as no provider work; the scheduler then refused with

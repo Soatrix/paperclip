@@ -37,6 +37,7 @@ import { workspaceRecoverySourceEligible } from "../workspace-recovery-source.js
 import { AUTOMATIC_FOLLOW_UPS_PER_MINUTE, createAutomaticFollowUpPacing, type AutomaticFollowUpPacing } from "./automatic-follow-up-pacing.js";
 import { personInputAwaitsContinuation } from "./person-input-awaiting-continuation.js";
 import { PENDING_CONTINUATION_BOUND_MS } from "../recovery-continuation-pacing.js";
+import { effectiveReconciliationHoldPredicate } from "../pre-dispatch-execution-evidence.js";
 import { HELD_RECOVERY_WAKE_KEYS, queuedRecoveryRunsOf } from "../recovery-queue-admission.js";
 import { listPersonOriginSourceRunIds } from "../heartbeat/queued-run-line.js";
 import { aliasedRun, queuedRunStalledSql } from "./stalled-queued-run-sql.js";
@@ -315,7 +316,7 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
     )!;
     const [activeRuns, latestRuns, wakes, issueFlags, nativePending, goals, interactions, approvalRows,
       blockerSummaryRows, childRows, actionMap, agentRows, companyRows, blockActivity, interruptions,
-      savedWorkRows, resolvedRecoveryWakes] = await Promise.all([
+      savedWorkRows, resolvedRecoveryWakes, reconciliationHoldRows] = await Promise.all([
       database.select({ ...runColumns, createdAt: heartbeatRuns.createdAt, stalledQueued: queuedRunStalledSql(aliasedRun("heartbeat_runs"), at),
         replacesStalledRunId: sql<string | null>`${heartbeatRuns.contextSnapshot}->>'replacesStalledRunId'`,
         explicitUserContinuation: sql<boolean>`jsonb_typeof(${heartbeatRuns.contextSnapshot}->'explicitUserContinuation') = 'object'` })
@@ -451,7 +452,19 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           eq(issueRecoveryActions.status, "resolved"),
           or(pendingContinuationCondition, heldWakeCondition),
         )),
+      // Resolved reconciliation holds that still block dispatch: the same
+      // predicate the execution gate checks before admitting a queued run.
+      // While one matches, a continuation wake can only be refused again.
+      database.select({ issueId: issueRecoveryActions.sourceIssueId })
+        .from(issueRecoveryActions)
+        .where(and(
+          eq(issueRecoveryActions.companyId, companyId),
+          inArray(issueRecoveryActions.sourceIssueId, ids),
+          effectiveReconciliationHoldPredicate(),
+        )),
     ]);
+
+    const reconciliationHoldIds = new Set(reconciliationHoldRows.map(row => row.issueId));
 
     const strandedRunIds = [...actionMap.values()].filter(action => action.kind === STRANDED_KIND && action.ownerType === "board")
       .map(action => action.evidence?.latestRunId).filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id));
@@ -622,6 +635,7 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           resumeAt: PROVIDER_LIMIT_CAUSES.includes(action.cause) && interruption?.nextRetryAt ? new Date(interruption.nextRetryAt) : null,
           continuedBySweep: !writerRefusedIssueIds.has(issue.id) && strandedHoldContinuesAutomatically(action,
             strandedRuns.get(String(action.evidence?.latestRunId ?? "")) ?? null, issue.assigneeAgentId, at) } : null,
+        reconciliationHoldBlocked: !action && reconciliationHoldIds.has(issue.id),
         agent: agent ? { status: agent.status, invokable: agent.invokable, updatedAt: agent.updatedAt, configDigest: agentConfigDigest(agent) } : null,
         companyPaused: company?.status === "paused",
         pauseHold,

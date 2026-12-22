@@ -183,6 +183,15 @@ writing one here.
   `issue_continuation_waiting_on_review` and the signoff flow stalls
   (e2e regression: `signoff-policy.spec.ts` "changes requested: reviewer
   bounces back to executor"). Tests: `run-dispatch/domain/policy.test.ts`.
+- The assigned-work sweep recognizes a resolved reconciliation hold that still
+  blocks dispatch (`automaticRecovery.replay = blocked`, the same predicate the
+  execution gate checks) as a waiting state instead of a repairable violation.
+  After a deploy interrupts a run and the automatic disposition settles the
+  hold, the sweep no longer lifts the block, logs `issue.continued_automatically`
+  and enqueues a wake the gate refuses on every backoff; the task stays blocked
+  with the hold's next action until its owner settles it or a person's Retry
+  continues it. Active holds keep their existing repair path. Tests:
+  `assigned-work-invariant.test.ts`.
 
 ### Agent-to-agent interrupts
 - An agent can post a comment with `interrupt: true` to stop another agent's
