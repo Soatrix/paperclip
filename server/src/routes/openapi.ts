@@ -5361,6 +5361,7 @@ registry.registerPath({
   path: "/api/issues/{id}/comments",
   tags: ["issues"],
   summary: "Add a comment to an issue",
+  description: "While the assignee is running, the comment waits in the task's queue until that run ends. Set interrupt: true to stop the run and continue at once with the comment. For an agent, the response's interrupt object says whether the run was stopped; a refused agent interrupt returns 409 with an agent_interrupt_* code and posts nothing.",
   request: {
     params: z.object({ id: z.string() }),
     body: jsonBody(addIssueCommentSchema),

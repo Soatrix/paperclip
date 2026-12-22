@@ -10,6 +10,8 @@ const mobileOptions: BrowserContextOptions = {
 };
 
 test("a Cloud mobile visitor copies the canonical tenant, can sign in there on desktop, or can keep going", async ({ browser, request, baseURL }, testInfo) => {
+  // Three visitors in three browser contexts: about 40 s on a fast runner, over 60 s on a slow one.
+  test.setTimeout(120_000);
   const companyResponse = await request.post("/api/companies", { data: { name: `Mobile handoff ${randomUUID()}` } });
   expect(companyResponse.ok()).toBe(true);
   const company = await companyResponse.json();

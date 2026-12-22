@@ -367,6 +367,13 @@ Optional `kvLabels` (`Record<string, string>`, max 64 keys, `paperclip.*` reserv
 
 `GET /api/issues/{issueId}/heartbeat-context` also includes `channelId`, privacy-checked `channelPath` (`null` when unset or inaccessible), `kvLabels`, `resultSchemaRef`, and `schemaBlocks` on `issue`.
 
+A comment on a task with a running assignee waits in the queue until that run ends. Set `interrupt: true` to stop the run and continue at once with the comment.
+
+- A user can interrupt any active run on the task.
+- An agent can interrupt the run of another agent that is the task's assignee. The comment and its wake are saved first, then the run is stopped, so a failed stop leaves the comment queued.
+- An agent's response includes `interrupt: { interrupted, runId, reason? }`. `reason` is `no_running_run`, `run_already_finished`, `message_not_queued` or `stop_failed`. In each case the comment is saved.
+- A refused agent interrupt returns `409` and posts nothing. The code is `agent_interrupt_own_task`, `agent_interrupt_not_assignee_run`, `agent_interrupt_task_closed`, `agent_interrupt_not_permitted`, `agent_interrupt_unsupported_runtime` (only a user can continue this runtime after a stop), `agent_interrupt_run_starting`, or `agent_interrupt_cooldown` (agents can interrupt a task once every 10 minutes).
+
 Agent @-mentions are context only and do not trigger heartbeats. Normal comment feedback can still wake the current assignee. Use explicit assignment or a review request to ask another agent to act.
 
 #### Start a Google Antigravity swarm

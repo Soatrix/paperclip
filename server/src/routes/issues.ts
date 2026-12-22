@@ -410,6 +410,14 @@ import {
   isCloudTrialWorkGateExemptOriginKind,
 } from "../services/cloud-trial-inference.js";
 import { shouldWakeAssigneeForIssueComment } from "../services/issue-comment-wakeup.js";
+import {
+  agentInterruptCancelOptions,
+  agentInterruptRefusal,
+  findDeferredCommentWake,
+  lastAgentInterruptAt,
+  readInterruptibleRun,
+  type AgentInterruptOutcome,
+} from "../services/agent-comment-interrupt.js";
 import { agentTaskWorkspaceHoldRefusesStart } from "../services/remote-workspace-writer-hold.js";
 import { createSecretProposalsService } from "../services/secret-proposals.js";
 import {
@@ -8072,6 +8080,71 @@ export function issueRoutes(
         interruptedByActorId: input.actor.actorId,
       },
     };
+  }
+
+  /** The live run an agent's interrupting comment may stop, or null when nothing is running. */
+  async function resolveAgentInterruptRun(
+    req: Request,
+    issue: { id: string; companyId: string; assigneeAgentId: string | null; executionRunId?: string | null },
+    facts: { issueClosed: boolean; reportOnlyAccess: boolean },
+  ) {
+    const activeRun = await resolveActiveIssueRun(issue);
+    const run = activeRun ? await readInterruptibleRun(db, issue.companyId, activeRun.id) : null;
+    if (!run) return null;
+    const now = new Date();
+    const [assignee, lastInterruptAt] = await Promise.all([
+      issue.assigneeAgentId ? agentsSvc.getById(issue.assigneeAgentId) : null,
+      lastAgentInterruptAt(db, { companyId: issue.companyId, issueId: issue.id, now }),
+    ]);
+    const refusal = agentInterruptRefusal({
+      actorAgentId: req.actor.agentId ?? null,
+      actorRunId: req.actor.runId ?? null,
+      assigneeAgentId: issue.assigneeAgentId,
+      ...facts,
+      run,
+      assigneeAdapterType: assignee?.adapterType ?? null,
+      lastAgentInterruptAt: lastInterruptAt,
+      now,
+    });
+    if (refusal) throw conflict(refusal.message, { code: refusal.code, issueId: issue.id, runId: run.id });
+    return run;
+  }
+
+  /**
+   * Stop the assignee's run so it continues at once with the comment. Runs
+   * after the comment's wake is saved behind that run: a failure at any point
+   * leaves the comment queued, never lost.
+   */
+  async function interruptRunForAgentComment(input: {
+    issue: { id: string; companyId: string };
+    actor: ReturnType<typeof getActorInfo>;
+    run: { id: string; agentId: string } | null;
+    commentId: string;
+  }): Promise<AgentInterruptOutcome> {
+    const { issue, actor, run, commentId } = input;
+    if (!run || !actor.agentId) return { interrupted: false, runId: null, reason: "no_running_run" };
+    try {
+      const queueId = await findDeferredCommentWake(db, {
+        companyId: issue.companyId, issueId: issue.id, agentId: run.agentId, commentId,
+      });
+      if (!queueId) return { interrupted: false, runId: run.id, reason: "message_not_queued" };
+      const cancelled = await heartbeat.cancelRun(run.id, "Interrupted by another agent's comment",
+        agentInterruptCancelOptions({ issueId: issue.id, actorAgentId: actor.agentId, commentId, queueId }));
+      if (cancelled?.status !== "cancelled") return { interrupted: false, runId: run.id, reason: "run_already_finished" };
+      await logActivity(db, {
+        companyId: issue.companyId, actorType: actor.actorType, actorId: actor.actorId,
+        agentId: actor.agentId, runId: actor.runId, agentApiKeyId: actor.agentApiKeyId,
+        action: "heartbeat.cancelled", entityType: "heartbeat_run", entityId: run.id, issueId: issue.id,
+        details: {
+          agentId: run.agentId, source: "issue_comment_interrupt", issueId: issue.id, commentId,
+          cancellationKind: "agent_interrupted",
+        },
+      });
+      return { interrupted: true, runId: run.id };
+    } catch (err) {
+      logger.warn({ err, issueId: issue.id, runId: run.id }, "agent interrupt failed; its comment stays queued");
+      return { interrupted: false, runId: run.id, reason: "stop_failed" };
+    }
   }
 
   /**
@@ -16681,7 +16754,7 @@ export function issueRoutes(
         if (req.actor.type !== "board") {
           res.status(403).json({
             error:
-              "Only users can interrupt active runs from issue comments",
+              "Only users can interrupt from a task update. Agents interrupt with POST /api/issues/:id/comments and interrupt: true",
           });
           return;
         }
@@ -21898,6 +21971,13 @@ export function issueRoutes(
         !(await assertAgentMayLeaveBlocked(req, res, issue, "todo"))
       )
         return;
+      // Checked before any side effect, so a refused interrupt posts nothing.
+      const agentInterruptRun = interruptRequested && req.actor.type === "agent"
+        ? await resolveAgentInterruptRun(req, issue, {
+            issueClosed: isClosed && !effectiveMoveToTodoRequested,
+            reportOnlyAccess: isDirectParentReportDecision(commentAccessDecision),
+          })
+        : null;
       if (
         !(await assertCrossIssueInfluenceWithinRunCap(
           req,
@@ -22018,15 +22098,8 @@ export function issueRoutes(
         });
       }
 
-      if (interruptRequested) {
-        if (req.actor.type !== "board") {
-          res.status(403).json({
-            error:
-              "Only users can interrupt active runs from issue comments",
-          });
-          return;
-        }
-
+      // An agent's interrupt runs after its comment and wake are saved (below).
+      if (interruptRequested && req.actor.type === "board") {
         const runToInterrupt = await resolveActiveIssueRun(currentIssue);
         if (runToInterrupt) {
           const cancelled = await heartbeat.cancelRun(
@@ -22497,7 +22570,8 @@ export function issueRoutes(
       const swarmWakeContext = swarmRequested ? { antigravitySwarmCommentId: comment.id } : {};
 
       // Merge all wakeups from this comment into one enqueue per agent to avoid duplicate runs.
-      void (async () => {
+      const wakeAdmissions: Promise<unknown>[] = [];
+      const wakeEnqueuePromise = (async () => {
         type WakeupRequest = NonNullable<
           Parameters<typeof heartbeat.wakeup>[1]
         >;
@@ -22799,7 +22873,7 @@ export function issueRoutes(
         }
 
         for (const { agentId, wakeup } of wakeups.values()) {
-          heartbeat
+          wakeAdmissions.push(heartbeat
             .wakeup(agentId, wakeup)
             .then((wakeRun) => {
               if (wakeup.reason !== ISSUE_BLOCKERS_RESOLVED_WAKE_REASON || !wakeRun) return;
@@ -22840,10 +22914,17 @@ export function issueRoutes(
                 { err, issueId: currentIssue.id, agentId },
                 "failed to wake agent on issue comment",
               ),
-            );
+            ));
         }
       })();
-
+      // Ordinary comments answer without waiting for the wake. An agent's
+      // interrupt needs the saved wake first, then stops the assignee's run.
+      const agentInterruptPromise: Promise<AgentInterruptOutcome | null> = interruptRequested && actor.actorType === "agent"
+        ? wakeEnqueuePromise.then(() => Promise.all(wakeAdmissions)).then(() => interruptRunForAgentComment({
+            issue: currentIssue, actor, run: agentInterruptRun, commentId: comment.id,
+          }))
+        : Promise.resolve(null);
+      void agentInterruptPromise.catch(() => {});
 
       const watchdogPromise = queueTaskWatchdogEvaluation(currentIssue, actor.runId);
       void watchdogPromise.catch(() => {});
@@ -22856,7 +22937,8 @@ export function issueRoutes(
       }
       // The swarm marker comes from the request record committed with the comment.
       const [response] = await swarmMarkersPromise;
-      res.status(201).json(response);
+      const interrupt = await agentInterruptPromise;
+      res.status(201).json(interrupt ? { ...response, interrupt } : response);
     },
   );
 

@@ -105,6 +105,8 @@ describe("Runner workspace bridge", () => {
       .toEqual({ body: "Set the headline to Launch sooner.", resume: true });
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "FYI only." }).body).toEqual({ body: "FYI only." });
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "FYI only.", resume: false }).body).toEqual({ body: "FYI only." });
+    expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "Stop: wrong customer.", interrupt: true }).body)
+      .toEqual({ body: "Stop: wrong customer.", interrupt: true });
   });
   it("lets write_task_document create a document when the caller omits baseRevisionId", () => {
     // Some agent tool wrappers cannot emit JSON null. A required nullable base
