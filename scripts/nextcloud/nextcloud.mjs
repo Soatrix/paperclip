@@ -140,7 +140,8 @@ export function createClient(env, request = fetch) {
       403: "Your Nextcloud account is not allowed to do that. Report it. Do not look for another way in.",
       404: "Nextcloud has nothing there that you can see.",
       412: "Someone else saved this file first, so nothing was changed. Read it again before you decide what to do.",
-      423: "The file is locked because someone has it open. Nothing was changed. Try again later.",
+      // Every read or save can restart the hour that Nextcloud waits before it drops a leftover lock.
+      423: "Nextcloud has locked this file. Nothing was changed. Another save may be running, so wait 5 minutes and try once. If it is still locked, the lock may be left over, and each read or save can keep it alive. Leave the file alone for an hour, try once more, then report it.",
       429: "Nextcloud is limiting requests. Wait a few minutes.",
       507: "There is not enough storage space.",
     }[response.status] ?? `Nextcloud answered with HTTP ${response.status}.`;

@@ -22,7 +22,7 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures
   const folders = new Set(["", "Team"]);
   const rooms = [];
   const calls = [];
-  const state = { files, folders, rooms, calls, beforePut: undefined, locks: new Set(), waits: [] };
+  const state = { files, folders, rooms, calls, beforePut: undefined, locks: new Set(), leftoverLocks: new Set(), waits: [] };
   let nextId = 100;
   const ocs = (data, status = 200) => Response.json({ ocs: { meta: { status: "ok" }, data } }, { status });
   const save = (path, content) => {
@@ -79,6 +79,7 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures
         return new Response("", { status: 201 });
       }
       if (method === "PUT") {
+        if (state.leftoverLocks.has(name)) return new Response("", { status: 423 });
         state.beforePut?.();
         const current = files.get(name);
         if (!folders.has(parent)) return new Response("", { status: 409 });
@@ -242,6 +243,16 @@ test("an edit drops saved results that would now be wrong", () => {
   const source = zip(files);
   assert.equal(readXlsx(source).rows[1][1], 2);
   assert.equal(readXlsx(updateXlsx(source, "S", [{ reference: "B1", value: 9 }])).rows[1][1], "=SUM(B1:B1)");
+});
+
+test("a leftover lock tells the agent to stop trying", async () => {
+  const cloud = fakeNextcloud();
+  cloud.save("Team/a.docx", createDocx("Old"));
+  const before = cloud.files.get("Team/a.docx").content;
+  cloud.leftoverLocks.add("Team/a.docx");
+  await assert.rejects(command(cloud, ["doc", "append", "Team/a.docx", "--from", "-"], "New"), /Leave the file alone for an hour/);
+  assert.equal(cloud.files.get("Team/a.docx").content, before);
+  assert.equal(cloud.calls.filter(call => call.method === "PUT").length, 1);
 });
 
 test("files that are not Office files are refused", () => {
