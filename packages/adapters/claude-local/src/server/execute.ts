@@ -80,6 +80,7 @@ import {
   extractClaudeRetryNotBefore,
   claudeNimDegradedRetryNotBefore,
   claudeRouterCooldownRetryNotBefore,
+  claudeRateLimitRetryNotBefore,
   isClaudeMaxTurnsResult,
   isClaudeProviderQuotaError,
   isClaudeRefusalResult,
@@ -1285,8 +1286,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           stderr: proc.stderr,
           errorMessage: fallbackErrorMessage,
         });
+        // A plain rate-limit refusal that states no window (the gateway
+        // passing through a saturated NIM 429) would otherwise re-park on the
+        // bounded schedule and keep the gateway saturated; it waits the
+        // gateway's own saturation window instead.
+        const rateLimitRetryNotBefore = claudeRateLimitRetryNotBefore({
+          parsed: null,
+          stdout: proc.stdout,
+          stderr: proc.stderr,
+          errorMessage: fallbackErrorMessage,
+        });
         const transientRetryNotBefore = providerQuota || transientUpstream
-          ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
+          ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
               parsed: null,
               stdout: proc.stdout,
               stderr: proc.stderr,
@@ -1298,7 +1309,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               provider,
               message: fallbackErrorMessage ?? "",
               httpStatus: claudeProviderErrorStatus(fallbackErrorMessage) ?? claudeResultHttpStatus(null),
-              resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore,
+              resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore,
             })
           : null;
         const errorCode = proc.errorCode
@@ -1488,8 +1499,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         stderr: proc.stderr,
         errorMessage,
       });
+      // A plain rate-limit refusal that states no window (the gateway passing
+      // through a saturated NIM 429) would otherwise re-park on the bounded
+      // schedule and keep the gateway saturated; it waits the gateway's own
+      // saturation window instead.
+      const rateLimitRetryNotBefore = claudeRateLimitRetryNotBefore({
+        parsed,
+        stdout: proc.stdout,
+        stderr: proc.stderr,
+        errorMessage,
+      });
       const transientRetryNotBefore = providerQuota || transientUpstream
-        ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
+        ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
             parsed,
             stdout: proc.stdout,
             stderr: proc.stderr,
@@ -1501,7 +1522,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             provider,
             message: errorMessage ?? "",
             httpStatus: claudeResultHttpStatus(parsed) ?? claudeProviderErrorStatus(errorMessage),
-            resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore,
+            resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore,
           })
         : null;
       const resolvedErrorCode = proc.errorCode
