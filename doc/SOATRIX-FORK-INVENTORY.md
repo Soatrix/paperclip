@@ -294,6 +294,14 @@ writing one here.
 - Lockfile refresh PRs and the lockfile bot run only upstream; a fork's
   upstream merge may carry upstream's exact lockfile bytes (`41d0d770e`,
   `9da1be4b2`). Tests: `lockfile-trust.test.mjs`, `lockfile-refresh-merge.test.mjs`.
+- The 125 nightly-only test suites (crash recovery, restarts, lease expiry,
+  workspace recovery) run on every push to master via `soatrix-ci-cache.yml`,
+  on a nightly schedule via `nightly.yml`, on every integration PR (from
+  `upstream/sync-*` branches) via automatic `full-ci` labeling in
+  `label-integration-prs.yml`, and before release via `release-verify.yml`
+  (which already sets `PAPERCLIP_CI_FULL=1`). This ensures upstream merges
+  and master pushes are validated against these suites. Tests: all suites in
+  `scripts/ci/nightly-only-suites.json`.
 
 ### Known divergences kept on purpose
 - `headless-e2e-sdk-cli.test.ts`: the fork's split of the CLI scenario is kept;
@@ -320,6 +328,9 @@ writing one here.
 .github/scripts/tests/notify-pr-merge-review.test.mjs
 .github/scripts/tests/post-merge-runner-routing.test.mjs
 .github/scripts/tests/runner-loss-rerun.test.mjs
+.github/scripts/tests/nightly-workflow.test.mjs
+.github/scripts/tests/label-integration-prs.test.mjs
+.github/scripts/tests/soatrix-ci-cache-full-test.test.mjs
 packages/adapter-utils/src/server-utils.test.ts
 packages/adapters/claude-local/src/server/execute.managed-skills.test.ts
 packages/db/src/backup-client-connection.test.ts
