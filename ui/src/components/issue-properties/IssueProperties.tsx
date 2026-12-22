@@ -2026,7 +2026,7 @@ export function IssueProperties({
   const hiddenBlockingIssueCount = blockingIssues.length - visibleBlockingIssues.length;
   const blockedByTrigger = blockedByRelations.length > 0 ? (
     <div className="flex min-w-0 flex-col items-start gap-1">
-      {blockedByRelations.slice(0, 2).map((relation) => (
+      {(blockedByExpanded ? blockedByRelations : blockedByRelations.slice(0, 2)).map((relation) => (
         <IssueReferencePill
           key={relation.id}
           issue={relation}
@@ -2035,7 +2035,15 @@ export function IssueProperties({
       ))}
       {blockedByRelations.length > 2 ? (
         <Badge asChild variant="outline" className="border-border text-muted-foreground hover:bg-accent/50">
-          <button type="button" onClick={() => setBlockedByOpen(true)}>+{blockedByRelations.length - 2} more</button>
+          {/* "+N more" reveals the blockers already on this task, in place. The
+              add-task picker stays on the row's edit (chevron) trigger. */}
+          <button
+            type="button"
+            aria-expanded={blockedByExpanded}
+            onClick={() => setBlockedByExpanded((expanded) => !expanded)}
+          >
+            {blockedByExpanded ? "Show less" : `+${blockedByRelations.length - 2} more`}
+          </button>
         </Badge>
       ) : null}
     </div>
@@ -2044,12 +2052,20 @@ export function IssueProperties({
   );
   const subtasksTrigger = childIssues.length > 0 ? (
     <div className="flex min-w-0 flex-col items-start gap-1">
-      {childIssues.slice(0, 2).map((child) => (
+      {(subTasksExpanded ? childIssues : childIssues.slice(0, 2)).map((child) => (
         <IssueReferencePill variant="property" key={child.id} issue={child} className="min-w-0 max-w-full" />
       ))}
       {childIssues.length > 2 ? (
         <Badge asChild variant="outline" className="border-border text-muted-foreground hover:bg-accent/50">
-          <button type="button" onClick={() => setSubtasksOpen(true)}>+{childIssues.length - 2} more</button>
+          {/* Same contract as the blocked-by row: "+N more" lists the existing
+              subtasks; adding happens through the row's edit trigger. */}
+          <button
+            type="button"
+            aria-expanded={subTasksExpanded}
+            onClick={() => setSubTasksExpanded((expanded) => !expanded)}
+          >
+            {subTasksExpanded ? "Show less" : `+${childIssues.length - 2} more`}
+          </button>
         </Badge>
       ) : null}
     </div>
