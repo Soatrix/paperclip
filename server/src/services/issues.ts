@@ -237,7 +237,7 @@ import {
   normalizeLabelNameToKvKey,
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
-import { isForeignKeyViolation } from "../db-errors.js";
+import { isForeignKeyViolation, isUniqueViolation } from "../db-errors.js";
 import { logger } from "../middleware/logger.js";
 import { parseObject } from "../adapters/utils.js";
 import {
@@ -9129,6 +9129,18 @@ export function issueService(db: Db) {
     return heartbeatRunIsTerminalOrMissing(dbOrTx, runId);
   }
 
+  // Adopting a checkout also binds the execution run, which puts a routine
+  // execution task into issues_open_routine_execution_uq. When a sibling task of
+  // the same routine already holds that slot, the write is an ordinary conflict
+  // (the same one the run-claim paths raise), not a server error. Throwing
+  // rolls back the adoption transaction.
+  function rethrowRoutineExecutionSlotConflict(error: unknown): never {
+    if (isUniqueViolation(error, "issues_open_routine_execution_uq")) {
+      throw conflict("Another execution for this routine is already in progress");
+    }
+    throw error;
+  }
+
   async function adoptStaleCheckoutRun(input: {
     issueId: string;
     actorAgentId: string;
@@ -9238,7 +9250,8 @@ export function issueService(db: Db) {
           checkoutRunId: issues.checkoutRunId,
           executionRunId: issues.executionRunId,
         })
-        .then((rows) => rows[0] ?? null);
+        .then((rows) => rows[0] ?? null)
+        .catch(rethrowRoutineExecutionSlotConflict);
       if (adopted) {
         return { adopted, latest: adopted };
       }
@@ -9314,7 +9327,8 @@ export function issueService(db: Db) {
           checkoutRunId: issues.checkoutRunId,
           executionRunId: issues.executionRunId,
         })
-        .then((rows) => rows[0] ?? null);
+        .then((rows) => rows[0] ?? null)
+        .catch(rethrowRoutineExecutionSlotConflict);
 
       return adopted;
     });
