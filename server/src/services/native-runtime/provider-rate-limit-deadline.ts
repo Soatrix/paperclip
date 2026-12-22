@@ -54,9 +54,42 @@ export function isNvidiaNimDegradedError(message: string | null | undefined): bo
   return lower.includes("nvidia_nim") && lower.includes("degraded");
 }
 
+/**
+ * The gateway's router cools down a deployment that fails and, once every
+ * deployment for the model group is cooling down, refuses further requests:
+ * "No deployments available for selected model, Try again in 150 seconds. All
+ * deployments for selected model are in cooldown." The refusal states the wait
+ * until the soonest cooldown expires, so the hold honors it instead of parking
+ * the agent for the outage-scale default. Mirrors the adapter-side handling in
+ * the claude_local adapter's parse.ts.
+ */
+const ROUTER_COOLDOWN_RE =
+  /(?:no deployments available for selected model|all deployments (?:for|of) (?:the )?(?:selected|requested) model (?:are|is) (?:currently )?in cooldown)/i;
+const ROUTER_COOLDOWN_RETRY_WINDOW_RE = /try again in\s+(\d+)\s*seconds?/i;
+/** The router's own default deployment cooldown, used when the refusal names no window. */
+const ROUTER_COOLDOWN_DEFAULT_WINDOW_MS = 60_000;
+/** The pad added to a stated window, so a retry does not race its expiry. */
+const ROUTER_COOLDOWN_RETRY_BUFFER_MS = 10_000;
+
+export function isRouterCooldownNoDeploymentsError(message: string | null | undefined): boolean {
+  return typeof message === "string" && ROUTER_COOLDOWN_RE.test(message);
+}
+
+/** The wait the router-cooldown refusal states, plus the retry pad; null for any other message. */
+export function routerCooldownRetryWindowMs(message: string | null | undefined): number | null {
+  if (!isRouterCooldownNoDeploymentsError(message)) return null;
+  const seconds = (message ?? "").match(ROUTER_COOLDOWN_RETRY_WINDOW_RE)?.[1];
+  const parsed = seconds !== undefined ? Number.parseInt(seconds, 10) : Number.NaN;
+  const windowMs = Number.isInteger(parsed) && parsed > 0 ? parsed * 1000 : ROUTER_COOLDOWN_DEFAULT_WINDOW_MS;
+  return windowMs + ROUTER_COOLDOWN_RETRY_BUFFER_MS;
+}
+
 /** The cooldown to assume for a rate limit that reported no reset time. */
 export function rateLimitDefaultCooldownMs(message: string | null | undefined, defaultCooldownMs: number): number {
   if (isNvidiaNimDegradedError(message)) return defaultCooldownMs;
+  // A router-cooldown refusal states its own (short) wait.
+  const routerWindow = routerCooldownRetryWindowMs(message);
+  if (routerWindow !== null) return Math.min(routerWindow, defaultCooldownMs);
   return (isPerMinuteRateLimitMessage(message) || isNvidiaNimError(message))
     ? Math.min(defaultCooldownMs, ELAPSED_RATE_LIMIT_BACKOFF_MS)
     : defaultCooldownMs;

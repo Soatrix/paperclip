@@ -79,6 +79,7 @@ import {
   detectClaudeLoginRequired,
   extractClaudeRetryNotBefore,
   claudeNimDegradedRetryNotBefore,
+  claudeRouterCooldownRetryNotBefore,
   isClaudeMaxTurnsResult,
   isClaudeProviderQuotaError,
   isClaudeRefusalResult,
@@ -1275,8 +1276,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           stderr: proc.stderr,
           errorMessage: fallbackErrorMessage,
         });
+        // A router-cooldown refusal states the wait until its soonest
+        // deployment cooldown expires; the retry honors it instead of
+        // re-parking on the bounded schedule while the router is parked.
+        const routerCooldownRetryNotBefore = claudeRouterCooldownRetryNotBefore({
+          parsed: null,
+          stdout: proc.stdout,
+          stderr: proc.stderr,
+          errorMessage: fallbackErrorMessage,
+        });
         const transientRetryNotBefore = providerQuota || transientUpstream
-          ? (reportedRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
+          ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
               parsed: null,
               stdout: proc.stdout,
               stderr: proc.stderr,
@@ -1288,7 +1298,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               provider,
               message: fallbackErrorMessage ?? "",
               httpStatus: claudeProviderErrorStatus(fallbackErrorMessage) ?? claudeResultHttpStatus(null),
-              resetAt: reportedRetryNotBefore,
+              resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore,
             })
           : null;
         const errorCode = proc.errorCode
@@ -1469,8 +1479,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         stderr: proc.stderr,
         errorMessage,
       });
+      // A router-cooldown refusal states the wait until its soonest
+      // deployment cooldown expires; the retry honors it instead of
+      // re-parking on the bounded schedule while the router is parked.
+      const routerCooldownRetryNotBefore = claudeRouterCooldownRetryNotBefore({
+        parsed,
+        stdout: proc.stdout,
+        stderr: proc.stderr,
+        errorMessage,
+      });
       const transientRetryNotBefore = providerQuota || transientUpstream
-        ? (reportedRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
+        ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
             parsed,
             stdout: proc.stdout,
             stderr: proc.stderr,
@@ -1482,7 +1501,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             provider,
             message: errorMessage ?? "",
             httpStatus: claudeResultHttpStatus(parsed) ?? claudeProviderErrorStatus(errorMessage),
-            resetAt: reportedRetryNotBefore,
+            resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore,
           })
         : null;
       const resolvedErrorCode = proc.errorCode

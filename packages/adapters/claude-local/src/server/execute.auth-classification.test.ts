@@ -590,6 +590,8 @@ describe("claude_local auth classification execute errorCode", () => {
 const NIM_400_DEGRADED = `API Error: 400 {"error":{"message":"litellm.BadRequestError: Nvidia_nimException - Error code: 400 - {'status': 400, 'title': 'Bad Request', 'detail': "Function id '948fe171-ce7a-4332-8bc0-5e14e90259f9': DEGRADED function cannot be invoked"}"}}`;
 const NIM_429 =
   "API Error: 429 {\"error\":{\"message\":\"litellm.RateLimitError: RateLimitError: Nvidia_nimException - Error code: 429 - {'status': 429, 'title': 'Too Many Requests'}\"}}";
+const ROUTER_COOLDOWN_429 =
+  "API Error: 429 {\"error\":{\"message\":\"litellm.RouterRateLimitError: No deployments available for selected model, Try again in 150 seconds. All deployments for selected model are in cooldown. Passed model=soatrix-reasoning. pre-call-checks=False, cooldown_list=['906e7a03-be43-4fbb-8aac-3211bfe4b9ef', '32d81b5b-8735-4ea2-be7b-053e2a719dc1']\"}}";
 
 describe("claude_local rate limit provider failure evidence", () => {
   beforeEach(() => {
@@ -655,6 +657,31 @@ describe("claude_local rate limit provider failure evidence", () => {
     const retryNotBefore = Date.parse(resultJson.transientRetryNotBefore as string);
     expect(retryNotBefore).toBeGreaterThanOrEqual(startedAt + 55 * 60_000);
     expect(retryNotBefore).toBeLessThanOrEqual(Date.now() + 65 * 60_000);
+  });
+
+  it("reports the router's stated retry window for an all-deployments-cooling-down refusal", async () => {
+    const startedAt = Date.now();
+    const outcome = await runCase({ stdout: jsonl(init, failure(ROUTER_COOLDOWN_429, 429)) });
+    expect(outcome.errorCode).toBe("claude_transient_upstream");
+    const resultJson = outcome.resultJson as Record<string, unknown>;
+    const providerFailure = resultJson.providerFailure;
+    // The router stated when its soonest deployment cooldown expires, so the
+    // typed refusal reports that reset instead of staying unreset.
+    expect(providerFailure).toMatchObject({
+      schema: "paperclip.provider-failure.v1",
+      provider: "anthropic",
+      phase: "turn",
+      category: "rate_limit",
+      httpStatus: 429,
+      retryability: "transient",
+    });
+    // The run's own retry honors the stated window instead of the bounded
+    // schedule that re-parks on a cooling router.
+    expect(resultJson.retryNotBefore).toBe(resultJson.transientRetryNotBefore);
+    const retryNotBefore = Date.parse(resultJson.transientRetryNotBefore as string);
+    expect(retryNotBefore).toBeGreaterThanOrEqual(startedAt + 155 * 1000);
+    expect(retryNotBefore).toBeLessThanOrEqual(Date.now() + 165 * 1000);
+    expect(Date.parse((providerFailure as { retryAt: string }).retryAt)).toBe(retryNotBefore);
   });
 
   it("records no rate-limit provider failure for a 503 overload", async () => {
