@@ -114,6 +114,7 @@ import { prepareCompatibleClaudeCommand } from "./sandbox-cli-version.js";
 import { resolveClaudeDesiredSkillNames } from "./skills.js";
 import { isBedrockModelId } from "./models.js";
 import { prepareClaudePromptBundle } from "./prompt-cache.js";
+import { createToolLoopTracker, describeToolLoopStop, type ToolLoopDetection } from "./tool-loop.js";
 import { buildClaudeExecutionPermissionArgs, claudeSandboxPermissionEnv } from "./permissions.js";
 import { LEGACY_CLAUDE_CLI_VERSION_ERROR_MARKER, resolveClaudeModel, SANDBOX_INSTALL_COMMAND } from "../index.js";
 import {
@@ -1109,64 +1110,82 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       // finish the attempt as a transient, retryable provider stall so the
       // existing transient retry lane resumes the session.
       let outputIdleStopped = false;
+      // Tool-call repetition guard: a stuck model can re-issue one identical
+      // tool call until the wall-clock timeout (production observed a run make
+      // 2,484 identical calls), holding the run slot and burning the shared
+      // inference budget while the output-idle watchdog sees plenty of output.
+      // When the tracker flags one call repeated with the same tool, input and
+      // result, the run is stopped and finished with its own claude_tool_loop
+      // error code, which no retry lane picks up — resuming the saved session
+      // would walk straight back into the loop.
+      let toolLoopStop: ToolLoopDetection | null = null;
+      const toolLoop = createToolLoopTracker();
+      const outputIdleTracker =
+        outputIdleTimeoutSec > 0 ? createOutputIdleTracker(outputIdleTimeoutSec * 1000) : null;
       let outputIdleInterval: NodeJS.Timeout | null = null;
-      let idleOnLog: ((stream: "stdout" | "stderr", chunk: string) => Promise<void>) | null = null;
-      if (outputIdleTimeoutSec > 0) {
-        const tracker = createOutputIdleTracker(outputIdleTimeoutSec * 1000);
-        let lineBuffer = "";
-        const observeLine = (line: string) => {
-          const trimmed = line.trim();
-          if (!trimmed) return;
-          const event = parseJson(trimmed);
-          if (!event || typeof event !== "object") return;
-          const type = asString(event.type, "");
-          // A tool_progress heartbeat counts as output.
-          if (type === "tool_progress") {
-            tracker.noteOutput();
-            return;
+      const signalRunProcessStop = () => {
+        const running = runningProcesses.get(runId);
+        if (!running) return;
+        const { child, processGroupId } = running;
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        signalRunningProcess({ child, processGroupId }, "SIGTERM");
+        setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            signalRunningProcess({ child, processGroupId }, "SIGKILL");
           }
-          const countBlocks = (want: string): number => {
-            const message = parseObject(event.message);
-            const content = Array.isArray(message.content) ? message.content : [];
-            let n = 0;
-            for (const block of content) {
-              const parsedBlock = parseObject(block);
-              if (parsedBlock && typeof parsedBlock.type === "string" && parsedBlock.type === want) n += 1;
-            }
-            return n;
-          };
-          if (type === "assistant") {
-            for (let i = 0; i < countBlocks("tool_use"); i += 1) tracker.noteToolUse();
-          } else if (type === "user") {
-            for (let i = 0; i < countBlocks("tool_result"); i += 1) tracker.noteToolResult();
+        }, Math.max(1, running.graceSec) * 1000);
+      };
+      let lineBuffer = "";
+      const observeLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const event = parseJson(trimmed);
+        if (!event || typeof event !== "object") return;
+        const type = asString(event.type, "");
+        // A tool_progress heartbeat counts as output.
+        if (type === "tool_progress") {
+          outputIdleTracker?.noteOutput();
+          return;
+        }
+        const message = parseObject(event.message);
+        const content = Array.isArray(message.content) ? message.content : [];
+        if (type === "assistant") {
+          for (const block of content) {
+            const parsedBlock = parseObject(block);
+            if (!parsedBlock || parsedBlock.type !== "tool_use") continue;
+            outputIdleTracker?.noteToolUse();
+            if (toolLoopStop) continue;
+            toolLoop.noteToolUse(asString(parsedBlock.name, ""), parsedBlock.input ?? null);
+            toolLoopStop = toolLoop.loopDetected();
+            if (toolLoopStop) signalRunProcessStop();
           }
-        };
-        idleOnLog = async (stream: "stdout" | "stderr", chunk: string) => {
-          tracker.noteOutput();
-          lineBuffer += chunk;
-          let index: number;
-          while ((index = lineBuffer.indexOf("\n")) >= 0) {
-            observeLine(lineBuffer.slice(0, index));
-            lineBuffer = lineBuffer.slice(index + 1);
+        } else if (type === "user") {
+          for (const block of content) {
+            const parsedBlock = parseObject(block);
+            if (!parsedBlock || parsedBlock.type !== "tool_result") continue;
+            outputIdleTracker?.noteToolResult();
+            toolLoop.noteToolResult(parsedBlock.content ?? null);
           }
-          return accountingLog(stream, chunk);
-        };
+        }
+      };
+      if (outputIdleTracker) {
         outputIdleInterval = setInterval(() => {
-          if (!tracker.idleExceeded()) return;
-          const running = runningProcesses.get(runId);
-          if (!running) return;
-          const { child, processGroupId } = running;
-          if (child.exitCode !== null || child.signalCode !== null) return;
+          if (!outputIdleTracker.idleExceeded()) return;
           outputIdleStopped = true;
-          signalRunningProcess({ child, processGroupId }, "SIGTERM");
-          setTimeout(() => {
-            if (child.exitCode === null && child.signalCode === null) {
-              signalRunningProcess({ child, processGroupId }, "SIGKILL");
-            }
-          }, Math.max(1, running.graceSec) * 1000);
+          signalRunProcessStop();
         }, OUTPUT_IDLE_WATCHDOG_INTERVAL_MS);
         void outputIdleInterval.unref?.();
       }
+      const idleOnLog = async (stream: "stdout" | "stderr", chunk: string) => {
+        outputIdleTracker?.noteOutput();
+        lineBuffer += chunk;
+        let index: number;
+        while ((index = lineBuffer.indexOf("\n")) >= 0) {
+          observeLine(lineBuffer.slice(0, index));
+          lineBuffer = lineBuffer.slice(index + 1);
+        }
+        return accountingLog(stream, chunk);
+      };
 
       try {
         const proc = await runAdapterExecutionTargetProcess(runId, runtimeExecutionTarget, command, args, {
@@ -1178,7 +1197,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           graceSec,
           onSpawn,
           onRuntimeProgress: ctx.onRuntimeProgress,
-          onLog: idleOnLog ?? accountingLog,
+          onLog: idleOnLog,
           runLogTail: paperclipBridge?.runLogTail,
           settleRunDisposition: paperclipBridge?.settleRunDisposition,
           terminalResultCleanup: {
@@ -1191,7 +1210,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
 
         const parsedStream = parseClaudeStreamJson(proc.stdout);
         const parsed = parsedStream.resultJson ?? parseJson(proc.stdout);
-        return { proc, parsedStream, parsed, outputIdleStopped };
+        return { proc, parsedStream, parsed, outputIdleStopped, toolLoopStop };
       } finally {
         if (outputIdleInterval) clearInterval(outputIdleInterval);
       }
@@ -1203,10 +1222,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         parsedStream: ReturnType<typeof parseClaudeStreamJson>;
         parsed: Record<string, unknown> | null;
         outputIdleStopped?: boolean;
+        toolLoopStop?: ToolLoopDetection | null;
       },
       opts: { fallbackSessionId: string | null; clearSessionOnMissingSession?: boolean },
     ): AdapterExecutionResult => {
-      const { proc, parsedStream, parsed, outputIdleStopped = false } = attempt;
+      const { proc, parsedStream, parsed, outputIdleStopped = false, toolLoopStop = null } = attempt;
       const loginMeta = detectClaudeLoginRequired({
         parsed,
         stdout: proc.stdout,
@@ -1243,6 +1263,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const fallbackErrorMessage = parseFallbackErrorMessage(proc);
         const providerQuota =
           !loginMeta.requiresLogin &&
+          !toolLoopStop &&
           (proc.exitCode ?? 0) !== 0 &&
           isClaudeProviderQuotaError({
             parsed: null,
@@ -1253,6 +1274,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const transientUpstream =
           !loginMeta.requiresLogin &&
           !providerQuota &&
+          !toolLoopStop &&
           (proc.exitCode ?? 0) !== 0 &&
           isClaudeTransientUpstreamError({
             parsed: null,
@@ -1312,7 +1334,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore,
             })
           : null;
-        const errorCode = proc.errorCode
+        const errorCode = toolLoopStop
+          ? "claude_tool_loop"
+          : proc.errorCode
           // Forward the transport-level error code from the run-disposition seam
           // first, even on the unparsed path. A lost duplex control channel
           // surfaces the typed `duplex_channel_lost` code before any provider
@@ -1334,7 +1358,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           : outputIdleStopped
           ? "claude_output_idle"
           : null;
-        const errorFamily = providerQuota ? "provider_quota" : transientUpstream || outputIdleStopped ? "transient_upstream" : null;
+        const errorFamily = toolLoopStop
+          ? null
+          : providerQuota
+          ? "provider_quota"
+          : transientUpstream || outputIdleStopped
+          ? "transient_upstream"
+          : null;
         return {
           exitCode: proc.exitCode,
           signal: proc.signal,
@@ -1347,7 +1377,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
           billingType,
           costUsd: parsedStream.costUsd,
-          errorMessage: outputIdleStopped
+          errorMessage: toolLoopStop
+            ? describeToolLoopStop(toolLoopStop)
+            : outputIdleStopped
             ? `Claude CLI stopped: no stdout/stderr output for ${outputIdleTimeoutSec}s while no tool was running`
             : fallbackErrorMessage,
           errorCode,
@@ -1440,6 +1472,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         : null;
       const errorMessage = promptBlockedReason
         ? `Claude prompt was blocked by a UserPromptSubmit hook: ${promptBlockedReason}`
+        : failed && toolLoopStop
+        // The loop guard outranks the CLI's own result text: when the tracker
+        // stopped the run, the plain loop reason is the actionable message.
+        ? describeToolLoopStop(toolLoopStop)
         : failed
         ? describeClaudeFailure(parsed) ?? `Claude exited with code ${proc.exitCode ?? -1}`
         : null;
@@ -1455,6 +1491,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         !loginMeta.requiresLogin &&
         !clearSessionForMaxTurns &&
         !poisonedPreviousMessageId &&
+        !toolLoopStop &&
         isClaudeProviderQuotaError({
           parsed,
           stdout: proc.stdout,
@@ -1467,6 +1504,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         !clearSessionForMaxTurns &&
         !poisonedPreviousMessageId &&
         !providerQuota &&
+        !toolLoopStop &&
         isClaudeTransientUpstreamError({
           parsed,
           stdout: proc.stdout,
@@ -1525,7 +1563,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             resetAt: reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore,
           })
         : null;
-      const resolvedErrorCode = proc.errorCode
+      const resolvedErrorCode = failed && toolLoopStop
+        ? "claude_tool_loop"
+        : proc.errorCode
         // Forward the transport-level error code from the run-disposition seam
         // first. A lost duplex control channel surfaces the typed
         // `duplex_channel_lost` code before any provider classification.
