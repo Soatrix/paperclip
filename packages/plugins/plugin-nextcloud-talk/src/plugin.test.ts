@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { AgentSessionEvent, PluginContext } from "@paperclipai/plugin-sdk";
+import { InvocationScopeDeniedError, type AgentSessionEvent, type PluginContext } from "@paperclipai/plugin-sdk";
 import { botRequest, parseTalkMessage } from "./talk.js";
 import { createTalkBridge } from "./worker.js";
 
@@ -42,11 +42,11 @@ function delivery({ id = "7", sender = "dan", text = "{mention-user1}, are you h
   };
 }
 
-function setup(config: Record<string, unknown> = {}) {
+function setup(config: Record<string, unknown> | null = {}) {
   const started: Array<{ agent: string; prompt: string; end: (event: Partial<AgentSessionEvent>) => void }> = [];
   const talk: Array<{ url: string; body: Record<string, unknown> }> = [];
   const open = new Set<string>();
-  const state = { startError: null as Error | null, secretReads: 0 };
+  const state = { startError: null as Error | null, configError: null as Error | null, secretReads: 0 };
   const agents = [
     { id: "a1", name: "Kira (KM)", status: "idle" },
     { id: "a2", name: "Paige (PC)", status: "idle" },
@@ -55,11 +55,14 @@ function setup(config: Record<string, unknown> = {}) {
   ];
   const ctx = {
     logger: { info() {}, warn() {}, error() {}, debug() {} },
-    companies: { list: async () => [{ id: "unconfigured" }, { id: "c1" }] },
+    companies: { list: async () => [{ id: "unconfigured" }, { id: "c1" }, { id: "unconfigured-too" }] },
     config: {
-      get: async (id: string) => id === "c1"
-        ? { nextcloudUrl: "https://cloud.example.com/", botSecret: { type: "secret_ref", secretId: "x" }, trustedUsers: ["dan"], accountPrefix: "agent-", ...config }
-        : {},
+      get: async (id: string) => {
+        if (state.configError) throw state.configError;
+        // The host refuses companies without saved settings, because a webhook belongs to no company.
+        if (id !== "c1" || !config) throw new InvocationScopeDeniedError("plugin", "config.get", "company context is required");
+        return { nextcloudUrl: "https://cloud.example.com/", botSecret: { type: "secret_ref", secretId: "x" }, trustedUsers: ["dan"], accountPrefix: "agent-", ...config };
+      },
     },
     secrets: { resolve: async () => { state.secretReads += 1; return SECRET; } },
     http: {
@@ -127,6 +130,13 @@ describe("Nextcloud Talk mentions", () => {
     const bridge = setup();
     await expect(bridge.send({ mentions: kira, secret: "wrong" })).rejects.toThrow(/signature/);
     expect(bridge.started).toEqual([]);
+  });
+
+  it("reports a failed delivery when it cannot read any settings", async () => {
+    await expect(setup(null).send({ mentions: kira })).rejects.toThrow(/company context/);
+    const bridge = setup();
+    bridge.state.configError = new Error("timed out");
+    await expect(bridge.send({ mentions: kira })).rejects.toThrow("timed out");
   });
 
   it("wakes an agent once for a repeated delivery, and again for a new message", async () => {
