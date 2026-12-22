@@ -142,10 +142,12 @@ test("plan approval hands the preserved revision to an assigned project task", a
     expect(task.projectId).toBeTruthy();
     expect(task.assigneeAgentId).toBe(f.agent.id);
     // Task completion is reported by one server notice; no completion turn runs.
+    // System notices render as role="status" with a fixed "System notice"
+    // accessible name, so filter the notice by its body text.
     await expect(
-      page.getByRole("article", {
-        name: new RegExp(`Task ${task.identifier}.*finished\\.`),
-      }),
+      page
+        .getByRole("status", { name: "System notice" })
+        .filter({ hasText: new RegExp(`Task ${task.identifier}.*finished\\.`) }),
     ).toHaveCount(1);
     const plan = await json(
       await request.get(`/api/issues/${task.id}/documents/plan`),
