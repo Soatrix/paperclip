@@ -1,5 +1,6 @@
 import {
   definePlugin,
+  PLUGIN_RPC_ERROR_CODES,
   runWorker,
   type Agent,
   type AgentSessionEvent,
@@ -66,8 +67,19 @@ export function createTalkBridge(ctx: PluginContext) {
   /** Finds the company whose bot secret signed this message and which trusts its sender. */
   async function settingsFor(message: TalkMessage, input: PluginWebhookInput): Promise<Settings | null> {
     let refused = false;
+    let configured = false;
+    let denied: unknown;
     for (const company of await ctx.companies.list()) {
-      const config = await ctx.config.get(company.id);
+      let config: Record<string, unknown>;
+      try {
+        config = await ctx.config.get(company.id);
+      } catch (error) {
+        // Paperclip refuses this for every company that has no settings for this plugin.
+        if ((error as { code?: unknown }).code !== PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED) throw error;
+        denied = error;
+        continue;
+      }
+      configured = true;
       const trusted = Array.isArray(config.trustedUsers) ? config.trustedUsers : [];
       // Secret reads are rate limited, so look at the sender first.
       if (!config.botSecret || !config.nextcloudUrl || !trusted.includes(message.senderId)) continue;
@@ -90,6 +102,7 @@ export function createTalkBridge(ctx: PluginContext) {
     }
     // Paperclip lists this as a failed delivery, which shows a wrong secret to the operator.
     if (refused) throw new Error("The signature does not match the bot secret.");
+    if (denied && !configured) throw denied;
     return null;
   }
 
