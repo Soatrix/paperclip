@@ -403,12 +403,12 @@ import { verifyRetainedMaintenanceNoLaunch } from "./native-maintenance-no-launc
 import { issueRecoveryActionService } from "../issue-recovery-actions.js";
 import { emitTerminalRunFailure, isNewTerminalRunFailure } from "../run-failure-report.js";
 import {
-  REMOTE_RECOVERY_MARKER_READ_SCRIPT, REMOTE_RECOVERY_PROCESS_CHECK_SCRIPT,
+  REMOTE_RECOVERY_MARKER_READ_SCRIPT, REMOTE_RECOVERY_PROCESS_CHECK_SCRIPT, REMOTE_RUNNER_RECOVERY_ERROR_CODE,
   REMOTE_RUNNER_EXIT_EVIDENCE_SCRIPT, RemoteRunnerRecoveryError, attachRemoteRunnerRecoveryDiagnostic, boundRemoteRunnerExitEvidence,
   describeExitedRemoteRunner, describeExitedRemoteRunnerReason, diagnosticMatchesSettledRunnerExit,
-  exitedRunnerRequestedFreshBootstrap, readRemoteRunnerRecoveryError, remoteRecoveryProbeReason,
+  exitedRunnerRequestedFreshBootstrap, formatRemoteRunnerRecoveryLabel, readRemoteRunnerRecoveryError, remoteRecoveryProbeReason,
   runnerStateAllowsFreshStart, runnerStateMatchesSettledExitPolicy, runnerStateRequestsFreshBootstrap,
-  type SettledRemoteRunnerExitPolicy,
+  type RemoteRunnerRecoveryDiagnostic, type SettledRemoteRunnerExitPolicy,
 } from "./remote-runner-recovery-diagnostics.js";
 import {
   classifyNativeAttachmentStagingRefusal,
@@ -9843,6 +9843,28 @@ export function shouldFastPathWarmControllerRestore(input: {
     && input.existingIdentity.runId === input.retainedRunId;
 }
 
+export function shouldFastPathBrandNewWarmControllerRestore(input: {
+  brandNewNativeSession?: boolean;
+  runnerExecutionTarget?: AdapterExecutionTarget | null;
+  retiredContinuityBreak: boolean;
+  retainedRunId: string | undefined;
+  unconnected: unknown;
+  existingIdentity: Record<string, unknown> | null;
+  existingBackupIdentity: Record<string, unknown> | null;
+  hasLocalCheckpoint: boolean;
+}): boolean {
+  return (
+    input.brandNewNativeSession === true &&
+    input.runnerExecutionTarget?.kind === "remote" &&
+    !input.retiredContinuityBreak &&
+    !input.retainedRunId &&
+    !input.unconnected &&
+    input.existingIdentity === null &&
+    input.existingBackupIdentity === null &&
+    !input.hasLocalCheckpoint
+  );
+}
+
 /** Materialize opaque controller state before ordinary warm admission reads it.
  * A retained owner or server checkpoint identifies the last completed run;
  * the original external marker can precede several in-process warm turns. */
@@ -9851,11 +9873,14 @@ async function restoreWarmRunnerdController(input: {
   runnerExecutionTarget?: AdapterExecutionTarget | null;
   restartRecovery?: NativeRestartRecoveryClaim;
   ignoreWarmOwner?: boolean;
+  brandNewNativeSession?: boolean;
 }): Promise<void> {
   if (input.restartRecovery || input.runnerExecutionTarget?.kind !== "remote" ||
       input.execution.session.lifecyclePolicy.mode !== "warm") return;
   const root = scopedRunnerdStateRoot(input.execution);
   const retiredContinuityBreak = hasRetiredSessionContinuityBreak(root, input.execution);
+  const initialRetainedRunId = idleWarmNativeSessionOwnerRunId(input);
+  const existingIdentity = readRunnerdDurableIdentity(root);
   // Fast-path an active in-memory warm owner reusing a proven resumed sandbox
   // when the durable identity on disk already matches that owner. Retaining
   // that owner makes the checkpoint restore steps below no-ops; if a resumed
@@ -9865,8 +9890,24 @@ async function restoreWarmRunnerdController(input: {
     execution: input.execution,
     runnerExecutionTarget: input.runnerExecutionTarget,
     retiredContinuityBreak,
-    retainedRunId: idleWarmNativeSessionOwnerRunId(input),
-    existingIdentity: readRunnerdDurableIdentity(root),
+    retainedRunId: initialRetainedRunId,
+    existingIdentity,
+  })) {
+    return;
+  }
+  const unconnected = readUnconnectedSameRunContinuationControl(root, input.execution);
+  // A freshly minted session ID with no prior run, no retained owner, and no
+  // local identity/checkpoint cannot have a durable harness backup or prior
+  // controller projection; skip the two no-op DB/S3 restore round-trips.
+  if (shouldFastPathBrandNewWarmControllerRestore({
+    brandNewNativeSession: input.brandNewNativeSession,
+    runnerExecutionTarget: input.runnerExecutionTarget,
+    retiredContinuityBreak,
+    retainedRunId: initialRetainedRunId,
+    unconnected,
+    existingIdentity,
+    existingBackupIdentity: existingIdentity ? null : readRunnerdDurableIdentity(root, true),
+    hasLocalCheckpoint: existsSync(nativeSessionCheckpointPath(input.execution)),
   })) {
     return;
   }
@@ -9876,7 +9917,6 @@ async function restoreWarmRunnerdController(input: {
   // [] / [run.attach] continuation rollbacks and connected same-run warm
   // retries, download the durable harness backup first and then return before
   // predecessor controller projections can overwrite current-run state.
-  const unconnected = readUnconnectedSameRunContinuationControl(root, input.execution);
   if (!retiredContinuityBreak && !unconnected?.replacementBootstrap) {
     await restoreDurableHarnessForExecution(input.db, input.execution, root);
   }
@@ -11259,6 +11299,60 @@ const RUNNER_PROVIDER_SESSION_CLOSED = "provider_session_closed";
 
 export const NATIVE_HARNESS_STATE_MISMATCH = "runner_harness_state_mismatch";
 
+function formatRemoteRunnerRecoverySummary(diagnostic: RemoteRunnerRecoveryDiagnostic): string {
+  const parts = [formatRemoteRunnerRecoveryLabel(diagnostic)];
+  const lastDiagnostic = diagnostic.runnerDiagnostics?.at(-1)?.trim();
+  if (lastDiagnostic) {
+    parts.push(redactSensitiveText(lastDiagnostic).replaceAll(/[\r\n]+/g, " ").slice(0, 200));
+  }
+  return parts.join(" ");
+}
+
+function collectUnprovenCauseMessages(cause: unknown, reason: string | undefined): string {
+  const seen = new Set<object>();
+  const messages: string[] = [];
+  let cursor = cause;
+  for (let depth = 0; depth < 5 && cursor !== undefined && cursor !== null; depth++) {
+    const raw =
+      cursor instanceof Error
+        ? cursor.message
+        : typeof cursor === "string"
+          ? cursor
+          : "";
+    const cleaned = redactSensitiveText(raw).replaceAll(/[\r\n]+/g, " ").trim();
+    if (cleaned && cleaned !== REMOTE_RUNNER_RECOVERY_ERROR_CODE && !messages.some(entry => entry.includes(cleaned))) {
+      messages.push(cleaned);
+    }
+    if (typeof cursor !== "object" || seen.has(cursor)) break;
+    seen.add(cursor);
+    cursor = (cursor as { cause?: unknown }).cause;
+  }
+  const fallbackReason = typeof reason === "string"
+    ? redactSensitiveText(reason).replaceAll(/[\r\n]+/g, " ").trim()
+    : "";
+  if (
+    messages.length === 0 &&
+    fallbackReason &&
+    fallbackReason !== REMOTE_RUNNER_RECOVERY_ERROR_CODE
+  ) {
+    messages.push(fallbackReason);
+  }
+  return messages.join("; ").slice(0, 400);
+}
+
+function formatRemoteWarmSessionUnprovenDetail(
+  cause: unknown,
+  reason: string | undefined,
+  diagnostic: RemoteRunnerRecoveryDiagnostic | null,
+): string {
+  const diagnosticSummary = diagnostic ? formatRemoteRunnerRecoverySummary(diagnostic) : "";
+  const causeText = collectUnprovenCauseMessages(cause, reason);
+  const parts: string[] = [];
+  if (diagnosticSummary) parts.push(`[${diagnosticSummary}]`);
+  if (causeText) parts.push(causeText);
+  return redactSensitiveText(parts.join(" ")).trim();
+}
+
 /**
  * Builds the error thrown when `remoteWarmRecovery` fails to adopt the idle
  * warm Runner (`recoverSession` returned `{ recovered: false }`).
@@ -11279,21 +11373,28 @@ export function createRemoteWarmSessionUnprovenError(
     : typeof recovered?.reason === "string" && recovered.reason.trim()
       ? new Error(recovered.reason.trim())
       : undefined;
+  const diagnostic = readRemoteRunnerRecoveryError(cause);
+  const detail = formatRemoteWarmSessionUnprovenDetail(cause, recovered?.reason, diagnostic);
   const refusal = new Error(
-    "runner_state_identity_mismatch: remote_warm_session_unproven",
+    detail
+      ? `runner_state_identity_mismatch: remote_warm_session_unproven: ${detail}`
+      : "runner_state_identity_mismatch: remote_warm_session_unproven",
     cause !== undefined ? { cause } : undefined,
   );
+  let result: Error;
   if (!recovery.portableSourceTaskId && recovery.remote.providerLeaseId) {
-    return new NativePredecessorRetirementUnprovenError(
+    result = new NativePredecessorRetirementUnprovenError(
       recovery.identity.runId ?? null,
       recovery.remote.providerLeaseId,
       refusal,
     );
+  } else if (recovered?.failureClass === "provider_state_incompatible") {
+    result = new NativeProviderStateIncompatibleError(refusal.message, { cause: refusal });
+  } else {
+    result = refusal;
   }
-  if (recovered?.failureClass === "provider_state_incompatible") {
-    return new NativeProviderStateIncompatibleError(refusal.message, { cause: refusal });
-  }
-  return refusal;
+  if (diagnostic) attachRemoteRunnerRecoveryDiagnostic(result, diagnostic);
+  return result;
 }
 const PERMANENT_HARNESS_STATE_MISMATCH_REASONS = new Set([
   "backup_without_reusable_lease",
@@ -11668,7 +11769,8 @@ function classifyNativeSessionFailure(
     return "native_event_replay_conflict";
   }
   if (
-    /native_runner_process_exited|runnerd exited|runner process failed/i.test(
+    !/\brunner_process_termination_unconfirmed\b/i.test(message) &&
+    /native_runner_process_exited|runnerd exited|runnerd? process failed/i.test(
       message,
     )
   ) {
@@ -12929,6 +13031,8 @@ export async function executePaperclipNativeSession(input: {
   /** Private server preparation proof; never persisted or accepted from a tool. */
   preparedExecutionAdmission?: NativePreparedExecutionAdmission;
   runnerInstanceId: string;
+  /** True when runtime selection minted a brand-new native session with no prior run. */
+  brandNewNativeSession?: boolean;
   /** Trusted task identity from the heartbeat orchestration. */
   conversationMode?: boolean;
   /** Configured total turn bound; zero/unset is unlimited. */
@@ -13380,6 +13484,8 @@ export function partitionProviderPerformanceSpans(
 const ACPX_BOOTSTRAP_TIMING_SPAN_NAMES = new Set([
   "acpx.verify_installation",
   "acpx.sandbox",
+  "acpx.credential",
+  "acpx.configuration",
   "acpx.command_and_bridge",
   "acpx.spawn",
   "acpx.initialize",
