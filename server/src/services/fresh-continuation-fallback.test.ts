@@ -379,9 +379,11 @@ suite("fresh-continuation fallback", () => {
       errorCode: "server_shutdown_interrupted", error: "Interrupted by graceful server shutdown (SIGTERM)", hold: "none" });
     const settledAt = new Date(Date.now() - 2 * 60_000);
     await db.update(issues).set({ blockedTransitionAt: settledAt }).where(eq(issues.id, settledBlocked.issueId));
+    // The settled holds measured in production carry returnOwnerAgentId: null
+    // (the original owner was gone), so the restart must not depend on it.
     const [hold] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: settledBlocked.issueId,
       kind: "active_run_watchdog", status: "resolved", outcome: "blocked", resolvedAt: settledAt,
-      ownerType: "board", returnOwnerAgentId: agentId, cause: "legacy_execution_requires_reconciliation",
+      ownerType: "board", returnOwnerAgentId: null, cause: "legacy_execution_requires_reconciliation",
       fingerprint: `legacy-execution:${settledBlocked.runId}`, nextAction: "Press Retry to continue the task in a fresh run.",
       createdAt: new Date(Date.now() - 30 * 60_000), maxAttempts: 3,
       evidence: { runId: settledBlocked.runId, originalFailureCode: "server_shutdown_interrupted",

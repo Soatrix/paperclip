@@ -774,10 +774,16 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
       // execution gate's own predicate) refuses every queued wake: claiming
       // and waking here would only churn activity and refusals. The task
       // waits on the hold's settlement, which the disposition pass continues
-      // automatically from saved work.
-      sql`not exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
+      // automatically from saved work. Only a resolved hold hides a task:
+      // with an active hold the rules above decide, as the facts' !action
+      // guard does, so a stranded task under an active hold is still repaired.
+      sql`(not exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
         and issue_recovery_actions.source_issue_id = ${issues.id}
-        and ${effectiveReconciliationHoldPredicate()})`,
+        and issue_recovery_actions.status = 'resolved'
+        and ${effectiveReconciliationHoldPredicate()})
+        or exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
+        and issue_recovery_actions.source_issue_id = ${issues.id}
+        and issue_recovery_actions.status in ('active', 'escalated')))`,
       // An assignee that cannot take work (paused, being set up, held) is
       // its own wait; the predicate names it when anything else asks.
       sql`exists (select 1 from agents a where a.id = ${issues.assigneeAgentId} and a.company_id = ${issues.companyId}
