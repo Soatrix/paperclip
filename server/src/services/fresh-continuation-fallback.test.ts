@@ -367,6 +367,62 @@ suite("fresh-continuation fallback", () => {
     await expectOneFreshSuccessor(f);
   }, 60_000);
 
+  // Staging, 2026-12-22 (SOAA-891/933): the disposition settled a
+  // deploy-interrupted legacy run into a resolved no-replay record and blocked
+  // the task in the same transaction. An interrupted run writes no block
+  // receipt and the block lands minutes after the hold was created, so the
+  // fallback read the block as another decision's and re-parked the task for a
+  // person every hour while the execution gate refused every wake. The
+  // settle's own timestamp proves the hold set the block.
+  it("continues a task the disposition settle-blocked without a block receipt, and keeps a person's later block", async () => {
+    const settledBlocked = await unfinishedRun({ runtime: "legacy", status: "interrupted",
+      errorCode: "server_shutdown_interrupted", error: "Interrupted by graceful server shutdown (SIGTERM)", hold: "none" });
+    const settledAt = new Date(Date.now() - 2 * 60_000);
+    await db.update(issues).set({ blockedTransitionAt: settledAt }).where(eq(issues.id, settledBlocked.issueId));
+    // The settled holds measured in production carry returnOwnerAgentId: null
+    // (the original owner was gone), so the restart must not depend on it.
+    const [hold] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: settledBlocked.issueId,
+      kind: "active_run_watchdog", status: "resolved", outcome: "blocked", resolvedAt: settledAt,
+      ownerType: "board", returnOwnerAgentId: null, cause: "legacy_execution_requires_reconciliation",
+      fingerprint: `legacy-execution:${settledBlocked.runId}`, nextAction: "Press Retry to continue the task in a fresh run.",
+      createdAt: new Date(Date.now() - 30 * 60_000), maxAttempts: 3,
+      evidence: { runId: settledBlocked.runId, originalFailureCode: "server_shutdown_interrupted",
+        automaticRecovery: { policy: "preserve_without_replay_v1", runId: settledBlocked.runId, replay: "blocked",
+          actionOutcome: "unknown", recordedAt: settledAt.toISOString() } } }).returning();
+
+    const recorded = await continueHeldExecutions(db, new Date());
+    expect(recorded).toMatchObject({ continued: 1 });
+    expect(await issue(settledBlocked.issueId)).toMatchObject({ status: "todo" });
+    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold!.id)))[0])
+      .toMatchObject({ status: "resolved", outcome: "restored",
+        evidence: { freshContinuation: { sourceRunId: settledBlocked.runId }, continuationDelivery: "pending" } });
+    // Protection against running work twice: a second call adds nothing.
+    expect(await ensureFreshContinuation(db, { companyId, runId: settledBlocked.runId, trigger: "held_recovery" }))
+      .toMatchObject({ kind: "already_continued" });
+    expect(await continueHeldExecutions(db, new Date())).toMatchObject({ continued: 0 });
+
+    // A block a person owns (a status decision, or set well after the settle)
+    // is never the hold's, and stays.
+    for (const block of [
+      { lastStatusDecisionId: randomUUID(), blockedTransitionAt: settledAt },
+      { lastStatusDecisionId: null, blockedTransitionAt: new Date(Date.now() - 24 * 60 * 60_000) },
+    ]) {
+      const personBlocked = await unfinishedRun({ runtime: "legacy", status: "interrupted",
+        errorCode: "server_shutdown_interrupted", error: "Interrupted by graceful server shutdown (SIGTERM)", hold: "none" });
+      await db.update(issues).set({ ...block }).where(eq(issues.id, personBlocked.issueId));
+      await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: personBlocked.issueId,
+        kind: "active_run_watchdog", status: "resolved", outcome: "blocked", resolvedAt: settledAt,
+        ownerType: "board", returnOwnerAgentId: agentId, cause: "legacy_execution_requires_reconciliation",
+        fingerprint: `legacy-execution:${personBlocked.runId}`, nextAction: "Press Retry to continue the task in a fresh run.",
+        createdAt: new Date(Date.now() - 30 * 60_000), maxAttempts: 3,
+        evidence: { runId: personBlocked.runId, originalFailureCode: "server_shutdown_interrupted",
+          automaticRecovery: { policy: "preserve_without_replay_v1", runId: personBlocked.runId, replay: "blocked",
+            actionOutcome: "unknown", recordedAt: settledAt.toISOString() } } });
+      expect(await continueHeldExecutions(db, new Date())).toMatchObject({ continued: 0 });
+      expect(await issue(personBlocked.issueId)).toMatchObject({ status: "blocked" });
+    }
+  }, 60_000);
+
   /** A held record from an older release (settled blocked), its source run ended `ageMs` ago with `errorCode`. */
   async function heldBacklog(errorCode: string, ageMs: number) {
     const f = await unfinishedRun({ runtime: "native", errorCode, hold: "settled_blocked" });

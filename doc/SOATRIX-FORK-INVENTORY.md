@@ -183,6 +183,26 @@ writing one here.
   `issue_continuation_waiting_on_review` and the signoff flow stalls
   (e2e regression: `signoff-policy.spec.ts` "changes requested: reviewer
   bounces back to executor"). Tests: `run-dispatch/domain/policy.test.ts`.
+- A deploy-interrupted task that the automatic disposition settled into a
+  no-replay record (`automaticRecovery.replay = blocked`) restarts
+  automatically when nothing unsafe is outstanding. The settle blocks the task
+  in the same transaction that resolves the hold and writes no block receipt
+  for an interrupted legacy run, so the fresh-continuation fallback's
+  person-owned gate mis-read the settle's own block as a person's decision
+  (`blocked_by_another_decision`) and re-parked the task every hour; and the
+  assigned-work sweep claimed the task and enqueued wakes the execution gate
+  refused on every backoff. The fallback now recognizes the settle-recorded
+  block in `holdOwnsBlockedStatus` (no status decision, block timestamp within
+  a minute of the settle's own `recordedAt`), continues from saved work, and
+  settles the hold so the gate stops refusing; the sweep's suspect list
+  excludes tasks a resolved reconciliation hold still blocks (the same
+  predicate the gate checks), so the claim-and-refusal churn is gone. A
+  person's later block (a status decision, or a block that predates the
+  settle's record) still parks the task for its owner, and the active-hold
+  repair path is unchanged. Double-run protection is untouched: the fallback
+  stays idempotent per source run, respects the successor, hourly and
+  consecutive caps, and always starts a fresh run, never a replay. Tests:
+  `assigned-work-invariant.test.ts`, `fresh-continuation-fallback.test.ts`.
 
 ### Agent-to-agent interrupts
 - An agent can post a comment with `interrupt: true` to stop another agent's

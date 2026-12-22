@@ -34,17 +34,27 @@ export function holdOwnsBlockedStatus(
   issue: Pick<typeof issues.$inferSelect, "id" | "status" | "statusVersion" | "lastStatusDecisionId" | "blockedTransitionAt">,
   run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "finishedAt">,
 ): boolean {
+  if (issue.status !== "blocked") return false;
   const block = nativeWorkspaceFinalizationBlockSchema.safeParse(action.evidence.workspaceFinalizationBlock);
   // A native no-replay hold records the Blocked status version its run's failure set.
   const failureBlock = object(action.evidence.nativeFailureBlock);
   const blockedAt = issue.blockedTransitionAt?.getTime();
-  return issue.status === "blocked" && (block.success
-    ? block.data.issueId === issue.id && block.data.runId === run.id
-      && block.data.statusVersion === Number(issue.statusVersion) && block.data.priorDecisionId === issue.lastStatusDecisionId
-    : action.evidence.nativeFailureBlock !== undefined
-      ? failureBlock.runId === run.id && failureBlock.statusVersion === Number(issue.statusVersion)
-      : action.evidence.workspaceFinalizationBlock === undefined && issue.lastStatusDecisionId === null && blockedAt !== undefined
-        && run.finishedAt !== null && blockedAt >= run.finishedAt.getTime() - 1_000 && blockedAt <= action.createdAt.getTime() + 60_000);
+  if (block.success)
+    return block.data.issueId === issue.id && block.data.runId === run.id
+      && block.data.statusVersion === Number(issue.statusVersion) && block.data.priorDecisionId === issue.lastStatusDecisionId;
+  if (action.evidence.nativeFailureBlock !== undefined)
+    return failureBlock.runId === run.id && failureBlock.statusVersion === Number(issue.statusVersion);
+  if (action.evidence.workspaceFinalizationBlock !== undefined || issue.lastStatusDecisionId !== null
+    || blockedAt === undefined || run.finishedAt === null) return false;
+  if (blockedAt >= run.finishedAt.getTime() - 1_000 && blockedAt <= action.createdAt.getTime() + 60_000) return true;
+  // The automatic disposition settled this run into a no-replay record and
+  // blocked the task in the same transaction. An interrupted run writes no
+  // block receipt, and the block lands after this hold was created, so the
+  // settle's own recorded timestamp is the proof that this hold set it. A
+  // person's later block carries a status decision and never matches.
+  const settledAt = Date.parse(String(object(action.evidence.automaticRecovery).recordedAt ?? ""));
+  return object(action.evidence.automaticRecovery).replay === "blocked"
+    && Number.isFinite(settledAt) && Math.abs(blockedAt - settledAt) <= 60_000;
 }
 
 const RESTORABLE_PRIOR_STATUSES = new Set(["backlog", "todo", "in_progress", "in_review"]);
