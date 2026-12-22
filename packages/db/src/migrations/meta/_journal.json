@@ -4012,6 +4012,13 @@
       "when": 1797870873850,
       "tag": "0576_wise_frightful_four",
       "breakpoints": true
+    },
+    {
+      "idx": 577,
+      "version": "7",
+      "when": 1797955150635,
+      "tag": "0577_narrow_jasper_sitwell",
+      "breakpoints": true
     }
   ]
 }

@@ -311,7 +311,10 @@ export async function existingChatCompletionReply(tx: Connection, runId: string,
     if (!row || row.source?.id !== issueId || row.handoff.agentId !== run.agentId || !current(row)) throw new Error("chat_completion_superseded");
     if (row.delivery.responseCommentId) {
       const [comment] = await tx.select().from(issueComments).where(and(eq(issueComments.id, row.delivery.responseCommentId), eq(issueComments.issueId, issueId)));
-      if (comment) return comment;
+      // Only this run's own committed reply adopts. A server notice that expiry
+      // settled the delivery to is not this run's presentation: the reply stays
+      // superseded instead of recording the notice as the run's response.
+      if (comment && comment.createdByRunId === runId) return comment;
     }
     if (row.delivery.status !== "queued" || row.delivery.targetRunId !== runId) throw new Error("chat_completion_superseded");
   }

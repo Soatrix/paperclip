@@ -512,12 +512,6 @@
       "measuredMs": 23689
     },
     {
-      "path": "server/src/services/native-runtime/agent-chat-response-recovery.test.ts",
-      "category": "recovery-idle-maintenance-soak",
-      "reason": "Real-clock recovery, census, idle-quietness, retention, deadline, or background-work soak (22.3s in run 45238253588)",
-      "measuredMs": 22254
-    },
-    {
       "path": "server/src/services/native-runtime/external-chat-wait-part-2.integration.test.ts",
       "category": "restart-lease-soak",
       "reason": "Native external-chat response wait integration soak part 2 (split from external-chat-wait.integration.test.ts)",
