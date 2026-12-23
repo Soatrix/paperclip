@@ -35,7 +35,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-full-test-${{ github.ref }}
+  # Key the group on the commit under test, not the ref. Every merge to
+  # master fires one workflow_run run here; on that event github.ref is
+  # always refs/heads/master, so a ref-keyed group lets each new merge
+  # cancel the previous commit's still-running multi-hour suite, and the
+  # full suite never completes while merges are frequent. With a
+  # head_sha-keyed group each commit's suite runs to its own conclusion,
+  # while duplicates of the same commit (GitHub also delivers a spurious
+  # workflow_run event when the cache writer starts, before it completes)
+  # still supersede each other through cancel-in-progress.
+  group: nightly-full-test-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 
 env:

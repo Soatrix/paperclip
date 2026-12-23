@@ -117,6 +117,39 @@ test('nightly workflow follows the cache writer instead of running on push', () 
   );
 });
 
+test('nightly concurrency group keys on the commit, not the ref', () => {
+  // On a workflow_run event github.ref is always refs/heads/master, so a
+  // ref-keyed concurrency group makes every merge to master cancel the
+  // previous commit's still-running multi-hour suite — with frequent merges
+  // the full suite can never complete and its pass/fail counts never land.
+  // The group must key on the commit under test (the triggering run's
+  // head_sha, falling back to github.sha for schedule/dispatch runs) so
+  // each commit's suite runs to its own conclusion, while cancel-in-progress
+  // still lets duplicates of the same commit supersede each other.
+  const nightly = loadWorkflows().parsed.get('nightly.yml');
+  const group = nightly?.concurrency?.group;
+  assert.equal(
+    nightly?.concurrency?.['cancel-in-progress'],
+    true,
+    'nightly.yml must keep cancel-in-progress so duplicate runs of the same commit supersede each other',
+  );
+  assert.match(
+    String(group),
+    /github\.event\.workflow_run\.head_sha/,
+    'the concurrency group must key on the triggering run head SHA on workflow_run events',
+  );
+  assert.match(
+    String(group),
+    /\|\|\s*github\.sha/,
+    'the concurrency group must fall back to github.sha for schedule and workflow_dispatch runs',
+  );
+  assert.doesNotMatch(
+    String(group),
+    /github\.ref/,
+    'the concurrency group must not key on github.ref: on workflow_run events it is always refs/heads/master, so each merge would cancel the previous commit in-progress suite',
+  );
+});
+
 test('nightly workflow runs the full suite on this fork only', () => {
   const nightly = loadWorkflows().parsed.get('nightly.yml');
   const job = nightly?.jobs?.nightly_tests;
