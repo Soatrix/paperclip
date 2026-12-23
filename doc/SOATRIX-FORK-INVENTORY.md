@@ -19,7 +19,8 @@ integrated upstream through `6dfa6a5952` (2026-12-22, 53 commits: the
 task-named `b412ef4716da` batch grew to 36 commits through `29bc22ddac`
 between task creation and merge, and 17 more commits landed through
 `6dfa6a5952` while the merge was in flight, plus fork master's own PR #82);
-this merge integrates upstream through `711bb82007` (2026-12-23, 50 commits).
+this merge integrates upstream through `711bb82007` (2026-12-23, 50 commits)
+and, re-fetched while in flight, through `ea82ca0d2e` (1 more commit).
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
