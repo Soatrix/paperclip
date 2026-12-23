@@ -251,8 +251,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WEBHOOK: ${{ secrets.EASYPANEL_DEPLOY_WEBHOOK }}
           DEPLOY_IMAGE: ${{ vars.EASYPANEL_DEPLOY_IMAGE }}
+          # "webhook" (default) asks EasyPanel to redeploy. "pull" stops after
+          # promotion: the production host watches the qualified tag itself.
+          DEPLOY_MODE: ${{ vars.SOATRIX_DEPLOY_MODE || 'webhook' }}
         run: |
           set -euo pipefail
+          [[ "$DEPLOY_MODE" == webhook || "$DEPLOY_MODE" == pull ]] || { echo "::error::SOATRIX_DEPLOY_MODE must be webhook or pull"; exit 1; }
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" == "$GITHUB_SHA" ]] || { echo "Superseded revision; skipping deployment"; exit 0; }
           runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/soatrix-paired-images.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq '.workflow_runs[].id')
           for id in $runs; do
@@ -276,6 +280,10 @@ jobs:
           # Promote runner first, then the server (the deployment entry point).
           promote "$runner" ghcr.io/soatrix/paperclip-runner:qualified
           promote "$server" ghcr.io/soatrix/paperclip:qualified
+          if [[ "$DEPLOY_MODE" == pull ]]; then
+            echo "Qualified image promoted; the production host pulls it. Verify the running commit at /api/health."
+            exit 0
+          fi
           [[ "$DEPLOY_IMAGE" == ghcr.io/soatrix/paperclip:qualified ]] || { echo "::error::Confirm EasyPanel uses ghcr.io/soatrix/paperclip:qualified (embedded runner) by setting EASYPANEL_DEPLOY_IMAGE"; exit 1; }
           [[ "$WEBHOOK" == https://* ]] || { echo "::error::Missing HTTPS deployment webhook"; exit 1; }
           code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 60 --proto '=https' --request POST "$WEBHOOK" 2>/dev/null) || { echo "::error::Webhook outcome unknown; inspect EasyPanel before retrying"; exit 1; }
