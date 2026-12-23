@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit SHA, branch, or tag to test (default: master)
+        description: 'Commit SHA, branch, or tag to test (default: master)'
         required: false
         type: string
 
@@ -49,18 +49,43 @@ jobs:
     env:
       PAPERCLIP_TEST_POSTGRES_ADMIN_URL: postgresql://paperclip_test:disposable_ci_only@127.0.0.1:5432/postgres
     steps:
+      - name: Resolve requested ref to a commit
+        id: resolve_ref
+        if: inputs.ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_REF: ${{ inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Resolve any branch, tag, or short SHA to the exact commit it names,
+          # so the checkout-identity check below compares SHA with SHA.
+          encoded="$(printf '%s' "$REQUESTED_REF" | jq -sRr @uri)"
+          if ! sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${encoded}" --jq .sha 2>/dev/null)"; then
+            echo "::error::Requested ref '${REQUESTED_REF}' did not resolve to a commit (use a full commit SHA, a branch, or a tag)"
+            exit 1
+          fi
+          echo "Resolved '${REQUESTED_REF}' to commit ${sha}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || 'master' }}
+          ref: ${{ steps.resolve_ref.outputs.sha || github.sha }}
           persist-credentials: false
 
       - name: Verify exact checkout identity
         shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ steps.resolve_ref.outputs.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${{ inputs.ref || github.sha }}"
-          printf 'Nightly checkout: %s\n' "$(git rev-parse HEAD)"
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+          printf 'Nightly checkout: %s\n' "$checked"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
