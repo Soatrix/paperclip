@@ -50,6 +50,18 @@ batch adds no migrations, retired-workflow or lock-content changes; six files
 `server/src/routes/openapi.ts`) were changed by both sides since the
 previous baseline and merged cleanly — an independent three-way re-merge of
 each reproduces the merge result exactly, so neither side lost a change.
+The next merge integrates upstream through `c2aba8ee88`
+(2026-12-23, 19 commits: the task-named `75b79afa95` batch of 12 plus 7
+commits that landed while the merge was in flight). The batch adds no
+migrations, retired-workflow or lock-content changes. Upstream split
+`AGENT_CHAT_DIRECTIVE` into an `AGENT_CHAT_DIRECTIVE_REFERENCE` constant and
+an `AGENT_CHAT_DIRECTIVE_TAIL` with a `renderAgentChatDirective` helper; the
+merge keeps that structure and the fork's grouped chat-completion notice
+wording in the tail paragraph. Thirteen files were changed by both sides
+since the previous baseline; twelve auto-merged and an independent three-way
+re-merge of each reproduces the merge result exactly, and
+`server/src/services/agent-conversations.ts` resolved by hand keeps both
+sides' changes.
 Upstream's storybook 11 bump (`8a325e74c5`) was deliberately not carried by
 the `ff3cdfe8a9` integration: it changed `pnpm-lock.yaml` without the
 reporting-lock proof renewal a fork merge must carry with it (upstream's own
