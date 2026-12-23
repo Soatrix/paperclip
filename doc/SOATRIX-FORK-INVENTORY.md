@@ -39,6 +39,17 @@ Upstream also trimmed its own rolling snapshot window (its
 `meta/0571_snapshot.json` became its `meta/0576_snapshot.json`, colliding
 with the fork's); the fork's snapshot set keeps its own `0571`/`0576` files,
 and upstream's journal entry is renumbered to fork idx 580.
+The next merge integrates upstream through `1c4e552be3`
+(2026-12-23, 11 commits: the task-named `4c226bbb67` batch plus two commits
+(`c0466e7b34`, `1c4e552be3`) that landed while the merge was in flight). The
+batch adds no migrations, retired-workflow or lock-content changes; six files
+(`packages/adapter-utils/src/server-utils.ts`,
+`packages/paperclip-runner/src/live/runnerd-codex-transport.ts`,
+`server/src/__tests__/dot-runner.test.ts`,
+`server/src/__tests__/openapi-routes.test.ts`, `server/src/app.ts`,
+`server/src/routes/openapi.ts`) were changed by both sides since the
+previous baseline and merged cleanly — an independent three-way re-merge of
+each reproduces the merge result exactly, so neither side lost a change.
 Upstream's storybook 11 bump (`8a325e74c5`) was deliberately not carried by
 the `ff3cdfe8a9` integration: it changed `pnpm-lock.yaml` without the
 reporting-lock proof renewal a fork merge must carry with it (upstream's own
