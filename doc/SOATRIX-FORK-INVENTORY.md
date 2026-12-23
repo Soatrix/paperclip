@@ -23,8 +23,11 @@ this merge integrates upstream through `711bb82007` (2026-12-23, 50 commits)
 and, re-fetched while in flight, through `ea82ca0d2e` (1 more commit); the
 next merge integrates upstream through `ff3cdfe8a9` (2026-12-23, 22 commits:
 the task-named `3c772f494c` batch plus one commit that landed while the merge
-was in flight); this merge integrates upstream through `f0579a6a74`
-(2026-12-23, 6 commits).
+was in flight); the next merge integrates upstream through `f0579a6a74`
+(2026-12-23, 6 commits); this merge integrates upstream through `043c3bdde5`
+(2026-12-23, 12 commits: the task-named `8dfbe4ea03` batch plus one commit that
+landed while the merge was in flight — the `f0579a6a74` merge had already
+carried the range's first 6 commits, so this merge completes it).
 That batch renumbers upstream's `0576_messy_celestials` to fork `0580` (fork
 numbers are append-only; its `client.ts` top-level-statements entry follows
 the new name — it builds `CREATE INDEX CONCURRENTLY`), and its snapshot lands
@@ -40,17 +43,21 @@ Upstream's storybook 11 bump (`8a325e74c5`) was deliberately not carried by
 the `ff3cdfe8a9` integration: it changed `pnpm-lock.yaml` without the
 reporting-lock proof renewal a fork merge must carry with it (upstream's own
 refresh had not merged by `ff3cdfe8a9`, so no upstream commit held both), and
-its seven files resolved to the reviewed master state (`1c7a5f302f`). This
-merge inherits upstream's refresh (`164b82bbf3`), which renewed that proof,
-so the bump is carried here: the seven files
+its seven files resolved to the reviewed master state (`1c7a5f302f`). The
+`f0579a6a74` merge (PR #97) took upstream's refresh (`164b82bbf3`), which
+renewed that proof, so the bump is carried from that merge on: the seven
+files
 (`packages/paperclip-runner/package.json`, `pnpm-lock.yaml`,
 `scripts/storybook-button-usage.mjs`, `scripts/storybook-button-usage.test.mjs`,
 `ui/package.json`, `ui/storybook/.storybook/storybook.lock`,
 `ui/storybook/map-tooling.test.ts`) hold the merged upstream commit's bytes
 again, and `lockfile-trust.mjs` admits the lock because every changed
-lock-content file matches `f0579a6a74` exactly. The `f0579a6a74` batch also
-bumps `actions/create-github-app-token` from v3.4.0 to v3.5.0; the fork
-applies it to the seven retired workflow copies
+lock-content file still matches `f0579a6a74` exactly (no commit through
+`043c3bdde5` touched a lock-content file, and the fork-only
+`packages/plugins/plugin-nextcloud-talk` has no lockfile importer and no
+external dependencies, so upstream's refreshed lockfile loses nothing). The
+`f0579a6a74` batch also bumps `actions/create-github-app-token` from v3.4.0
+to v3.5.0; the fork applies it to the seven retired workflow copies
 (`.github/retired-workflows/`), keeping `refresh-lockfile.yml`'s fork guard
 (`if: github.repository == 'paperclipai/paperclip'`).
 Until PR #74 the
