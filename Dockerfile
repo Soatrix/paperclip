@@ -483,19 +483,16 @@ COPY --link --chown=${USER_UID}:${USER_GID} --from=build /app/packages/paperclip
 # Same isolated Sentry install as production (see cloud-server-deps). NODE_PATH
 # alone would not satisfy ESM imports from the bundled server.
 COPY --link --chown=${USER_UID}:${USER_GID} --from=cloud-server-deps /app/.cloud-server-deps/node_modules /app/server/node_modules
-# Keep the Runner's ACPX provider root on the workspace store (see cloud-server-deps).
-RUN test ! -e /app/server/node_modules/.pnpm && test -d /app/node_modules/.pnpm \
-  || { echo "ERROR: /app/server/node_modules/.pnpm would make the Runner refuse ACPX providers from the workspace store" >&2; exit 1; }
-# Check the image's real runtime resolution, as an unrelated unprivileged
-# UID (managed deployments may remap the node user). Do not initialise the SDK
-# or send any telemetry during image builds.
-RUN cd /app/server/dist-runtime \
-  && gosu 65534:65534 node --input-type=module -e 'import assert from "node:assert/strict"; import { createRequire } from "node:module"; import { dirname, join } from "node:path"; import { existsSync, readFileSync } from "node:fs"; const require = createRequire("file:///app/server/dist-runtime/index.mjs"); const expected = require("../package.json").peerDependencies["@sentry/node"]; assert.ok(expected); let dir = dirname(require.resolve("@sentry/node")); for (;;) { const candidate = join(dir, "package.json"); if (existsSync(candidate)) { const pkg = JSON.parse(readFileSync(candidate, "utf8")); if (pkg.name === "@sentry/node") { assert.equal(pkg.version, expected); break; } } const parent = dirname(dir); assert.notEqual(parent, dir, "Sentry package manifest not found"); dir = parent; } const sdk = await import("@sentry/node"); assert.equal(typeof sdk.init, "function"); assert.equal(typeof sdk.captureException, "function"); console.log("Audited production Sentry SDK:", expected);'
 # Managed plugin workers start with tsx's loader from server/node_modules
 # (server/src/services/bundled-plugin-runtime.ts), `pnpm paperclipai ...` runs
 # the CLI source through that same tsx, and dangling links break module
-# resolution and Cloud package qualification. Run all three checks in a single
-# container invocation before writing `/out/paperclip-runner-build-inputs.json`.
+# resolution and Cloud package qualification. The Runner's ACPX provider root
+# must stay on the workspace store (see cloud-server-deps), and the isolated
+# Sentry install is audited at its real runtime resolution as an unrelated
+# unprivileged UID (managed deployments may remap the node user; the SDK is
+# never initialised and sends no telemetry during image builds). Run all five
+# checks in a single container invocation before writing
+# `/out/paperclip-runner-build-inputs.json`.
 RUN --mount=type=tmpfs,target=/tmp \
   set -eu; \
   ( \
@@ -504,6 +501,10 @@ RUN --mount=type=tmpfs,target=/tmp \
   ) & \
   links_pid=$!; \
   node --input-type=module -e 'const { createRequire } = await import("node:module"); const { spawnSync } = await import("node:child_process"); const { resolveBundledPluginRuntimeLoader } = await import("/app/server/dist/services/bundled-plugin-runtime.js"); resolveBundledPluginRuntimeLoader(); const require = createRequire(import.meta.url); const cmd = `${require("/app/package.json").scripts.paperclipai} --version`; const res = spawnSync("sh", ["-c", cmd], { cwd: "/app", stdio: "inherit" }); if (res.error) throw res.error; if (res.status !== 0) process.exit(res.status ?? 1);'; \
+  test ! -e /app/server/node_modules/.pnpm && test -d /app/node_modules/.pnpm \
+    || { echo "ERROR: /app/server/node_modules/.pnpm would make the Runner refuse ACPX providers from the workspace store" >&2; exit 1; }; \
+  cd /app/server/dist-runtime \
+    && gosu 65534:65534 node --input-type=module -e 'import assert from "node:assert/strict"; import { createRequire } from "node:module"; import { dirname, join } from "node:path"; import { existsSync, readFileSync } from "node:fs"; const require = createRequire("file:///app/server/dist-runtime/index.mjs"); const expected = require("../package.json").peerDependencies["@sentry/node"]; assert.ok(expected); let dir = dirname(require.resolve("@sentry/node")); for (;;) { const candidate = join(dir, "package.json"); if (existsSync(candidate)) { const pkg = JSON.parse(readFileSync(candidate, "utf8")); if (pkg.name === "@sentry/node") { assert.equal(pkg.version, expected); break; } } const parent = dirname(dir); assert.notEqual(parent, dir, "Sentry package manifest not found"); dir = parent; } const sdk = await import("@sentry/node"); assert.equal(typeof sdk.init, "function"); assert.equal(typeof sdk.captureException, "function"); console.log("Audited production Sentry SDK:", expected);'; \
   wait "$links_pid"; \
   mkdir -p /out; \
   cp -p /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json /out/paperclip-runner-build-inputs.json

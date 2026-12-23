@@ -169,6 +169,7 @@ it("executes the combined production-app-verify shell check and fails closed on 
       const outDir = path.join(root, "out");
       const binDir = path.join(root, "bin");
       mkdirSync(path.join(appDir, "server/dist/services"), { recursive: true });
+      mkdirSync(path.join(appDir, "server/dist-runtime"), { recursive: true });
       mkdirSync(path.join(appDir, "packages/paperclip-runner/node_modules/.cache"), { recursive: true });
       mkdirSync(path.join(appDir, "cli"), { recursive: true });
 
@@ -176,7 +177,10 @@ it("executes the combined production-app-verify shell check and fails closed on 
         path.join(appDir, "package.json"),
         JSON.stringify({ name: "paperclip", scripts: { paperclipai: `"${process.execPath}" cli/entry.mjs` } }),
       );
-      writeFileSync(path.join(appDir, "server/package.json"), JSON.stringify({ name: "@paperclipai/server" }));
+      writeFileSync(
+        path.join(appDir, "server/package.json"),
+        JSON.stringify({ name: "@paperclipai/server", peerDependencies: { "@sentry/node": "9.9.9" } }),
+      );
       writeFileSync(path.join(appDir, "server/dist/services/bundled-plugin-runtime.js"), loaderJs);
       writeFileSync(
         path.join(appDir, "cli/entry.mjs"),
@@ -185,6 +189,19 @@ it("executes the combined production-app-verify shell check and fails closed on 
       writeFileSync(
         path.join(appDir, "packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json"),
         '{"digest":"verified"}\n',
+      );
+
+      // The Sentry audit resolves the optional peer from the assembled server
+      // tree; a minimal real package stands in for the isolated install.
+      const sentryDir = path.join(appDir, "node_modules", "@sentry", "node");
+      mkdirSync(sentryDir, { recursive: true });
+      writeFileSync(
+        path.join(sentryDir, "package.json"),
+        JSON.stringify({ name: "@sentry/node", version: "9.9.9", type: "module", main: "index.mjs" }),
+      );
+      writeFileSync(
+        path.join(sentryDir, "index.mjs"),
+        "export const init = () => {};\nexport const captureException = () => {};\n",
       );
 
       if (!options.missingLoader) {
@@ -199,9 +216,20 @@ it("executes the combined production-app-verify shell check and fails closed on 
         symlinkSync("does-not-exist", path.join(appDir, "dangling-link"));
       }
 
-      let envPath = process.env.PATH ?? "";
+      // gosu may be absent on the host, and the fixture tree is not readable by
+      // uid 65534 anyway, so a shim that drops the user spec stands in for it.
+      mkdirSync(binDir, { recursive: true });
+      const gosuShim = path.join(binDir, "gosu");
+      writeFileSync(
+        gosuShim,
+        `#!${process.execPath}\n` +
+          `const { spawnSync } = require("node:child_process");\n` +
+          `const res = spawnSync(process.argv[2], process.argv.slice(3), { stdio: "inherit" });\n` +
+          `process.exit(res.status ?? 1);\n`,
+      );
+      chmodSync(gosuShim, 0o755);
+      let envPath = `${binDir}${path.delimiter}${process.env.PATH ?? ""}`;
       if (!hostFindSupportsXtype) {
-        mkdirSync(binDir, { recursive: true });
         const findShim = path.join(binDir, "find");
         writeFileSync(
           findShim,
@@ -219,7 +247,6 @@ it("executes the combined production-app-verify shell check and fails closed on 
             `walk(root);\n`,
         );
         chmodSync(findShim, 0o755);
-        envPath = `${binDir}${path.delimiter}${envPath}`;
       }
 
       const script = rawScript
@@ -228,6 +255,7 @@ it("executes the combined production-app-verify shell check and fails closed on 
         .replaceAll("/out", outDir);
       const result = spawnSync("sh", ["-c", script], {
         encoding: "utf8",
+        cwd: appDir,
         env: { ...process.env, PATH: envPath },
         timeout: 10_000,
       });
