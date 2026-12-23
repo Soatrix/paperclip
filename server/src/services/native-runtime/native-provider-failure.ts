@@ -384,7 +384,12 @@ export function createNativeProviderFailureObservation(
         if (provider.kind === "opencode" && event.sourceKind === "runner" &&
             event.eventType === "turn.failed" && event.turnId && event.payload.status === "failed") {
           const failure = record(event.payload.error);
-          if (failure.code === "opencode_server_exited" || failure.code === "opencode_event_stream_lost") {
+          // Upstream's stall reconciliation (#26804) fails a missed or retry-looped
+          // turn closed with these runner codes. Their diagnostics must survive this
+          // gate so the status arbiter can settle and retry the stalled turn; they
+          // still carry no provider recovery authority (no providerFailure fields).
+          if (failure.code === "opencode_server_exited" || failure.code === "opencode_event_stream_lost" ||
+              failure.code === "opencode_turn_stalled" || failure.code === "opencode_retry_stalled") {
             failedTurns.set(event.turnId, {
               provider: "opencode", category: "turn_failed",
               ...runnerFailureCodeField(failure.code, OPENCODE_TURN_FAILURE_RUNNER_CODES),
