@@ -224,7 +224,9 @@ it("executes the combined production-app-verify shell check and fails closed on 
         gosuShim,
         `#!${process.execPath}\n` +
           `const { spawnSync } = require("node:child_process");\n` +
-          `const res = spawnSync(process.argv[2], process.argv.slice(3), { stdio: "inherit" });\n` +
+          `// argv = [node, shim, user-spec, command, ...args]; the user spec is dropped.\n` +
+          `const res = spawnSync(process.argv[3], process.argv.slice(4), { stdio: "inherit" });\n` +
+          `if (res.error) throw res.error;\n` +
           `process.exit(res.status ?? 1);\n`,
       );
       chmodSync(gosuShim, 0o755);
