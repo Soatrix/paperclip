@@ -313,13 +313,72 @@ test('nightly workflow fails the run when a lane fails', () => {
   );
 });
 
+// Every target/debug binary the nightly-only suites resolve, derived by
+// sweeping the sources that run in the nightly lanes. The first split
+// nightly run failed 9/9 in native-warm-checkpoint-ownership.integration
+// .test.ts with runner_remote_artifact_unavailable (run 51339847967, server
+// shard 2/8) because nothing in CI built paperclip-runnerd. The second
+// (run 51348583098, server shard 1/8) then failed 2 tests in
+// native-runner-restart-recovery.integration.test.ts with "failed to start
+// ACPX provider ... file_not_found": those suites skip while
+// paperclip-runnerd and fake-codex-app-server are missing
+// (binariesAvailable in native-restart-fixture.ts), so the artifact that
+// unskipped them exposed the next missing fixture, fake-acpx-sidecar.
+// Deriving the set here instead of listing it means the next fixture
+// binary referenced from the sources fails this guard, not a nightly lane.
+const NIGHTLY_BINARY_SCAN_DIRS = [
+  'server/src',
+  'packages/paperclip-runner/src',
+  'packages/paperclip-runner/runner',
+  'packages/paperclip-runner/test',
+  'packages/paperclip-runner/test-fixtures',
+  'packages/paperclip-runner/scripts',
+  'tests',
+  'scripts',
+];
+
+// target/debug subdirectories that are not binaries.
+const NIGHTLY_NON_BINARY_TARGET_DEBUG = new Set(['deps', 'examples']);
+
+const NIGHTLY_BINARY_SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'dist']);
+
+const nightlyFixtureBinaries = (() => {
+  const names = new Set();
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (NIGHTLY_BINARY_SKIP_DIRS.has(entry.name)) continue;
+        walk(child);
+      } else if (/\.(?:ts|tsx|mts|cts|mjs|cjs|js|rs)$/.test(entry.name)) {
+        const source = readFileSync(child, 'utf8');
+        for (const match of source.matchAll(/target\/debug\/([A-Za-z][A-Za-z0-9._-]*)/g)) {
+          if (!NIGHTLY_NON_BINARY_TARGET_DEBUG.has(match[1])) names.add(match[1]);
+        }
+      }
+    }
+  };
+  for (const dir of NIGHTLY_BINARY_SCAN_DIRS) walk(path.join(repoRoot, dir));
+  return [...names].sort();
+})();
+
 test('nightly lanes get the Runner daemon the nightly-only suites require', () => {
-  // The nightly-only native suites resolve the daemon and the fake Codex
-  // app-server at packages/paperclip-runner/runner/target/debug/ — the paths
+  // The nightly-only native suites resolve the daemon and the fake fixture
+  // binaries at packages/paperclip-runner/runner/target/debug/ — the paths
   // a local cargo build produces. PR CI never runs those suites, so nothing
-  // else in CI provides the binaries: the first split nightly run failed 9/9
-  // in native-warm-checkpoint-ownership.integration.test.ts with
-  // runner_remote_artifact_unavailable (run 51339847967, server shard 2/8).
+  // else in CI provides them. The required set is derived above from the
+  // target/debug references in the sources, so a new fixture binary fails
+  // this guard instead of a nightly lane.
+  assert.ok(
+    nightlyFixtureBinaries.includes('paperclip-runnerd') && nightlyFixtureBinaries.length > 1,
+    `the binary sweep must find the target/debug fixtures, found: ${nightlyFixtureBinaries.join(', ')}`,
+  );
   const nightly = loadWorkflows().parsed.get('nightly.yml');
   const builder = nightly?.jobs?.runner_binaries;
   assert.ok(builder, 'nightly.yml must keep the runner_binaries job');
@@ -332,16 +391,24 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
     'the runner_binaries job must build from the commit the plan job resolved',
   );
   const builderRuns = stepRunsOf(builder).join('\n');
-  assert.match(
-    builderRuns,
-    /--bin paperclip-runnerd --bin fake-codex-app-server/,
-    'the runner_binaries job must build both binaries the nightly fixtures resolve',
-  );
   const upload = (builder.steps ?? []).find((step) => /Upload the Runner daemon artifact/.test(String(step.name ?? '')));
   assert.ok(
     upload && upload.with?.['if-no-files-found'] === 'error',
     'the runner_binaries job must fail loudly when the binaries are missing',
   );
+  const uploadPaths = String(upload?.with?.path ?? '');
+  for (const binary of nightlyFixtureBinaries) {
+    assert.match(
+      builderRuns,
+      new RegExp(`--bin ${binary}\\b`),
+      `the runner_binaries job must build ${binary}, which the nightly fixtures resolve at target/debug/`,
+    );
+    assert.match(
+      uploadPaths,
+      new RegExp(`target/release/${binary}\\b`),
+      `the runner_binaries artifact must carry ${binary}`,
+    );
+  }
   for (const lane of laneJobNames) {
     const job = nightly?.jobs?.[lane];
     assert.ok(job, `nightly.yml must keep the ${lane} lane`);
@@ -355,8 +422,16 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
     const withJson = JSON.stringify(download.with ?? {});
     assert.match(withJson, /nightly-runner-daemon-linux-x64/, `the ${lane} lane must download the daemon artifact by name`);
     assert.match(withJson, /target\/debug/, `the ${lane} lane must place the daemon at the target/debug path the fixtures resolve`);
-    const chmod = stepRunsOf(job).join('\n');
-    assert.match(chmod, /chmod \+x .*paperclip-runnerd/, `the ${lane} lane must restore the executable bit artifacts do not preserve`);
+    const chmodStep = (job.steps ?? []).find((step) => /chmod \+x/.test(String(step.run ?? '')));
+    assert.ok(chmodStep, `the ${lane} lane must restore the executable bit artifacts do not preserve`);
+    const chmodRun = String(chmodStep.run ?? '');
+    for (const binary of nightlyFixtureBinaries) {
+      assert.match(
+        chmodRun,
+        new RegExp(`target/debug/${binary}\\b`),
+        `the ${lane} lane must chmod ${binary} (artifacts do not preserve the executable bit)`,
+      );
+    }
   }
   assert.match(
     String(nightly?.jobs?.summary?.needs ?? ''),

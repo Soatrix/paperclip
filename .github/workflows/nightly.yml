@@ -29,7 +29,7 @@ name: Nightly Full Test Suite
 #
 # The nightly-only native suites (restarts, warm-checkpoint ownership,
 # plugin runner probes) drive the real Runner daemon and the fake Codex
-# app-server fixture, resolving them at
+# app-server / ACPX sidecar / harness fixtures, resolving them at
 # packages/paperclip-runner/runner/target/debug/ — the locations a local
 # cargo build produces. PR CI never runs those suites, so nothing else in
 # CI provides the binaries: the first split nightly run failed 9/9 in
@@ -38,7 +38,12 @@ name: Nightly Full Test Suite
 # The runner_binaries job builds the release daemon with the same toolchain
 # pin, caches and cargo command the "Soatrix CI cache writer" uses, and
 # every lane downloads the artifact into the target/debug location the
-# fixtures resolve.
+# fixtures resolve. The second split nightly run (51348583098, server shard
+# 1/8) exposed the next missing binary once the guard
+# (binariesAvailable in native-restart-fixture.ts) stopped skipping those
+# suites: fake-acpx-sidecar. The nightly-workflow guard test now derives the
+# required binary set from the target/debug references in the sources, so a
+# further missing fixture fails the guard before the nightly runs.
 #
 # Shard coverage is pinned by .github/scripts/tests/nightly-shard-coverage
 # .test.mjs: it parses this file's matrices, replays every shard through
@@ -230,12 +235,14 @@ jobs:
         if: ${{ steps.runner_release_crate.outputs.cache-hit == 'true' }}
         run: node scripts/runner-release-crate-cache.mjs mark-current
 
-      # Same command as the cache writer's release warm step.
-      - name: Build the Runner daemon and fake Codex app-server
+      # Same command as the cache writer's release warm step, plus the
+      # fixture binaries the nightly-only suites spawn (the sweep in
+      # nightly-workflow.test.mjs pins this list).
+      - name: Build the Runner daemon and the fixture binaries
         working-directory: packages/paperclip-runner
         run: |
           set -euo pipefail
-          cargo build --release --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --bin paperclip-runnerd --bin fake-codex-app-server
+          cargo build --release --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --bin paperclip-runnerd --bin fake-codex-app-server --bin fake-acpx-sidecar --bin fake-harness
 
       - name: Upload the Runner daemon artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -244,6 +251,8 @@ jobs:
           path: |
             packages/paperclip-runner/runner/target/release/paperclip-runnerd
             packages/paperclip-runner/runner/target/release/fake-codex-app-server
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar
+            packages/paperclip-runner/runner/target/release/fake-harness
           if-no-files-found: error
           retention-days: 3
 
@@ -313,7 +322,9 @@ jobs:
           set -euo pipefail
           # Artifacts do not preserve the executable bit.
           chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
-            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/debug/fake-harness
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -370,7 +381,9 @@ jobs:
           set -euo pipefail
           # Artifacts do not preserve the executable bit.
           chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
-            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/debug/fake-harness
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -427,7 +440,9 @@ jobs:
           set -euo pipefail
           # Artifacts do not preserve the executable bit.
           chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
-            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/debug/fake-harness
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -484,7 +499,9 @@ jobs:
           set -euo pipefail
           # Artifacts do not preserve the executable bit.
           chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
-            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/debug/fake-harness
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -541,7 +558,9 @@ jobs:
           set -euo pipefail
           # Artifacts do not preserve the executable bit.
           chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
-            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/debug/fake-harness
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -615,7 +634,9 @@ jobs:
           set -euo pipefail
           # Artifacts do not preserve the executable bit.
           chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
-            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/debug/fake-harness
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
