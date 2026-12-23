@@ -229,6 +229,25 @@ export async function revokeExpiredLegacyControllerWithState(
   return revoked ?? null;
 }
 
+/** The run fields the legacy controller stamps read. `controllerLeaseExpiresAt`
+ * is optional so callers holding narrow projections keep compiling; every
+ * caller that reads a full run row supplies it. */
+type LegacyControllerStampRun = Pick<Run, "controllerBootId" | "controllerProcess"> & {
+  controllerLeaseExpiresAt?: Date | string | null;
+};
+
+/** The controller's own last sign of life as the stamp's `touchedAt`: the
+ * controller wrote the lease expiry at its final renewal, so the
+ * controller-instance proof can fence its boot once that expiry and the fence
+ * grace have passed. Without it a boot that died without a clean shutdown
+ * (no `stopped_at`) is never fenced, and a run whose child lived in the old
+ * container's PID space then holds `process_detached` forever — the restart
+ * lane (`childGoneWithController`) needs the controller proven gone first. */
+function controllerLeaseTouchedAt(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
 /**
  * The recorded controller process of a legacy lease (plan Phase 2), or null.
  * `controller_process` names the controller only while its boot id equals
@@ -237,13 +256,14 @@ export async function revokeExpiredLegacyControllerWithState(
  * lease stays a boot-id fence (expiry, revocation and the age guard).
  */
 export function legacyControllerOwnerStamp(
-  run: Pick<Run, "controllerBootId" | "controllerProcess">,
+  run: LegacyControllerStampRun,
 ): LocalOwnerStamp | null {
   const controller = readControllerProcess(run.controllerProcess);
   if (!controller || !run.controllerBootId || controller.bootId !== run.controllerBootId) return null;
   return { kind: "local", scope: "legacy_controller_lease", generation: null, host: null,
     processSpace: controller.hostHash, bootId: controller.bootId, pid: controller.pid,
-    processStartedAt: controller.processStartedAt, processGroupId: null };
+    processStartedAt: controller.processStartedAt, processGroupId: null,
+    touchedAt: controllerLeaseTouchedAt(run.controllerLeaseExpiresAt) };
 }
 
 /**
@@ -253,19 +273,20 @@ export function legacyControllerOwnerStamp(
  * never a live lease (legacyControllerOwnerStamp owns those).
  */
 export function finishedLegacyControllerOwnerStamp(
-  run: Pick<Run, "status" | "controllerBootId" | "controllerProcess">,
+  run: Pick<Run, "status"> & LegacyControllerStampRun,
 ): LocalOwnerStamp | null {
   const current = legacyControllerOwnerStamp(run);
   if (current || run.status === "running" || run.status === "queued") return current;
   const controller = readControllerProcess(run.controllerProcess);
-  return controller ? legacyControllerOwnerStamp({ controllerBootId: controller.bootId, controllerProcess: run.controllerProcess })
+  return controller ? legacyControllerOwnerStamp({ controllerBootId: controller.bootId,
+    controllerProcess: run.controllerProcess, controllerLeaseExpiresAt: run.controllerLeaseExpiresAt })
     : null;
 }
 
 /** The shared prover's verdict on the recorded legacy controller, or null when
  * the row names none (a native run, a revoked lease, or an older row). */
 export async function proveLegacyController(
-  run: Pick<Run, "runtimeMode" | "controllerBootId" | "controllerProcess">,
+  run: Pick<Run, "runtimeMode"> & LegacyControllerStampRun,
 ): Promise<OwnerProof | null> {
   if (run.runtimeMode === "native") return null;
   const stamp = legacyControllerOwnerStamp(run);
@@ -274,7 +295,7 @@ export async function proveLegacyController(
 
 /** True only when the shared prover proves the recorded legacy controller gone. */
 export async function legacyControllerProvenGone(
-  run: Pick<Run, "runtimeMode" | "controllerBootId" | "controllerProcess">,
+  run: Pick<Run, "runtimeMode"> & LegacyControllerStampRun,
 ): Promise<boolean> {
   return (await proveLegacyController(run))?.verdict === "gone";
 }

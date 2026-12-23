@@ -11,6 +11,7 @@ import {
   resetControllerInstanceLeaseForTests, stopControllerInstanceLease, tickControllerInstanceLease,
 } from "../services/controller-instance-lease.js";
 import { currentControllerBootId, currentControllerProcessStamp, currentProcessSpaceHash } from "../services/controller-process-identity.js";
+import { legacyControllerOwnerStamp, proveLegacyController } from "../services/legacy-controller-lease.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
 import { ENVIRONMENT_LEASE_CONTROLLER_KEY } from "../services/environment-lease-controller.js";
 import { proveOwnerGone, type LocalOwnerStamp } from "../services/owner-proof.js";
@@ -97,6 +98,30 @@ suite("controller instance lease: a replaced container's records are provable", 
     const live = await otherBoot({ liveForMs: 60_000 });
     registerControllerInstanceDb(db);
     expect(await proveOwnerGone(stampOf(live))).toEqual({ verdict: "alive", reason: "controller_lease_held" });
+  });
+
+  it("proves a crashed legacy controller gone from the run row's own lease expiry", async () => {
+    // A boot that died without a clean shutdown: expired lease, never stopped,
+    // never fenced. Its run rows still name it through controller_process.
+    const crashed = await otherBoot({ expiredMsAgo: 600_000 });
+    const { epoch } = await startHere();
+    const run = {
+      controllerBootId: crashed,
+      controllerProcess: { pid: 7, bootId: crashed, hostHash: "old-container", processStartedAt: minutesAgo(30) },
+      controllerLeaseExpiresAt: new Date(Date.now() - 600_000),
+    };
+    const stamp = legacyControllerOwnerStamp(run);
+    expect(stamp).toMatchObject({ bootId: crashed, touchedAt: run.controllerLeaseExpiresAt.toISOString() });
+    expect(await proveLegacyController({ runtimeMode: "legacy", ...run }))
+      .toEqual({ verdict: "gone", reason: "controller_fenced" });
+    const [row] = await db.select().from(controllerInstances).where(eq(controllerInstances.bootId, crashed));
+    expect(row).toMatchObject({ fencedByEpoch: epoch });
+
+    // A projection without the lease expiry keeps the old fail-closed verdict.
+    const unexpiredUnknown = await otherBoot({ expiredMsAgo: 600_000 });
+    expect(await proveLegacyController({ runtimeMode: "legacy", controllerBootId: unexpiredUnknown,
+      controllerProcess: { pid: 7, bootId: unexpiredUnknown, hostHash: "old-container", processStartedAt: minutesAgo(30) } }))
+      .toEqual({ verdict: "unprovable", reason: "different_process_space" });
   });
 
   it("tracks native preparation before a runner exists and proves a fenced foreign controller", async () => {
