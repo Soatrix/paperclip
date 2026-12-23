@@ -140,6 +140,8 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
 
   const comments = (runId: string) => db.select().from(issueComments).where(eq(issueComments.createdByRunId, runId));
   const issue = async (issueId: string) => (await db.select().from(issues).where(eq(issues.id, issueId)))[0];
+  // The completion notice is authored by the system and never attributed to a run.
+  const notices = (issueId: string) => db.select().from(issueComments).where(and(eq(issueComments.issueId, issueId), eq(issueComments.authorType, "system")));
 
   async function completion(f: Awaited<ReturnType<typeof fixture>>) {
     const taskId = randomUUID(), deliveryId = randomUUID();
@@ -231,7 +233,7 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
   });
 
   it.each(["failed", "cancelled", "missing-final", "no-accepted", "old-generation", "foreign-company", "foreign-agent"])(
-    "keeps the existing retry path for %s targets", async fault => {
+    "settles %s targets to the server notice without waking the conversation", async fault => {
       const f = await fixture(), outbox = await completion(f);
       if (fault === "failed" || fault === "cancelled") await db.update(heartbeatRuns).set({ status: fault }).where(eq(heartbeatRuns.id, f.runId));
       if (fault === "missing-final") await db.delete(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, f.runId));
@@ -251,10 +253,19 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
         await db.update(heartbeatRuns).set({ agentId: otherAgent }).where(eq(heartbeatRuns.id, f.runId));
       }
       await outbox.service.deliver(outbox.deliveryId);
-      expect(outbox.wakeup).toHaveBeenCalledTimes(1);
-      expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1, responseCommentId: null });
+      // Soatrix: chat-completion deliveries never wake the conversation. A target
+      // that cannot present releases once for retry, then falls back to the one
+      // grouped server notice instead of a completion turn.
+      expect(outbox.wakeup).not.toHaveBeenCalled();
+      const [notice] = await notices(f.issueId);
+      expect(notice).toMatchObject({ authorType: "system", body: expect.stringContaining("finished") });
+      expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1, responseCommentId: notice.id });
+      expect(await notices(f.issueId)).toHaveLength(1);
       expect(await comments(f.runId)).toEqual([]);
-      if (foreign) expect(await comments(foreign.runId)).toEqual([]);
+      if (foreign) {
+        expect(await comments(foreign.runId)).toEqual([]);
+        expect(await notices(foreign.issueId)).toHaveLength(0);
+      }
     },
   );
 
@@ -328,7 +339,7 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
     }
   });
 
-  it("lets expiry win before presentation and releases the child lock before wake admission", async () => {
+  it("lets expiry settle the delivery to the server notice before presentation reads", async () => {
     const started = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(started);
     try {
@@ -347,8 +358,13 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
       });
       await chatCompletionDeliveryService(db, { wakeup }).deliver(outbox.deliveryId);
       expect(lockErrors).toEqual([]);
-      expect(wakeup).toHaveBeenCalledTimes(1);
-      expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1, responseCommentId: null });
+      // Soatrix: expiry no longer admits a completion-turn wake; the delivery
+      // falls back to the grouped server notice and presentation sees it superseded.
+      expect(wakeup).not.toHaveBeenCalled();
+      const [notice] = await notices(f.issueId);
+      expect(notice).toMatchObject({ authorType: "system", body: expect.stringContaining("finished") });
+      expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1, responseCommentId: notice.id });
+      expect(await notices(f.issueId)).toHaveLength(1);
       await expect(work.check(entry)).rejects.toThrow("chat_completion_superseded");
       expect(await comments(f.runId)).toEqual([]);
       expect(await issue(outbox.taskId)).toMatchObject({ status: "done", statusVersion: 2 });
@@ -413,8 +429,9 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
       }
       release(); await blocker; await first; await second;
       if (winner === "new-claim") {
-        expect(outbox.wakeup).toHaveBeenCalledTimes(1);
-        expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1 });
+        // Soatrix: the retry winner falls back to the grouped notice; no wake.
+        expect(outbox.wakeup).not.toHaveBeenCalled();
+        expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1 });
       } else {
         expect(outbox.wakeup).not.toHaveBeenCalled();
         if (winner === "delivered") expect((await outbox.delivery()).status).toBe("delivered");
@@ -470,8 +487,10 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
       expect(outcome.status).toBe("rejected");
       if (outcome.status === "rejected") expect(outcome.reason.message).toBe("chat_completion_superseded");
       expect(await comments(f.runId)).toEqual([]);
-      expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1, responseCommentId: null });
-      expect(outbox.wakeup).toHaveBeenCalledTimes(1);
+      // Soatrix: the expired retry settles to the grouped notice; no wake.
+      expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1, responseCommentId: expect.any(String) });
+      expect(await notices(f.issueId)).toHaveLength(1);
+      expect(outbox.wakeup).not.toHaveBeenCalled();
     } finally {
       release?.(); await Promise.allSettled([blocker, presentation, expiry].filter((value): value is Promise<unknown> => Boolean(value)));
       await db.execute(sql.raw(`drop trigger if exists ${trigger} on chat_completion_deliveries`));
@@ -480,7 +499,7 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
     }
   });
 
-  it.each(["within-grace", "at-expiry"])("preserves a Done reassignment's completion event %s and still retries at expiry", async when => {
+  it.each(["within-grace", "at-expiry"])("preserves a Done reassignment's completion event %s and settles to the notice at expiry", async when => {
     const started = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(started);
     try {
@@ -499,9 +518,13 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
       }
       vi.setSystemTime(started + 300_000);
       await outbox.service.deliver(outbox.deliveryId);
-      expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1, statusVersion: 2 });
+      // Soatrix: at expiry the delivery falls back to the grouped notice; no completion-turn wake.
+      const [notice] = await notices(f.issueId);
+      expect(notice).toMatchObject({ authorType: "system", body: expect.stringContaining("finished") });
+      expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1, statusVersion: 2, responseCommentId: notice.id });
+      expect(await notices(f.issueId)).toHaveLength(1);
       expect(await comments(f.runId)).toEqual([]);
-      expect(outbox.wakeup).toHaveBeenCalledTimes(1);
+      expect(outbox.wakeup).not.toHaveBeenCalled();
       expect(await issue(outbox.taskId)).toMatchObject({ status: "done", statusVersion: 3, assigneeAgentId: reassignedAgent });
     } finally { vi.useRealTimers(); }
   });
@@ -602,8 +625,12 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
       expect(await comments(f.runId)).toEqual([]);
       vi.setSystemTime(started + 300_000);
       await outbox.service.deliver(outbox.deliveryId);
-      expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1 });
-      expect(outbox.wakeup).toHaveBeenCalledTimes(1);
+      // Soatrix: expiry settles the delivery to the grouped notice; no completion-turn wake.
+      const [notice] = await notices(f.issueId);
+      expect(notice).toMatchObject({ authorType: "system", body: expect.stringContaining("finished") });
+      expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1, responseCommentId: notice.id });
+      expect(await notices(f.issueId)).toHaveLength(1);
+      expect(outbox.wakeup).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
 
@@ -633,8 +660,12 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
       expect((await outbox.delivery()).nextAttemptAt).toEqual(new Date(started + 300_000));
       vi.setSystemTime(started + 300_000);
       await outbox.service.deliver(outbox.deliveryId);
-      expect(await outbox.delivery()).toMatchObject({ status: "pending", targetRunId: null, attempts: 1, responseCommentId: null });
-      expect(outbox.wakeup).toHaveBeenCalledTimes(1);
+      // Soatrix: the expiry fallback is the grouped server notice; no completion-turn wake.
+      const [notice] = await notices(f.issueId);
+      expect(notice).toMatchObject({ authorType: "system", body: expect.stringContaining("finished") });
+      expect(await outbox.delivery()).toMatchObject({ status: "delivered", targetRunId: null, attempts: 1, responseCommentId: notice.id });
+      expect(await notices(f.issueId)).toHaveLength(1);
+      expect(outbox.wakeup).not.toHaveBeenCalled();
       expect(await comments(f.runId)).toEqual([]);
       expect((await db.select().from(nativeRunResults).where(eq(nativeRunResults.runId, f.runId)))[0]).toEqual(acceptedBefore);
       expect(await issue(outbox.taskId)).toMatchObject({ status: "done", statusVersion: 2 });

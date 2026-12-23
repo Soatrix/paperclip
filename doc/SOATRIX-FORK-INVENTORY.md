@@ -13,8 +13,13 @@ PR #66 likewise squash-merged upstream through `0bb512cd` (2026-12-21); PR
 #67 likewise squash-merged upstream through `ab0dab4808` (2026-12-21); PR
 #69 likewise squash-merged upstream through `eab0d82b25` (2026-12-22); PR
 #74 merged upstream through `0bc8f6fc833f` (2026-12-22, a real merge, which
-moved git's merge-base with upstream off `76e76061fa`); this merge
-integrates upstream through `8f02f0d03b` (2026-12-22). Until PR #74 the
+moved git's merge-base with upstream off `76e76061fa`); PR #84 merged
+upstream through `8f02f0d03b` (2026-12-22, a real merge); this merge
+integrates upstream through `6dfa6a5952` (2026-12-22, 53 commits: the
+task-named `b412ef4716da` batch grew to 36 commits through `29bc22ddac`
+between task creation and merge, and 17 more commits landed through
+`6dfa6a5952` while the merge was in flight, plus fork master's own PR #82).
+Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
 `eab0d82b25`, and every integration re-conflicted on fork-patched regions:
@@ -23,9 +28,16 @@ touch that region (check `git diff <previous baseline>..<target> --
 <file>`), taking upstream's side when the fork never patched it, and merging
 both when they overlap. From PR #74 on the merge-base is the previous
 integration point, so a merge only conflicts where both sides changed a file
-since it. The PR #74 batch (`eab0d82b25` through `0bc8f6fc833f`) and this
-batch (`0bc8f6fc833f` through `8f02f0d03b`) add no migrations, so no
-renumbering was needed here. Fork
+since it. The PR #74 batch (`eab0d82b25` through `0bc8f6fc833f`) and the PR
+#84 batch (`0bc8f6fc833f` through `8f02f0d03b`) add no migrations. This batch
+(`8f02f0d03b` through `6dfa6a5952`) carries upstream's
+`0573_narrow_jasper_sitwell`, renumbered to fork `0577` (fork numbers are
+append-only; fork 0572-0576 hold upstream's 0568-0572, so upstream's 0573
+clashed) — its `client.ts` top-level-statements entry follows the new name
+(it builds `CREATE INDEX CONCURRENTLY`), and its snapshot lands as
+`meta/0577_snapshot.json` patched with the fork's soft-delete columns from
+`0576` so `migration-snapshot-drift.test.ts` still compares the merged
+schema. Fork
 migrations `0564_soft_delete_companies` and `0565_add_archived_deleted_at_
 to_entities` are renumbered to `0567`/`0568` here because upstream claimed
 0564-0566 first, and upstream's `0564_jazzy_spacker_dave` /
@@ -183,6 +195,26 @@ writing one here.
   `issue_continuation_waiting_on_review` and the signoff flow stalls
   (e2e regression: `signoff-policy.spec.ts` "changes requested: reviewer
   bounces back to executor"). Tests: `run-dispatch/domain/policy.test.ts`.
+- A deploy-interrupted task that the automatic disposition settled into a
+  no-replay record (`automaticRecovery.replay = blocked`) restarts
+  automatically when nothing unsafe is outstanding. The settle blocks the task
+  in the same transaction that resolves the hold and writes no block receipt
+  for an interrupted legacy run, so the fresh-continuation fallback's
+  person-owned gate mis-read the settle's own block as a person's decision
+  (`blocked_by_another_decision`) and re-parked the task every hour; and the
+  assigned-work sweep claimed the task and enqueued wakes the execution gate
+  refused on every backoff. The fallback now recognizes the settle-recorded
+  block in `holdOwnsBlockedStatus` (no status decision, block timestamp within
+  a minute of the settle's own `recordedAt`), continues from saved work, and
+  settles the hold so the gate stops refusing; the sweep's suspect list
+  excludes tasks a resolved reconciliation hold still blocks (the same
+  predicate the gate checks), so the claim-and-refusal churn is gone. A
+  person's later block (a status decision, or a block that predates the
+  settle's record) still parks the task for its owner, and the active-hold
+  repair path is unchanged. Double-run protection is untouched: the fallback
+  stays idempotent per source run, respects the successor, hourly and
+  consecutive caps, and always starts a fresh run, never a replay. Tests:
+  `assigned-work-invariant.test.ts`, `fresh-continuation-fallback.test.ts`.
 
 ### Agent-to-agent interrupts
 - An agent can post a comment with `interrupt: true` to stop another agent's
@@ -199,6 +231,16 @@ writing one here.
   Tests: `http-log-redaction.test.ts`, `issue-agent-mutation-ownership-routes.test.ts`.
 - Personal MCP OAuth: explicit renewable consent and offline scope (`fe52a91e9`,
   `49859ee53`, `abadc90a6`). Tests: `public-mcp.test.ts`, `discovery.test.ts`.
+- Finished chat-created tasks post one grouped server notice with the task link
+  instead of starting a `chat_task_completed` working turn in the conversation:
+  `deliver` in `server/src/services/chat-completion-delivery.ts` never wakes the
+  agent, the reason is no longer an independent conversation wake cause
+  (`server/src/services/heartbeat/queue.ts`), and
+  `isConversationExecutionWake` skips it so a replayed receipt cannot start a
+  turn either (`server/src/lib/conversation-wake-policy.ts`). A chat runs only
+  for its person or a direct message to it; `AGENT_CHAT_DIRECTIVE` and the
+  Conversation tasks section of `skills/paperclip/SKILL.md` say the same. Tests:
+  `server/src/__tests__/agent-conversation-delivery.test.ts`.
 
 ### Tool gateway
 - Test-fixture MCP tools (`mcp-remote-fixture`, `mcp-stdio-fixture`) are hidden

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agents, agentWakeupRequests, chatCompletionDeliveries, chatTaskHandoffs, companies, createDb, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
 import { conflict } from "../errors.js";
@@ -216,5 +216,70 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await deliverConversationComments(db, f.chat, wake)).toBe("delivered");
     expect(wake).toHaveBeenCalledTimes(1);
     expect(await f.pending()).toHaveLength(0);
+  });
+});
+
+(support.supported ? describe : describe.skip)("finished chat tasks post notices, not turns", () => {
+  let db: ReturnType<typeof createDb>;
+  let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
+  beforeAll(async () => {
+    temporary = await startEmbeddedPostgresTestDatabase("chat-completion-notice-");
+    db = createDb(temporary.connectionString);
+  }, 90_000);
+  afterAll(async () => { await db?.$client.end({ timeout: 0 }); await temporary?.cleanup(); });
+
+  async function noticeFixture() {
+    const companyId = randomUUID(), agentId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Notices", issuePrefix: companyId.slice(0, 8) });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Coordinator", status: "idle", adapterType: "process" });
+    const [chat] = await db.insert(issues).values({ companyId, title: "Standing chat", status: "in_review",
+      conversationAgentId: agentId, conversationUserId: "local-board", conversationState: "waiting", assigneeAgentId: agentId }).returning();
+    return { companyId, agentId, chat };
+  }
+
+  async function completedTaskWithDelivery(companyId: string, chat: typeof issues.$inferSelect, agentId: string, title: string) {
+    const [task] = await db.insert(issues).values({ companyId, title, status: "done", statusVersion: 2 }).returning();
+    await db.insert(chatTaskHandoffs).values({ companyId, taskId: task.id, conversationId: chat.id,
+      agentId, sessionGeneration: chat.conversationSessionGeneration ?? 0 });
+    const deliveryId = randomUUID();
+    await db.insert(chatCompletionDeliveries).values({ id: deliveryId, companyId, taskId: task.id,
+      statusVersion: task.statusVersion, status: "pending", nextAttemptAt: new Date(0) });
+    return { task, deliveryId };
+  }
+
+  it("posts one grouped server notice without starting a run or waking the agent", async () => {
+    const { companyId, agentId, chat } = await noticeFixture();
+    const first = await completedTaskWithDelivery(companyId, chat, agentId, "First handoff");
+    const second = await completedTaskWithDelivery(companyId, chat, agentId, "Second handoff");
+    const wakeup = vi.fn(async () => null);
+    await chatCompletionDeliveryService(db, { wakeup }).deliver(first.deliveryId);
+    expect(wakeup).not.toHaveBeenCalled();
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id));
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toMatchObject({ authorType: "system", authorAgentId: null, authorUserId: null,
+      metadata: null,
+      // Chat shells title the collapsed notice row from the presentation; a
+      // body-only system comment would render as the generic "System update".
+      presentation: { kind: "system_notice", tone: "success", density: "compact", detailsDefaultOpen: false,
+        title: expect.stringContaining("tasks finished") } });
+    const body = comments[0]!.body;
+    expect(body).toContain(String(first.task.identifier ?? first.task.id));
+    expect(body).toContain(String(second.task.identifier ?? second.task.id));
+    expect(await db.select().from(chatCompletionDeliveries)
+      .where(inArray(chatCompletionDeliveries.id, [first.deliveryId, second.deliveryId])))
+      .toMatchObject([{ status: "delivered" }, { status: "delivered" }]);
+    // The conversation stays waiting for its person; no agent run was created.
+    expect(await db.select().from(issues).where(eq(issues.id, chat.id)))
+      .toMatchObject([{ status: "in_review", conversationState: "waiting" }]);
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId))).toEqual([]);
+  });
+
+  it("notices a finished task at most once across repeated sweeps", async () => {
+    const { companyId, agentId, chat } = await noticeFixture();
+    const only = await completedTaskWithDelivery(companyId, chat, agentId, "Only handoff");
+    const delivery = chatCompletionDeliveryService(db, { wakeup: vi.fn(async () => null) });
+    await delivery.deliver(only.deliveryId);
+    await delivery.deliver(only.deliveryId);
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id))).toHaveLength(1);
   });
 });

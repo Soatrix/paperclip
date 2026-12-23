@@ -626,7 +626,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       .toHaveLength(1);
   });
 
-  it("delivers a real task completion to its waiting conversation", async () => {
+  it("delivers a real task completion to its waiting conversation as a server notice", async () => {
     const f = await waitingConversationFixture();
     const [source] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agent.id,
       status: "succeeded", finishedAt: new Date(), contextSnapshot: { issueId: f.issue.id, conversationSessionGeneration: 0 } }).returning();
@@ -639,12 +639,16 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     });
     expect(recorded).toBe(true);
     await chatCompletionDeliveryService(db, { wakeup: (agentId, options) => f.queue.enqueueWakeup(agentId, options) }).sweepPending();
+    // A finished chat-created task posts one server notice and never starts
+    // a run: the conversation stays waiting for its person.
     const [delivery] = await db.select().from(chatCompletionDeliveries).where(eq(chatCompletionDeliveries.companyId, f.company.id));
-    expect(delivery).toMatchObject({ status: "queued" });
-    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, delivery.targetRunId!));
-    expect(run).toMatchObject({ agentId: f.agent.id, status: "queued" });
-    expect(run.contextSnapshot).toMatchObject({ issueId: f.issue.id, wakeReason: "chat_task_completed" });
+    expect(delivery).toMatchObject({ status: "delivered", targetRunId: null });
+    const [notice] = await db.select().from(issueComments).where(eq(issueComments.issueId, f.issue.id));
+    expect(notice).toMatchObject({ authorType: "system", authorAgentId: null });
+    expect(notice!.body).toContain(task.identifier ?? task.id);
     expect(f.deps.executeRun).not.toHaveBeenCalled();
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id));
+    expect(runs).toHaveLength(1);
   });
 
   async function fixture(status = "running") {
@@ -1915,6 +1919,53 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     deps.canStartNewExternalBotWork.mockResolvedValue(true);
     expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([expect.objectContaining({ id: run.id, status: "running" })]);
     expect(deps.executeRun).toHaveBeenCalledExactlyOnceWith(run.id);
+  });
+
+  it("claims a ready agent's queued turn while another candidate's readiness read is slow", async () => {
+    const { company, agent, run } = await fixture("queued");
+    const [otherAgent] = await db.insert(agents).values({
+      companyId: company.id, name: "Another queue agent", adapterType: "process", status: "idle",
+    }).returning();
+    const [otherIssue] = await db.insert(issues).values({
+      companyId: company.id, title: "Another task", status: "todo", assigneeAgentId: otherAgent.id,
+    }).returning();
+    const [otherRun] = await db.insert(heartbeatRuns).values({
+      companyId: company.id, agentId: otherAgent.id, issueId: otherIssue.id, status: "queued",
+      invocationSource: "assignment", responsibleUserId: "queue-test-user", contextSnapshot: { issueId: otherIssue.id },
+    }).returning();
+    await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
+
+    const deps = callbacks(db);
+    deps.getAgent.mockImplementation(async (id) => {
+      const candidate = [agent, otherAgent].find(candidate => candidate.id === id);
+      if (!candidate) throw new Error(`Unexpected agent lookup: ${id}`);
+      return candidate;
+    });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let slowAgentId: string | null = null;
+    deps.canStartNewExternalBotWork.mockImplementation(async (candidate) => {
+      if (slowAgentId === null) slowAgentId = candidate.id;
+      if (candidate.id === slowAgentId) {
+        await held;
+        return false;
+      }
+      return true;
+    });
+    const pass = createHeartbeatQueue(db, deps).resumeQueuedRunsAfterDrain({ companyId: company.id });
+    try {
+      await vi.waitFor(() => expect(deps.executeRun).toHaveBeenCalledTimes(1), { timeout: 2000 });
+      const readyRun = slowAgentId === agent.id ? otherRun : run;
+      const heldRun = slowAgentId === agent.id ? run : otherRun;
+      expect(deps.executeRun).toHaveBeenCalledExactlyOnceWith(readyRun.id);
+      const [heldRow] = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, heldRun.id));
+      expect(heldRow?.status).toBe("queued");
+    } finally {
+      release();
+      await pass;
+    }
+    expect(deps.executeRun).toHaveBeenCalledTimes(1);
   });
 
   it("starts each claimed run before claiming the next, within the agent's concurrency cap", async () => {
