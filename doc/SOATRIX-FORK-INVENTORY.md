@@ -35,6 +35,12 @@ Upstream also trimmed its own rolling snapshot window (its
 `meta/0571_snapshot.json` became its `meta/0576_snapshot.json`, colliding
 with the fork's); the fork's snapshot set keeps its own `0571`/`0576` files,
 and upstream's journal entry is renumbered to fork idx 580.
+Upstream's storybook 11 bump (`8a325e74c5`) is deliberately not carried: it
+changed `pnpm-lock.yaml` without the reporting-lock proof renewal a fork
+merge must carry with it (upstream's own refresh had not merged by
+`ff3cdfe8a9`, so no upstream commit holds both), its seven files resolve to
+the reviewed master state (`1c7a5f302f`), and the next integration that
+inherits upstream's refresh carries the bump.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
