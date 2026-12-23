@@ -373,7 +373,8 @@ function listGuidanceFiles(rootDir = repoRoot): string[] {
   const authored = new Set(execFileSync(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { cwd: rootDir, encoding: "utf8" },
+    // Soatrix: the fork's tracked-file list exceeds spawnSync's default 1 MiB maxBuffer.
+    { cwd: rootDir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   ).split("\0"));
 
   function walk(absDir: string, relDir: string): void {
