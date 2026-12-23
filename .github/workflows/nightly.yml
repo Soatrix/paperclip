@@ -43,7 +43,13 @@ name: Nightly Full Test Suite
 # (binariesAvailable in native-restart-fixture.ts) stopped skipping those
 # suites: fake-acpx-sidecar. The nightly-workflow guard test now derives the
 # required binary set from the target/debug references in the sources, so a
-# further missing fixture fails the guard before the nightly runs.
+# further missing fixture fails the guard before the nightly runs. The plugin
+# Runner suites resolve the daemon and fake Codex app-server at target/release
+# instead, where a local cargo build produces them; every lane also places the
+# same artifact there and marks it provisioned, so those suites skip a cargo
+# build the lanes cannot afford (no cargo cache — the build outran the
+# file-stall watchdog mid-run, 51380987886, server shard 4/8) and local runs
+# still build.
 #
 # Shard coverage is pinned by .github/scripts/tests/nightly-shard-coverage
 # .test.mjs: it parses this file's matrices, replays every shard through
@@ -326,6 +332,27 @@ jobs:
             packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
             packages/paperclip-runner/runner/target/debug/fake-harness
 
+      - name: Download the Runner release binaries for the plugin Runner suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/release
+
+      - name: Make the Runner release binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit. The plugin Runner
+          # suites resolve these at target/release and skip their own cargo
+          # build only while the shard step below marks them provisioned:
+          # the lanes carry no cargo cache, so that build recompiles the
+          # crate tree for minutes and stops the file-stall watchdog mid-run
+          # (nightly run 51380987886, server shard 4/8).
+          chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/release/fake-harness
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -343,6 +370,8 @@ jobs:
 
       - name: Run general server test shard
         run: pnpm test:run:general -- --group general-server-without-chat --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+        env:
+          PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED: "1"
 
   general_chat:
     name: Nightly chat suites
@@ -385,6 +414,27 @@ jobs:
             packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
             packages/paperclip-runner/runner/target/debug/fake-harness
 
+      - name: Download the Runner release binaries for the plugin Runner suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/release
+
+      - name: Make the Runner release binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit. The plugin Runner
+          # suites resolve these at target/release and skip their own cargo
+          # build only while the shard step below marks them provisioned:
+          # the lanes carry no cargo cache, so that build recompiles the
+          # crate tree for minutes and stops the file-stall watchdog mid-run
+          # (nightly run 51380987886, server shard 4/8).
+          chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/release/fake-harness
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -402,6 +452,8 @@ jobs:
 
       - name: Run general chat suites
         run: pnpm test:run:general -- --group general-chat
+        env:
+          PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED: "1"
 
   workspaces_a:
     name: Nightly workspaces-a suites
@@ -444,6 +496,27 @@ jobs:
             packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
             packages/paperclip-runner/runner/target/debug/fake-harness
 
+      - name: Download the Runner release binaries for the plugin Runner suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/release
+
+      - name: Make the Runner release binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit. The plugin Runner
+          # suites resolve these at target/release and skip their own cargo
+          # build only while the shard step below marks them provisioned:
+          # the lanes carry no cargo cache, so that build recompiles the
+          # crate tree for minutes and stops the file-stall watchdog mid-run
+          # (nightly run 51380987886, server shard 4/8).
+          chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/release/fake-harness
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -461,6 +534,8 @@ jobs:
 
       - name: Run general workspaces-a suites
         run: pnpm test:run:general -- --group general-workspaces-a
+        env:
+          PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED: "1"
 
   workspaces_b:
     name: Nightly workspaces-b suites
@@ -503,6 +578,27 @@ jobs:
             packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
             packages/paperclip-runner/runner/target/debug/fake-harness
 
+      - name: Download the Runner release binaries for the plugin Runner suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/release
+
+      - name: Make the Runner release binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit. The plugin Runner
+          # suites resolve these at target/release and skip their own cargo
+          # build only while the shard step below marks them provisioned:
+          # the lanes carry no cargo cache, so that build recompiles the
+          # crate tree for minutes and stops the file-stall watchdog mid-run
+          # (nightly run 51380987886, server shard 4/8).
+          chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/release/fake-harness
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -520,6 +616,8 @@ jobs:
 
       - name: Run general workspaces-b suites
         run: pnpm test:run:general -- --group general-workspaces-b
+        env:
+          PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED: "1"
 
   workspaces_c:
     name: Nightly workspaces-c suites
@@ -562,6 +660,27 @@ jobs:
             packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
             packages/paperclip-runner/runner/target/debug/fake-harness
 
+      - name: Download the Runner release binaries for the plugin Runner suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/release
+
+      - name: Make the Runner release binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit. The plugin Runner
+          # suites resolve these at target/release and skip their own cargo
+          # build only while the shard step below marks them provisioned:
+          # the lanes carry no cargo cache, so that build recompiles the
+          # crate tree for minutes and stops the file-stall watchdog mid-run
+          # (nightly run 51380987886, server shard 4/8).
+          chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/release/fake-harness
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -579,6 +698,8 @@ jobs:
 
       - name: Run general workspaces-c suites
         run: pnpm test:run:general -- --group general-workspaces-c
+        env:
+          PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED: "1"
 
   serialized:
     name: Nightly serialized suites (${{ matrix.shard_label }})
@@ -638,6 +759,27 @@ jobs:
             packages/paperclip-runner/runner/target/debug/fake-acpx-sidecar \
             packages/paperclip-runner/runner/target/debug/fake-harness
 
+      - name: Download the Runner release binaries for the plugin Runner suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/release
+
+      - name: Make the Runner release binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit. The plugin Runner
+          # suites resolve these at target/release and skip their own cargo
+          # build only while the shard step below marks them provisioned:
+          # the lanes carry no cargo cache, so that build recompiles the
+          # crate tree for minutes and stops the file-stall watchdog mid-run
+          # (nightly run 51380987886, server shard 4/8).
+          chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server \
+            packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
+            packages/paperclip-runner/runner/target/release/fake-harness
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -655,6 +797,8 @@ jobs:
 
       - name: Run serialized test shard
         run: pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+        env:
+          PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED: "1"
 
   summary:
     name: Nightly run summary

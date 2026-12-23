@@ -103,6 +103,18 @@ export const LEGACY_CONTROLLER_RENEWAL_RETRY_DELAY_MS = 1_000;
 
 export const LEGACY_CONTROLLER_RENEWAL_BUSY_RETRY_DELAY_MS = 250;
 
+/** The watch's first deadline never fires inside the initial renewal's own
+ * statement window. The remaining lease time is measured against this
+ * process's clock while the lease lives on the database's clock, so a
+ * controller whose clock runs ahead of the database computes a remaining time
+ * at or below zero for a lease the database still holds — a zero deadline then
+ * races and kills the healthy first renewal that the stale-lease tick below
+ * has already started. The deadline exists to stop waiting for a renewal that
+ * cannot succeed; a lease the database no longer holds is still aborted
+ * promptly by that attempt's rejection, which needs no statement window. */
+export const LEGACY_CONTROLLER_INITIAL_DEADLINE_FLOOR_MS =
+  LEGACY_CONTROLLER_RENEWAL_STATEMENT_TIMEOUT_MS + LEGACY_CONTROLLER_RENEWAL_RETRY_DELAY_MS + 1_000;
+
 function isStatementTimeout(error: unknown): boolean {
   for (let cause = error, depth = 0; cause && depth < 4; cause = (cause as { cause?: unknown }).cause, depth++) {
     if ((cause as { code?: unknown }).code === "57014") return true;
@@ -412,7 +424,7 @@ export function watchLegacyControllerLease(
     deadline.unref();
   };
   const initialRemainingMs = (run.controllerLeaseExpiresAt?.getTime() ?? 0) - Date.now();
-  armDeadline(Math.max(0, initialRemainingMs));
+  armDeadline(Math.max(0, initialRemainingMs, LEGACY_CONTROLLER_INITIAL_DEADLINE_FLOOR_MS));
   const assertOwned = async (stage?: "dispatching") => {
     if (stopped) return;
     controller.signal.throwIfAborted();

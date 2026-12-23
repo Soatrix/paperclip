@@ -44,6 +44,13 @@ vi.mock("../../realtime/runner-prp-outbound.js", async importOriginal => {
 
 describe("plugin Runner setup", () => {
   beforeAll(() => {
+    // The nightly lanes download these exact binaries (built from the checked
+    // out commit with this same locked release command) into target/release
+    // and mark them provisioned: the lanes carry no cargo cache, so building
+    // here recompiles the crate tree for many minutes with no test progress
+    // and the file-stall watchdog stops the run mid-build. Local runs still
+    // build, and cargo keeps a local build up to date.
+    if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED === "1") return;
     execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", "packages/paperclip-runner/runner/Cargo.toml",
       "-p", "paperclip-runner-core", "--bin", "paperclip-runnerd", "--bin", "fake-codex-app-server"], { stdio: "pipe" });
   }, 600_000);
