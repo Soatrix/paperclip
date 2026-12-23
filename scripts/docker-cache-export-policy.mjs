@@ -236,6 +236,8 @@ function runCommand(command, args, timeoutMs = 20_000) {
   return spawnSync(command, args, {
     encoding: "utf8",
     timeout: timeoutMs,
+    // Soatrix: the fork's tracked-file list exceeds spawnSync's default 1 MiB maxBuffer.
+    maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
