@@ -1,0 +1,32 @@
+name: Label Integration PRs
+
+# Automatically adds the 'full-ci' label to PRs from upstream/sync-* branches.
+# This ensures integration PRs (upstream merges) run the complete test suite
+# including the 125 nightly-only suites (crash recovery, restarts, lease expiry,
+# workspace recovery) via PAPERCLIP_CI_FULL=1 in pr-trusted.yml.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label_integration_pr:
+    name: Label integration PR with full-ci
+    if: github.repository == 'Soatrix/paperclip' && startsWith(github.head_ref, 'upstream/sync-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Add full-ci label
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
+        with:
+          script: |
+            github.rest.issues.addLabels({
+              issue_number: context.payload.pull_request.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: ['full-ci']
+            })
