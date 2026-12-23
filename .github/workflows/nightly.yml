@@ -1,18 +1,36 @@
 name: Nightly Full Test Suite
 
-# Runs the complete test suite including the 125 nightly-only suites
-# (crash recovery, restarts, lease expiry, workspace recovery) every night.
-# This ensures these slow suites execute regularly and catch regressions
-# that PR CI skips for speed.
+# Runs the complete test suite, including the nightly-only suites (crash
+# recovery, restarts, lease expiry, workspace recovery), every night. This
+# ensures those slow suites execute regularly and catch regressions that PR
+# CI skips for speed.
 #
-# The suite must never run on a push event: the paired-images deploy gate
+# The suite is split into parallel lanes that reuse the sharding pr.yml
+# already has (general server shards, chat, workspaces, serialized shards),
+# so every lane finishes well inside its own timeout and far inside the
+# 6-hour GitHub-hosted maximum. One job running every group sequentially hit
+# the 3-hour cap before the serialized stage even started (run 51286367328).
+#
+# The lanes must never run on a push event: the paired-images deploy gate
 # ("Verify exact-revision companion checks") waits at most 10 minutes for
-# every other push run on the same commit, and the suite takes hours. So
-# besides the nightly schedule, this workflow follows "Soatrix CI cache
-# writer" (which runs on each push to master) once it completes, giving
-# every merge full-suite coverage without ever producing a push run. On a
-# workflow_run event, github.sha is the default-branch tip, so the checkout
-# uses the triggering run's head_sha instead.
+# every other push run on the same commit, and the suite takes about an
+# hour. So besides the nightly schedule, this workflow follows "Soatrix CI
+# cache writer" (which runs on each push to master) once it completes,
+# giving every merge full-suite coverage without ever producing a push run.
+# On a workflow_run event, github.sha is the default-branch tip, so the
+# commit under test is resolved once in the plan job from the triggering
+# run's head_sha instead.
+#
+# Unlike PR CI, no lane sets a shared PAPERCLIP_TEST_POSTGRES_ADMIN_URL:
+# each lane boots its own short-lived test PostgreSQL through the standard
+# wrapper, exactly like the PR lanes that already run these suites, so
+# files keep running in parallel inside every shard instead of serially
+# against one long-lived cluster.
+#
+# Shard coverage is pinned by .github/scripts/tests/nightly-shard-coverage
+# .test.mjs: it parses this file's matrices, replays every shard through
+# `run-vitest-stable.mjs --dry-run` and proves the union covers every suite
+# exactly once, including the nightly-only ones.
 
 on:
   schedule:
@@ -38,12 +56,12 @@ concurrency:
   # Key the group on the commit under test, not the ref. Every merge to
   # master fires one workflow_run run here; on that event github.ref is
   # always refs/heads/master, so a ref-keyed group lets each new merge
-  # cancel the previous commit's still-running multi-hour suite, and the
-  # full suite never completes while merges are frequent. With a
-  # head_sha-keyed group each commit's suite runs to its own conclusion,
-  # while duplicates of the same commit (GitHub also delivers a spurious
-  # workflow_run event when the cache writer starts, before it completes)
-  # still supersede each other through cancel-in-progress.
+  # cancel the previous commit's still-running suite, and the full suite
+  # never completes while merges are frequent. With a head_sha-keyed group
+  # each commit's suite runs to its own conclusion, while duplicates of the
+  # same commit (GitHub also delivers a spurious workflow_run event when
+  # the cache writer starts, before it completes) still supersede each
+  # other through cancel-in-progress.
   group: nightly-full-test-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 
@@ -52,27 +70,13 @@ env:
   PAPERCLIP_VITEST_RETRY: "1"
 
 jobs:
-  nightly_tests:
-    name: Nightly full test suite
+  plan:
+    name: Resolve commit under test
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: paperclip_test
-          POSTGRES_PASSWORD: disposable_ci_only
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U paperclip_test -d postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    env:
-      PAPERCLIP_TEST_POSTGRES_ADMIN_URL: postgresql://paperclip_test:disposable_ci_only@127.0.0.1:5432/postgres
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve_ref.outputs.sha || steps.fallback.outputs.sha }}
     steps:
       - name: Resolve requested ref to a commit
         id: resolve_ref
@@ -84,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           # Resolve any branch, tag, or short SHA to the exact commit it names,
-          # so the checkout-identity check below compares SHA with SHA.
+          # so the checkout-identity check in every lane compares SHA with SHA.
           encoded="$(printf '%s' "$REQUESTED_REF" | jq -sRr @uri)"
           if ! sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${encoded}" --jq .sha 2>/dev/null)"; then
             echo "::error::Requested ref '${REQUESTED_REF}' did not resolve to a commit (use a full commit SHA, a branch, or a tag)"
@@ -93,16 +97,63 @@ jobs:
           echo "Resolved '${REQUESTED_REF}' to commit ${sha}"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      - name: Fall back to the triggering run head SHA
+        id: fallback
+        if: ${{ !inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # On a workflow_run event github.sha is the default-branch tip, so
+          # test the triggering run's head SHA; schedule and dispatch runs
+          # use github.sha.
+          echo "sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
+
+  general_server:
+    name: Nightly server suites (${{ matrix.shard_label }})
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - shard_index: 0
+            shard_count: 8
+            shard_label: 1/8
+          - shard_index: 1
+            shard_count: 8
+            shard_label: 2/8
+          - shard_index: 2
+            shard_count: 8
+            shard_label: 3/8
+          - shard_index: 3
+            shard_count: 8
+            shard_label: 4/8
+          - shard_index: 4
+            shard_count: 8
+            shard_label: 5/8
+          - shard_index: 5
+            shard_count: 8
+            shard_label: 6/8
+          - shard_index: 6
+            shard_count: 8
+            shard_label: 7/8
+          - shard_index: 7
+            shard_count: 8
+            shard_label: 8/8
+    steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.resolve_ref.outputs.sha || github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
       - name: Verify exact checkout identity
         shell: bash
         env:
-          REQUESTED_COMMIT: ${{ steps.resolve_ref.outputs.sha || github.event.workflow_run.head_sha || github.sha }}
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
           checked="$(git rev-parse HEAD)"
@@ -110,7 +161,6 @@ jobs:
             echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
             exit 1
           fi
-          printf 'Nightly checkout: %s\n' "$checked"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -127,14 +177,274 @@ jobs:
       - name: Install dependencies and prepare shared packages
         uses: ./.github/actions/setup-ci-dependencies
 
-      - name: Run general tests (all shards)
-        run: pnpm test:run:general
+      - name: Run general server test shard
+        run: pnpm test:run:general -- --group general-server-without-chat --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
 
-      - name: Run serialized tests (all shards)
-        run: pnpm test:run:serialized
+  general_chat:
+    name: Nightly chat suites
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - name: Record nightly run scope
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
         run: |
-          echo "### Nightly full test suite" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Source: `%s`\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Ran all 125 nightly-only suites plus standard PR suite." >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Run general chat suites
+        run: pnpm test:run:general -- --group general-chat
+
+  workspaces_a:
+    name: Nightly workspaces-a suites
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Run general workspaces-a suites
+        run: pnpm test:run:general -- --group general-workspaces-a
+
+  workspaces_b:
+    name: Nightly workspaces-b suites
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Run general workspaces-b suites
+        run: pnpm test:run:general -- --group general-workspaces-b
+
+  workspaces_c:
+    name: Nightly workspaces-c suites
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Run general workspaces-c suites
+        run: pnpm test:run:general -- --group general-workspaces-c
+
+  serialized:
+    name: Nightly serialized suites (${{ matrix.shard_label }})
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - shard_index: 0
+            shard_count: 4
+            shard_label: 1/4
+          - shard_index: 1
+            shard_count: 4
+            shard_label: 2/4
+          - shard_index: 2
+            shard_count: 4
+            shard_label: 3/4
+          - shard_index: 3
+            shard_count: 4
+            shard_label: 4/4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Run serialized test shard
+        run: pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+
+  summary:
+    name: Nightly run summary
+    needs: [plan, general_server, general_chat, workspaces_a, workspaces_b, workspaces_c, serialized]
+    if: always() && github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record nightly run scope
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const assert = require("node:assert");
+            const needs = JSON.parse(process.env.RESULTS);
+            const lanes = Object.entries(needs).filter(([name]) => name !== "plan");
+            const failed = lanes.filter(([, info]) => info.result !== "success").map(([name]) => name);
+            const lines = [
+              "### Nightly full test suite",
+              "",
+              "Source: `" + process.env.SOURCE_SHA + "`",
+              "",
+              "Ran every nightly-only suite plus the standard PR suite across parallel lanes",
+              "(general server shards 1-8, chat, workspaces a/b/c, serialized shards 1-4).",
+              "",
+              "| Lane | Result |",
+              "| --- | --- |",
+            ];
+            for (const [name, info] of lanes) {
+              lines.push("| " + name + " | " + info.result + " |");
+            }
+            require("node:fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            assert.deepEqual(failed, [], "failed nightly lanes: " + failed.join(", "));
+          '
