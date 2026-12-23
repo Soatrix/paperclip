@@ -50,10 +50,10 @@ batch adds no migrations, retired-workflow or lock-content changes; six files
 `server/src/routes/openapi.ts`) were changed by both sides since the
 previous baseline and merged cleanly — an independent three-way re-merge of
 each reproduces the merge result exactly, so neither side lost a change.
-The next merge integrates upstream through `7f6b032c6d`
-(2026-12-23, 21 commits: the task-named `75b79afa95` batch of 12 plus 9
-commits that landed while the merge was in flight, through `c2aba8ee88` and
-`7f6b032c6d`). The batch adds no
+The next merge integrates upstream through `ef956e436c`
+(2026-12-23, 22 commits: the task-named `75b79afa95` batch of 12 plus 10
+commits that landed while the merge was in flight, through `c2aba8ee88`,
+`7f6b032c6d` and `ef956e436c`). The batch adds no
 migrations, retired-workflow or lock-content changes. Upstream split
 `AGENT_CHAT_DIRECTIVE` into an `AGENT_CHAT_DIRECTIVE_REFERENCE` constant and
 an `AGENT_CHAT_DIRECTIVE_TAIL` with a `renderAgentChatDirective` helper; the
