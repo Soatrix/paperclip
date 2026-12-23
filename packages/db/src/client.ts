@@ -479,7 +479,7 @@ function markOpenTransactions(db: Db) {
 
 export const DRIVER_DEFAULT_POOL_MAX_CONNECTIONS = 10;
 export const PRIVATE_POOL_MAX_CONNECTIONS = {
-  liveness: 2, legacyControllerLease: 1, controllerInstanceLease: 1, checkpoint: 3, fileStorage: 2, health: 2, runEvents: 4,
+  liveness: 2, legacyControllerLease: 1, controllerInstanceLease: 1, checkpoint: 3, fileStorage: 2, health: 2, runEvents: 4, accounting: 3,
 } as const;
 export const DATABASE_LISTENER_CONNECTIONS = 2;
 
@@ -694,6 +694,16 @@ export async function closeRunEventsDb(db: Db, timeoutSeconds: number): Promise<
   await runEventsPool.close(db, timeoutSeconds);
 }
 
+const accountingPool = createLazyPrivatePool({ closedError: "accounting_pool_closed", selfMap: true });
+
+export function accountingDb(db: Db): Db {
+  return accountingPool.get(db);
+}
+
+export async function closeAccountingDb(db: Db, timeoutSeconds: number): Promise<void> {
+  await accountingPool.close(db, timeoutSeconds);
+}
+
 export function createDb(url: string, options?: DatabaseClientOptions) {
   const envOptions = databaseClientOptionsFromEnv();
   const resolved = resolveDatabaseClientOptions(
@@ -736,6 +746,7 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
       closeLivenessDb(db, timeoutSeconds ?? 1),
       closeHealthDb(db, timeoutSeconds ?? 1),
       closeRunEventsDb(db, timeoutSeconds ?? 1),
+      closeAccountingDb(db, timeoutSeconds ?? 1),
     ]).then(() => undefined));
   }
   ownedDatabaseListenerFactories.set(db, () => createDbClient(url, {
@@ -753,6 +764,7 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
   registerPool(fileStoragePool, PRIVATE_POOL_MAX_CONNECTIONS.fileStorage, "paperclip-file-storage");
   registerPool(healthPool, PRIVATE_POOL_MAX_CONNECTIONS.health, "paperclip-health");
   registerPool(runEventsPool, PRIVATE_POOL_MAX_CONNECTIONS.runEvents, "paperclip-run-events");
+  registerPool(accountingPool, PRIVATE_POOL_MAX_CONNECTIONS.accounting, "paperclip-accounting");
   return db;
 }
 
@@ -1083,6 +1095,10 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   "0573_thankful_roxanne_simpson.sql",
   // Soatrix: upstream 0573_narrow_jasper_sitwell renumbered to 0577.
   "0577_narrow_jasper_sitwell.sql",
+  // Soatrix: upstream 0574_busy_stephen_strange / 0575_tan_loners renumbered
+  // to fork 0578/0579 (fork numbers are append-only).
+  "0578_busy_stephen_strange.sql",
+  "0579_tan_loners.sql",
 ]);
 
 async function applyPendingMigrationsManually(

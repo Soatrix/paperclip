@@ -471,9 +471,14 @@ ARG USER_UID=1000
 ARG USER_GID=1000
 WORKDIR /app
 COPY --link --chown=${USER_UID}:${USER_GID} --from=prod-deps /app/node_modules /app/node_modules
-COPY --link --chown=${USER_UID}:${USER_GID} --from=build /app/server/provider-assets /app/server/provider-assets
-COPY --link --chown=${USER_UID}:${USER_GID} --exclude=node_modules --exclude=**/node_modules --exclude=server/provider-assets --from=build /app /app
 COPY --link --chown=${USER_UID}:${USER_GID} --from=prod-deps /package-modules/ /app/
+ARG PAPERCLIP_BUILD_COMMIT=""
+# Pre-materialize the cached ~900 MB prod-deps layers at T=0 in parallel with
+# the `build` stage (~96s) instead of waiting until `build` finishes and
+# stalling the post-build critical path by ~28s.
+RUN --mount=type=tmpfs,target=/tmp \
+  test -d /app/node_modules && printf '%s\n' "${PAPERCLIP_BUILD_COMMIT}" > /tmp/paperclip-verify-commit
+COPY --link --chown=${USER_UID}:${USER_GID} --exclude=node_modules --exclude=**/node_modules --exclude=server/provider-assets --from=build /app /app
 COPY --link --chown=${USER_UID}:${USER_GID} --from=build /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json
 # Same isolated Sentry install as production (see cloud-server-deps). NODE_PATH
 # alone would not satisfy ESM imports from the bundled server.
@@ -486,10 +491,22 @@ RUN test ! -e /app/server/node_modules/.pnpm && test -d /app/node_modules/.pnpm 
 # or send any telemetry during image builds.
 RUN cd /app/server/dist-runtime \
   && gosu 65534:65534 node --input-type=module -e 'import assert from "node:assert/strict"; import { createRequire } from "node:module"; import { dirname, join } from "node:path"; import { existsSync, readFileSync } from "node:fs"; const require = createRequire("file:///app/server/dist-runtime/index.mjs"); const expected = require("../package.json").peerDependencies["@sentry/node"]; assert.ok(expected); let dir = dirname(require.resolve("@sentry/node")); for (;;) { const candidate = join(dir, "package.json"); if (existsSync(candidate)) { const pkg = JSON.parse(readFileSync(candidate, "utf8")); if (pkg.name === "@sentry/node") { assert.equal(pkg.version, expected); break; } } const parent = dirname(dir); assert.notEqual(parent, dir, "Sentry package manifest not found"); dir = parent; } const sdk = await import("@sentry/node"); assert.equal(typeof sdk.init, "function"); assert.equal(typeof sdk.captureException, "function"); console.log("Audited production Sentry SDK:", expected);'
-RUN node --input-type=module -e 'const { resolveBundledPluginRuntimeLoader } = await import("/app/server/dist/services/bundled-plugin-runtime.js"); resolveBundledPluginRuntimeLoader();'
-RUN cd /app && sh -c "$(node -p 'require("/app/package.json").scripts.paperclipai') --version"
-RUN dangling="$(find /app -xtype l -print | head -n 20)"; \
-  if [ -n "$dangling" ]; then echo "ERROR: dangling links in /app:" >&2; echo "$dangling" >&2; exit 1; fi
+# Managed plugin workers start with tsx's loader from server/node_modules
+# (server/src/services/bundled-plugin-runtime.ts), `pnpm paperclipai ...` runs
+# the CLI source through that same tsx, and dangling links break module
+# resolution and Cloud package qualification. Run all three checks in a single
+# container invocation before writing `/out/paperclip-runner-build-inputs.json`.
+RUN --mount=type=tmpfs,target=/tmp \
+  set -eu; \
+  ( \
+    find /app -xtype l -print > /tmp/paperclip-dangling-links; \
+    if [ -s /tmp/paperclip-dangling-links ]; then echo "ERROR: dangling links in /app:" >&2; head -n 20 /tmp/paperclip-dangling-links >&2; exit 1; fi \
+  ) & \
+  links_pid=$!; \
+  node --input-type=module -e 'const { createRequire } = await import("node:module"); const { spawnSync } = await import("node:child_process"); const { resolveBundledPluginRuntimeLoader } = await import("/app/server/dist/services/bundled-plugin-runtime.js"); resolveBundledPluginRuntimeLoader(); const require = createRequire(import.meta.url); const cmd = `${require("/app/package.json").scripts.paperclipai} --version`; const res = spawnSync("sh", ["-c", cmd], { cwd: "/app", stdio: "inherit" }); if (res.error) throw res.error; if (res.status !== 0) process.exit(res.status ?? 1);'; \
+  wait "$links_pid"; \
+  mkdir -p /out; \
+  cp -p /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json /out/paperclip-runner-build-inputs.json
 
 FROM base AS macos-runner-runtime-install
 WORKDIR /app
@@ -574,7 +591,7 @@ COPY --link --chown=${USER_UID}:${USER_GID} --from=prod-deps /package-modules/ /
 # Soatrix: both variants inherit the isolated Sentry install that
 # production-app-verify checked (see cloud-server-deps).
 COPY --link --chown=${USER_UID}:${USER_GID} --from=cloud-server-deps /app/.cloud-server-deps/node_modules /app/server/node_modules
-COPY --link --chown=${USER_UID}:${USER_GID} --from=production-app-verify /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json
+COPY --link --chown=${USER_UID}:${USER_GID} --from=production-app-verify /out/paperclip-runner-build-inputs.json /app/packages/paperclip-runner/node_modules/.cache/paperclip-runner-build-inputs.json
 
 ARG PAPERCLIP_BUILD_COMMIT=""
 ARG PAPERCLIP_BUILD_VERSION=""
