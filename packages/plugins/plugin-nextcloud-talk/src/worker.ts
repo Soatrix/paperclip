@@ -41,16 +41,23 @@ function prompt(message: TalkMessage): string {
   ].join("\n");
 }
 
-function findAgent(agents: Agent[], prefix: string, account: string): Agent | null {
+interface Mentioned {
+  agent: Agent;
+  account: string;
+}
+
+function findAgent(agents: Agent[], prefix: string, account: string): Mentioned | null {
   if (!account.startsWith(prefix)) return null;
   const name = account.slice(prefix.length).toLowerCase();
   const matches = agents.filter(agent =>
     agent.status !== "terminated" && agent.name.trim().split(/\s+/)[0]?.toLowerCase() === name);
-  return matches.length === 1 ? matches[0]! : null;
+  return matches.length === 1 ? { agent: matches[0]!, account } : null;
 }
 
 export function createTalkBridge(ctx: PluginContext) {
   const handled = new Set<string>();
+  /** Runs in progress, by the message and the account that should reply to it. */
+  const answering = new Map<string, { secret: string; replied: boolean }>();
   const waiting: Array<() => Promise<void>> = [];
   let running = 0;
 
@@ -118,7 +125,10 @@ export function createTalkBridge(ctx: PluginContext) {
   }
 
   /** Starts one run and settles when it ends. */
-  async function wake(settings: Settings, message: TalkMessage, agent: Agent): Promise<void> {
+  async function wake(settings: Settings, message: TalkMessage, { agent, account }: Mentioned): Promise<void> {
+    const key = `${message.room}:${message.id}:${account}`;
+    const run = { secret: settings.secret, replied: false };
+    answering.set(key, run);
     // A session for each message: a second message in the same session would be merged into the
     // run that is already going, and the agent would never see it.
     let sessionId: string | undefined;
@@ -135,7 +145,8 @@ export function createTalkBridge(ctx: PluginContext) {
         }).catch(reject);
       });
       // "delivery_unavailable" means that the host stopped reporting, not that the run failed.
-      if (end.eventType === "error" && end.payload?.reason !== "delivery_unavailable") {
+      // A run can also be cut off after the agent has replied, and then there is nothing to retry.
+      if (end.eventType === "error" && !run.replied && end.payload?.reason !== "delivery_unavailable") {
         await answer(settings, message, { reply: `${agent.name} started but did not finish, so there may be no reply. Mention them again to retry.` });
       }
     } catch (error) {
@@ -143,6 +154,7 @@ export function createTalkBridge(ctx: PluginContext) {
       const reason = error instanceof Error ? error.message.slice(0, 200) : "unknown reason";
       await answer(settings, message, { reply: `${agent.name} could not start: ${reason}` });
     } finally {
+      answering.delete(key);
       if (sessionId) await ctx.agents.sessions.close(sessionId, settings.companyId).catch(() => {});
     }
   }
@@ -155,6 +167,8 @@ export function createTalkBridge(ctx: PluginContext) {
       return;
     }
     const message = parseTalkMessage(body);
+    const run = message?.replyTo && answering.get(`${message.room}:${message.replyTo}:${message.senderId}`);
+    if (run && isSignedByTalk(run.secret, input.headers, input.rawBody)) run.replied = true;
     if (!message || !(message.users.length || message.groups.length)) return;
     const settings = await settingsFor(message, input);
     if (!settings) return;
@@ -171,7 +185,7 @@ export function createTalkBridge(ctx: PluginContext) {
     const agents = await ctx.agents.list({ companyId: settings.companyId });
     const mentioned = [...accounts].flatMap(account => findAgent(agents, settings.accountPrefix, account) ?? []);
     const unknown = message.groups.some(group => !settings.groups[group]);
-    for (const agent of mentioned) waiting.push(() => wake(settings, message, agent));
+    for (const each of mentioned) waiting.push(() => wake(settings, message, each));
     runNext(settings.maxParallel);
 
     // Talk waits only a few seconds for this webhook, so do not hold it for the answer.
