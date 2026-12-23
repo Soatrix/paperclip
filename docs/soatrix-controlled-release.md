@@ -20,3 +20,12 @@ Use a dedicated test project and an isolated network. Supply the immutable serve
 ## Roll back
 
 Stop test ingress and new wakes. Preserve failure evidence and allow known live work to settle. Select the previous immutable image references and restore the previous launcher, mounts and environment in the EasyPanel service definition. Review the rollback specification before applying it; a Swarm service rollback only restores its retained service specification. It cannot restore database contents or volume data. If schema, stored data, or on-disk formats changed incompatibly, switch to the proven matching database and volume restore together. Account for writes after the backup and obtain approval before any destructive replacement. Verify authenticated health, migration journal, receipts and outstanding work before reopening ingress.
+
+## How a qualified release reaches production
+
+The `deploy` job promotes the qualified pair, then follows the repository variable `SOATRIX_DEPLOY_MODE`:
+
+- `webhook`, or unset: the job calls the EasyPanel deploy webhook.
+- `pull`: the job stops after promotion. Production runs outside EasyPanel and its host watches `ghcr.io/soatrix/paperclip:qualified` itself.
+
+Set `pull` before production leaves EasyPanel. Otherwise a release can start the old EasyPanel copy, and two copies would run the same agents. In both modes, a release is live only when `/api/health` reports its commit.
