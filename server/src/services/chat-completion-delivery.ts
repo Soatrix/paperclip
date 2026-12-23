@@ -2,7 +2,6 @@ import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notificatio
 import { notifyNativeResponsePresentation } from "./native-response-presentation-notifications.js";
 import { readNativeResponsePresentationCandidates } from "./native-runtime/native-response-presentation-query.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
-import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { agents, agentWakeupRequests, chatCompletionDeliveries as deliveries, chatTaskHandoffs as handoffs,
   heartbeatRunEvents, heartbeatRuns, issueComments, issueDocuments, issueThreadInteractions, issues, type Db } from "@paperclipai/db";
@@ -386,7 +385,6 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
     await tx.update(deliveries).set({ status: "delivered", responseCommentId: comment.id, error: null })
       .where(and(inArray(deliveries.id, ready.map(row => row.deliveryId)),
         inArray(deliveries.status, ["pending", "queued"])));
-    await notifyStatusCardIssueChange(tx, head.handoff.companyId);
     const { publication } = await persistActivity(tx as unknown as Db, {
       companyId: head.handoff.companyId, actorType: "system", actorId: "chat_completion_delivery",
       action: "issue.comment_added", entityType: "issue", entityId: head.handoff.conversationId,

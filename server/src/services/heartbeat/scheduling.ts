@@ -1280,7 +1280,6 @@ export function createHeartbeatScheduling(
 
     const consumed = await db.transaction(async tx => {
       await notifyIssueReviewState(tx, { companyId: claimed.companyId, issueId: claimed.id });
-      await notifyStatusCardIssueChange(tx, claimed.companyId);
       await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
       return tx.update(issues)
         .set({

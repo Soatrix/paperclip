@@ -118,7 +118,17 @@ now holds the merged blobs' hashes. Upstream's `Swatinem/rust-cache`
 v2.9.2 → v2.9.3 action bump is applied to the two retired workflow copies
 that carry it (`.github/retired-workflows/ci-work-benchmark.yml`,
 `.github/retired-workflows/runner-windows.yml`); `pnpm-lock.yaml` and
-`tests/runner-e2e/report-lock.json` are untouched.
+`tests/runner-e2e/report-lock.json` are untouched. Upstream's `3991af1c81`
+retired the Status Cards and Summaries features and deleted their server
+services; the merge resolution had kept the fork's `notifyStatusCardIssueChange`
+hooks (the call in the fork's grouped chat-completion notice and the
+fork-added call in heartbeat scheduling), which imported the deleted
+`status-card-notifications.ts` and broke the build. The hooks are dropped to
+follow the retirement — the fork's grouped server-notice delivery itself
+stays — and a later integration must not resurrect them. The `client.ts`
+resolution had also dropped upstream's direct-connection URL support
+(`directConnectionUrl`, `hasDirectDedicatedConnection`); CI caught the loss
+and the file was rebuilt as upstream plus the fork's recorded edits.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
