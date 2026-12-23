@@ -19,6 +19,11 @@ export const LEGACY_CONTROLLER_RENEW_MS = 10_000;
 
 type Run = typeof heartbeatRuns.$inferSelect;
 
+/** The run fields the lease watch reads. Production callers hold full rows
+ * (always assignable to this Pick); unit tests build exactly this much. */
+type WatchedLegacyControllerRun = Pick<Run,
+  "id" | "companyId" | "runtimeMode" | "controllerBootId" | "controllerLeaseExpiresAt">;
+
 /** A lease lost before adapter dispatch: no provider work began, so the
  * continuation is retryable rather than an opaque `setup_failed`. */
 export const CONTROLLER_LEASE_LOST_FAILURE_CODE = "controller_lease_lost";
@@ -386,7 +391,7 @@ export async function revokeExpiredLegacyController(db: Db, run: Run): Promise<b
  * lease duration even when the database connection never settles. */
 export function watchLegacyControllerLease(
   db: Db,
-  run: Run,
+  run: WatchedLegacyControllerRun,
   controller: AbortController,
   { renewalStatementTimeoutMs = LEGACY_CONTROLLER_RENEWAL_STATEMENT_TIMEOUT_MS } = {},
 ) {
