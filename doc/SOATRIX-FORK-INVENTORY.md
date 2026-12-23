@@ -20,7 +20,27 @@ task-named `b412ef4716da` batch grew to 36 commits through `29bc22ddac`
 between task creation and merge, and 17 more commits landed through
 `6dfa6a5952` while the merge was in flight, plus fork master's own PR #82);
 this merge integrates upstream through `711bb82007` (2026-12-23, 50 commits)
-and, re-fetched while in flight, through `ea82ca0d2e` (1 more commit).
+and, re-fetched while in flight, through `ea82ca0d2e` (1 more commit); the
+next merge integrates upstream through `ff3cdfe8a9` (2026-12-23, 22 commits:
+the task-named `3c772f494c` batch plus one commit that landed while the merge
+was in flight).
+That batch renumbers upstream's `0576_messy_celestials` to fork `0580` (fork
+numbers are append-only; its `client.ts` top-level-statements entry follows
+the new name — it builds `CREATE INDEX CONCURRENTLY`), and its snapshot lands
+as `meta/0580_snapshot.json` patched with the fork's soft-delete columns
+(`archived_at`/`deleted_at` on agents, companies, documents, goals, issues,
+routines, copied verbatim from `meta/0579_snapshot.json`) so
+`migration-snapshot-drift.test.ts` still compares the merged schema.
+Upstream also trimmed its own rolling snapshot window (its
+`meta/0571_snapshot.json` became its `meta/0576_snapshot.json`, colliding
+with the fork's); the fork's snapshot set keeps its own `0571`/`0576` files,
+and upstream's journal entry is renumbered to fork idx 580.
+Upstream's storybook 11 bump (`8a325e74c5`) is deliberately not carried: it
+changed `pnpm-lock.yaml` without the reporting-lock proof renewal a fork
+merge must carry with it (upstream's own refresh had not merged by
+`ff3cdfe8a9`, so no upstream commit holds both), its seven files resolve to
+the reviewed master state (`1c7a5f302f`), and the next integration that
+inherits upstream's refresh carries the bump.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
