@@ -23,7 +23,9 @@ this merge integrates upstream through `711bb82007` (2026-12-23, 50 commits)
 and, re-fetched while in flight, through `ea82ca0d2e` (1 more commit); the
 next merge integrates upstream through `ff3cdfe8a9` (2026-12-23, 22 commits:
 the task-named `3c772f494c` batch plus one commit that landed while the merge
-was in flight).
+was in flight); this merge integrates upstream through `043c3bdde5` (2026-12-23,
+12 commits: the task-named `8dfbe4ea03` batch plus one commit that landed while
+the merge was in flight).
 That batch renumbers upstream's `0576_messy_celestials` to fork `0580` (fork
 numbers are append-only; its `client.ts` top-level-statements entry follows
 the new name — it builds `CREATE INDEX CONCURRENTLY`), and its snapshot lands
@@ -35,12 +37,17 @@ Upstream also trimmed its own rolling snapshot window (its
 `meta/0571_snapshot.json` became its `meta/0576_snapshot.json`, colliding
 with the fork's); the fork's snapshot set keeps its own `0571`/`0576` files,
 and upstream's journal entry is renumbered to fork idx 580.
-Upstream's storybook 11 bump (`8a325e74c5`) is deliberately not carried: it
-changed `pnpm-lock.yaml` without the reporting-lock proof renewal a fork
-merge must carry with it (upstream's own refresh had not merged by
-`ff3cdfe8a9`, so no upstream commit holds both), its seven files resolve to
-the reviewed master state (`1c7a5f302f`), and the next integration that
-inherits upstream's refresh carries the bump.
+Upstream's storybook 11 bump (`8a325e74c5`) is now carried: the `ff3cdfe8a9`
+integration had deferred it because that batch changed `pnpm-lock.yaml`
+without the reporting-lock proof renewal a fork merge must carry with it
+(upstream's own refresh had not merged by `ff3cdfe8a9`, so no upstream commit
+held both; its seven files were resolved to the reviewed master state
+`1c7a5f302f`). This merge takes upstream's trusted master lockfile refresh
+(`164b82bbf3`), which holds both the storybook 11 resolution and the renewed
+`report-lock.json`/`report-lock.patch` proof. The fork's lockfile delta since
+`ff3cdfe8a9` was only that deferral, and the fork-only
+`packages/plugins/plugin-nextcloud-talk` has no lockfile importer and no
+external dependencies, so upstream's refreshed lockfile loses nothing.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
