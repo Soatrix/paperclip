@@ -13,11 +13,12 @@ interface EventOptions {
   text?: string;
   mentions?: Record<string, unknown>;
   replyTo?: string;
+  replyToId?: string;
   secret?: string;
 }
 
 /** A webhook request as Talk 25 sends it. */
-function delivery({ id = "7", sender = "dan", text = "{mention-user1}, are you here?", mentions = {}, replyTo, secret = SECRET }: EventOptions) {
+function delivery({ id = "7", sender = "dan", text = "{mention-user1}, are you here?", mentions = {}, replyTo, replyToId = "3", secret = SECRET }: EventOptions) {
   const rawBody = JSON.stringify({
     type: "Create",
     actor: { type: "Person", id: `users/${sender}`, name: "Dan" },
@@ -26,7 +27,7 @@ function delivery({ id = "7", sender = "dan", text = "{mention-user1}, are you h
       id,
       name: "message",
       content: JSON.stringify({ message: text, parameters: Object.keys(mentions).length ? mentions : [] }),
-      ...(replyTo && { inReplyTo: { actor: { id: `users/${replyTo}` }, object: { id: "3" } } }),
+      ...(replyTo && { inReplyTo: { actor: { id: `users/${replyTo}` }, object: { id: replyToId } } }),
     },
     target: { type: "Collection", id: "room1", name: "Office" },
   });
@@ -170,6 +171,21 @@ describe("Nextcloud Talk mentions", () => {
     await bridge.send({ id: "3", mentions: kira });
     expect(bridge.talk.at(-1)!.body.message).toBe("Kira (KM) could not start: Agent is paused");
     expect(bridge.open.size).toBe(0);
+  });
+
+  it("stays quiet about a run that is cut off after the agent has replied", async () => {
+    const endsWithNotice = async (reply: EventOptions) => {
+      const bridge = setup();
+      await bridge.send({ id: "7", mentions: kira });
+      await bridge.send({ id: "8", sender: "agent-kira", text: "Yes.", replyTo: "dan", replyToId: "7", ...reply }).catch(() => {});
+      bridge.started[0]!.end({ eventType: "error", payload: null });
+      await bridge.settle();
+      return bridge.talk.some(call => /did not finish/.test(String(call.body.message)));
+    };
+    expect(await endsWithNotice({})).toBe(false);
+    expect(await endsWithNotice({ replyToId: "6" })).toBe(true);
+    expect(await endsWithNotice({ sender: "agent-paige" })).toBe(true);
+    expect(await endsWithNotice({ secret: "wrong" })).toBe(true);
   });
 
   it("skips edits, reactions, guests and damaged events", () => {

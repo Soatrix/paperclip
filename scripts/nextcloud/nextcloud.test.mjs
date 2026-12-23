@@ -17,12 +17,12 @@ const env = {
 const escape = text => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
 // A small Nextcloud that keeps files and Talk messages in memory.
-function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures = 0, conversionStatus = 500 } = {}) {
+function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures = 0, conversionStatus = 500, office } = {}) {
   const files = new Map();
   const folders = new Set(["", "Team"]);
   const rooms = [];
   const calls = [];
-  const state = { files, folders, rooms, calls, beforePut: undefined, locks: new Set(), waits: [] };
+  const state = { files, folders, rooms, calls, beforePut: undefined, locks: new Set(), leftoverLocks: new Set(), waits: [] };
   let nextId = 100;
   const ocs = (data, status = 200) => Response.json({ ocs: { meta: { status: "ok" }, data } }, { status });
   const save = (path, content) => {
@@ -43,6 +43,11 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures
     const url = new URL(address);
     const method = options.method;
     calls.push({ method, path: url.pathname, body: options.body, headers: options.headers });
+    if (office && url.origin === "https://office.example.org") {
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers, undefined);
+      return office(options.body.get("data"));
+    }
     assert.equal(url.origin, "https://cloud.example.org");
     assert.equal(options.redirect, "error");
     assert.equal(options.headers.Authorization, `Basic ${Buffer.from("agent-one:app-secret").toString("base64")}`);
@@ -50,7 +55,7 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures
     const body = typeof options.body === "string" && options.body.startsWith("{") ? JSON.parse(options.body) : undefined;
     if (path === "/ocs/v2.php/cloud/user") return ocs({ id: uid, displayname: "Agent One", enabled: true, backend: "user_oidc", groups: ["Sales"] });
     if (path === "/ocs/v2.php/cloud/capabilities") {
-      return ocs({ version: { string: "32.0.1" }, capabilities: { files: { file_conversions: conversions }, richdocuments: { version: "9.0.0" }, spreed: { version: "22.0.0" } } });
+      return ocs({ version: { string: "32.0.1" }, capabilities: { files: { file_conversions: conversions }, richdocuments: { version: "9.0.0", config: office && { wopi_url: "http://office.internal", public_wopi_url: "https://office.example.org/" } }, spreed: { version: "22.0.0" } } });
     }
     if (path === "/ocs/v2.php/apps/files/api/v1/convert") {
       if (conversionFailures-- > 0) return ocs([], conversionStatus);
@@ -74,6 +79,7 @@ function fakeNextcloud({ uid = "agent-one", conversions = [], conversionFailures
         return new Response("", { status: 201 });
       }
       if (method === "PUT") {
+        if (state.leftoverLocks.has(name)) return new Response("", { status: 423 });
         state.beforePut?.();
         const current = files.get(name);
         if (!folders.has(parent)) return new Response("", { status: 409 });
@@ -239,6 +245,16 @@ test("an edit drops saved results that would now be wrong", () => {
   assert.equal(readXlsx(updateXlsx(source, "S", [{ reference: "B1", value: 9 }])).rows[1][1], "=SUM(B1:B1)");
 });
 
+test("a leftover lock tells the agent to stop trying", async () => {
+  const cloud = fakeNextcloud();
+  cloud.save("Team/a.docx", createDocx("Old"));
+  const before = cloud.files.get("Team/a.docx").content;
+  cloud.leftoverLocks.add("Team/a.docx");
+  await assert.rejects(command(cloud, ["doc", "append", "Team/a.docx", "--from", "-"], "New"), /Leave the file alone for an hour/);
+  assert.equal(cloud.files.get("Team/a.docx").content, before);
+  assert.equal(cloud.calls.filter(call => call.method === "PUT").length, 1);
+});
+
 test("files that are not Office files are refused", () => {
   assert.throws(() => readDocx(Buffer.from("plain text")), /not a Word or Excel file/);
   assert.throws(() => readDocx(createXlsx([{ name: "S", rows: [[1]] }])), /not a Word/);
@@ -307,6 +323,38 @@ test("a slow first PDF copy is tried again, but a refused one is not", async () 
   await assert.rejects(command(refused, ["pdf", "Team/a.docx"]), /not allowed to do that/);
   assert.equal(conversionCalls(refused), 1);
   assert.deepEqual(refused.waits, []);
+});
+
+test("when Nextcloud stops waiting, its Office server makes the PDF directly", async () => {
+  const conversions = [{ from: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", to: "application/pdf" }];
+  const start = office => {
+    const cloud = fakeNextcloud({ conversions, conversionFailures: Infinity, office });
+    cloud.save("Team/a.docx", "original");
+    return cloud;
+  };
+  let sent;
+  const cloud = start(async file => {
+    sent = [file.name, await file.text()];
+    return new Response("%PDF-1.7 copy");
+  });
+  assert.match(await command(cloud, ["pdf", "Team/a.docx"]), /^Created Team\/a\.pdf/);
+  assert.deepEqual(sent, ["a.docx", "original"]);
+  assert.equal(cloud.files.get("Team/a.pdf").content.toString(), "%PDF-1.7 copy");
+  assert.equal(conversionCalls(cloud), 1);
+
+  const raced = start(() => {
+    raced.save("Team/a.pdf", "someone else's");
+    return new Response("%PDF-1.7 copy");
+  });
+  await assert.rejects(command(raced, ["pdf", "Team/a.docx"]), /already exists/);
+  assert.equal(raced.files.get("Team/a.pdf").content.toString(), "someone else's");
+
+  for (const answer of [() => new Response("", { status: 403 }), () => new Response("<html>"), () => { throw new TypeError("offline"); }]) {
+    const unavailable = start(answer);
+    await assert.rejects(command(unavailable, ["pdf", "Team/a.docx"]), /only an administrator can fix/);
+    assert.equal(conversionCalls(unavailable), 3);
+    assert.equal(unavailable.files.has("Team/a.pdf"), false);
+  }
 });
 
 test("Talk messages can be sent, read and replied to", async () => {

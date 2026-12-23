@@ -10,6 +10,8 @@ export interface TalkMessage {
   text: string;
   /** Users named in the message, and the author of the message it replies to. */
   users: string[];
+  /** The id of the message it replies to, or an empty string. */
+  replyTo: string;
   /** Keys in the `groups` setting: the room for "everyone", or a mentioned group. */
   groups: string[];
 }
@@ -49,7 +51,8 @@ export function parseTalkMessage(body: unknown): TalkMessage | null {
     if (mention.type === "call") groups.add(text(target.id));
     if (mention.type === "user-group") groups.add(text(mention.id));
   }
-  const repliedTo = userId(record(object.inReplyTo).actor);
+  const parent = record(object.inReplyTo);
+  const repliedTo = userId(parent.actor);
   if (repliedTo) users.add(repliedTo);
 
   return {
@@ -64,6 +67,7 @@ export function parseTalkMessage(body: unknown): TalkMessage | null {
       return key.startsWith("mention-") ? `@${text(value.name)}` : text(value.name);
     }),
     users: [...users],
+    replyTo: text(record(parent.object).id),
     groups: [...groups],
   };
 }

@@ -10,7 +10,7 @@ When a person you trust mentions an agent in a Nextcloud Talk room, Paperclip st
 | A trusted person mentions everyone, or a group | Each agent in it starts, a few at a time |
 | Anyone else mentions an agent, including another agent | Nothing. This stops agents from waking each other in a loop |
 
-The plugin puts 👀 on a message when it wakes someone. If an agent cannot start or its run fails, the plugin says so in the room.
+The plugin puts 👀 on a message when it wakes someone. If an agent cannot start or its run fails before it replies, the plugin says so in the room.
 
 Each message gets its own run, without a Paperclip task. If the agent is busy, the new run starts beside its current work when the agent has a free run slot. Otherwise it waits in the agent's queue. It never interrupts a run.
 
