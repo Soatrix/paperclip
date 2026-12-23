@@ -312,3 +312,55 @@ test('nightly workflow fails the run when a lane fails', () => {
     'the summary job must fail when any lane failed, so the run conclusion reflects the suite',
   );
 });
+
+test('nightly lanes get the Runner daemon the nightly-only suites require', () => {
+  // The nightly-only native suites resolve the daemon and the fake Codex
+  // app-server at packages/paperclip-runner/runner/target/debug/ — the paths
+  // a local cargo build produces. PR CI never runs those suites, so nothing
+  // else in CI provides the binaries: the first split nightly run failed 9/9
+  // in native-warm-checkpoint-ownership.integration.test.ts with
+  // runner_remote_artifact_unavailable (run 51339847967, server shard 2/8).
+  const nightly = loadWorkflows().parsed.get('nightly.yml');
+  const builder = nightly?.jobs?.runner_binaries;
+  assert.ok(builder, 'nightly.yml must keep the runner_binaries job');
+  const builderCheckout = (builder.steps ?? []).find((step) =>
+    String(step.uses ?? '').startsWith('actions/checkout'),
+  );
+  assert.ok(
+    builderCheckout &&
+      /needs\.plan\.outputs\.sha/.test(String(builderCheckout.with?.ref ?? '')),
+    'the runner_binaries job must build from the commit the plan job resolved',
+  );
+  const builderRuns = stepRunsOf(builder).join('\n');
+  assert.match(
+    builderRuns,
+    /--bin paperclip-runnerd --bin fake-codex-app-server/,
+    'the runner_binaries job must build both binaries the nightly fixtures resolve',
+  );
+  const upload = (builder.steps ?? []).find((step) => /Upload the Runner daemon artifact/.test(String(step.name ?? '')));
+  assert.ok(
+    upload && upload.with?.['if-no-files-found'] === 'error',
+    'the runner_binaries job must fail loudly when the binaries are missing',
+  );
+  for (const lane of laneJobNames) {
+    const job = nightly?.jobs?.[lane];
+    assert.ok(job, `nightly.yml must keep the ${lane} lane`);
+    assert.match(
+      String(job.needs ?? ''),
+      /runner_binaries/,
+      `the ${lane} lane must wait for the Runner daemon build`,
+    );
+    const download = (job.steps ?? []).find((step) => /Runner daemon for nightly-only suites/.test(String(step.name ?? '')));
+    assert.ok(download, `the ${lane} lane must download the Runner daemon artifact`);
+    const withJson = JSON.stringify(download.with ?? {});
+    assert.match(withJson, /nightly-runner-daemon-linux-x64/, `the ${lane} lane must download the daemon artifact by name`);
+    assert.match(withJson, /target\/debug/, `the ${lane} lane must place the daemon at the target/debug path the fixtures resolve`);
+    const chmod = stepRunsOf(job).join('\n');
+    assert.match(chmod, /chmod \+x .*paperclip-runnerd/, `the ${lane} lane must restore the executable bit artifacts do not preserve`);
+  }
+  assert.match(
+    String(nightly?.jobs?.summary?.needs ?? ''),
+    /runner_binaries/,
+    'the summary job must aggregate the runner_binaries job so its failure fails the run',
+  );
+});

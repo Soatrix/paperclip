@@ -27,6 +27,19 @@ name: Nightly Full Test Suite
 # files keep running in parallel inside every shard instead of serially
 # against one long-lived cluster.
 #
+# The nightly-only native suites (restarts, warm-checkpoint ownership,
+# plugin runner probes) drive the real Runner daemon and the fake Codex
+# app-server fixture, resolving them at
+# packages/paperclip-runner/runner/target/debug/ — the locations a local
+# cargo build produces. PR CI never runs those suites, so nothing else in
+# CI provides the binaries: the first split nightly run failed 9/9 in
+# native-warm-checkpoint-ownership.integration.test.ts with
+# runner_remote_artifact_unavailable (run 51339847967, server shard 2/8).
+# The runner_binaries job builds the release daemon with the same toolchain
+# pin, caches and cargo command the "Soatrix CI cache writer" uses, and
+# every lane downloads the artifact into the target/debug location the
+# fixtures resolve.
+#
 # Shard coverage is pinned by .github/scripts/tests/nightly-shard-coverage
 # .test.mjs: it parses this file's matrices, replays every shard through
 # `run-vitest-stable.mjs --dry-run` and proves the union covers every suite
@@ -108,9 +121,135 @@ jobs:
           # use github.sha.
           echo "sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
 
+  # Builds the Runner daemon and the fake Codex app-server the nightly-only
+  # native suites resolve at packages/paperclip-runner/runner/target/debug/.
+  # Same toolchain pin, caches and build command as "Soatrix CI cache
+  # writer", so on a commit the writer already cached this is a restore plus
+  # a fingerprint check, and a cold build still fits the 40-minute timeout.
+  runner_binaries:
+    name: Build Runner daemon for nightly suites
+    needs: plan
+    if: github.repository == 'Soatrix/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          REQUESTED_COMMIT: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          checked="$(git rev-parse HEAD)"
+          if [ "$checked" != "$REQUESTED_COMMIT" ]; then
+            echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Pin the Runner Rust workspace path
+        id: runner_rust_workspace
+        run: |
+          set -euo pipefail
+          pinned="$HOME/paperclip-runner-rust"
+          # A symlink here is removed as a link, never followed into the checkout.
+          rm -rf "$pinned"
+          ln -s "$GITHUB_WORKSPACE/packages/paperclip-runner/runner" "$pinned"
+          echo "path=$pinned" >> "$GITHUB_OUTPUT"
+
+      - name: Select the pinned Runner Rust toolchain
+        working-directory: packages/paperclip-runner
+        run: |
+          set -euo pipefail
+          # Nightly lanes run on the same image the cache writer uses, but
+          # tolerate an image without rustup instead of failing the whole
+          # suite: without the pin the cache key simply will not match.
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo '::notice title=Runner Rust cache::rustup is unavailable; building with the image default toolchain'
+            exit 0
+          fi
+          rustup show
+          toolchain="$(rustup show active-toolchain | awk '{print $1}')"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+          # rust-cache hashes every installed toolchain into the cache key.
+          # Remove every toolchain except the pin, so the key depends on the
+          # pinned compiler and the lockfile alone. Keep this step identical
+          # to the writer's so the keys agree.
+          extra_toolchains="$(rustup toolchain list | awk '{print $1}' | grep -vx "$toolchain" || true)"
+          if [ -n "$extra_toolchains" ]; then
+            echo "$extra_toolchains" | xargs -n1 rustup toolchain uninstall \
+              || echo '::notice title=Runner Rust cache::could not remove an extra toolchain; the cache key may not match'
+          fi
+          rustup toolchain list
+
+      - name: Restore Runner Rust dependencies (read only)
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: ${{ steps.runner_rust_workspace.outputs.path }} -> target
+          shared-key: release-runner-v2-${{ hashFiles('packages/paperclip-runner/runner/Cargo.toml', '.cargo/config', '.cargo/config.toml', 'packages/.cargo/config', 'packages/.cargo/config.toml', 'packages/paperclip-runner/.cargo/config', 'packages/paperclip-runner/.cargo/config.toml', 'packages/paperclip-runner/runner/.cargo/config', 'packages/paperclip-runner/runner/.cargo/config.toml') }}
+          # Mirror the master writer: these also feed the cache key.
+          cache-workspace-crates: false
+          cache-bin: false
+          # Restore only. Never let a nightly run evict master's entry.
+          save-if: false
+
+      # The Runner's own crate is what rust-cache leaves out (it drops
+      # workspace crates when it saves). Restoring the writer's release
+      # crate turns the build below into a fingerprint check.
+      - name: Compute the Runner release crate cache key
+        id: runner_release_crate_key
+        run: echo "scope=$(node scripts/runner-release-crate-cache.mjs scope)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Runner release crate (read only)
+        id: runner_release_crate
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/paperclip-runner/runner/target/release/.fingerprint/paperclip-runner-core-*
+            packages/paperclip-runner/runner/target/release/deps/libpaperclip_runner_core-*
+            packages/paperclip-runner/runner/target/release/deps/paperclip_runner_core-*.d
+            packages/paperclip-runner/runner/target/release/deps/paperclip_runnerd-*
+            packages/paperclip-runner/runner/target/release/paperclip-runnerd
+            packages/paperclip-runner/runner/target/release/paperclip-runnerd.d
+            packages/paperclip-runner/runner/target/release/.fingerprint/paperclip-process-table-*
+            packages/paperclip-runner/runner/target/release/deps/libpaperclip_process_table-*
+            packages/paperclip-runner/runner/target/release/deps/paperclip_process_table-*.d
+          key: runner-release-crate-v1-${{ steps.runner_release_crate_key.outputs.scope }}-${{ hashFiles('packages/paperclip-runner/rust-toolchain.toml', 'packages/paperclip-runner/acpx-profiles.json', 'packages/paperclip-runner/antigravity-distributions.json', 'packages/paperclip-runner/runner/Cargo.toml', 'packages/paperclip-runner/runner/Cargo.lock', 'packages/paperclip-runner/runner/crates/**', 'packages/paperclip-runner/protocol/**', 'packages/paperclip-runner/test-fixtures/**', 'packages/paperclip-runner/test/fixtures/**', 'tests/runner-e2e/fixtures/**') }}
+
+      - name: Mark the restored Runner release crate current
+        if: ${{ steps.runner_release_crate.outputs.cache-hit == 'true' }}
+        run: node scripts/runner-release-crate-cache.mjs mark-current
+
+      # Same command as the cache writer's release warm step.
+      - name: Build the Runner daemon and fake Codex app-server
+        working-directory: packages/paperclip-runner
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --bin paperclip-runnerd --bin fake-codex-app-server
+
+      - name: Upload the Runner daemon artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: |
+            packages/paperclip-runner/runner/target/release/paperclip-runnerd
+            packages/paperclip-runner/runner/target/release/fake-codex-app-server
+          if-no-files-found: error
+          retention-days: 3
+
   general_server:
     name: Nightly server suites (${{ matrix.shard_label }})
-    needs: plan
+    needs: [plan, runner_binaries]
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -162,6 +301,20 @@ jobs:
             exit 1
           fi
 
+      - name: Download the Runner daemon for nightly-only suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/debug
+
+      - name: Make the Runner daemon binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit.
+          chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -182,7 +335,7 @@ jobs:
 
   general_chat:
     name: Nightly chat suites
-    needs: plan
+    needs: [plan, runner_binaries]
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -204,6 +357,20 @@ jobs:
             echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
             exit 1
           fi
+
+      - name: Download the Runner daemon for nightly-only suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/debug
+
+      - name: Make the Runner daemon binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit.
+          chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -225,7 +392,7 @@ jobs:
 
   workspaces_a:
     name: Nightly workspaces-a suites
-    needs: plan
+    needs: [plan, runner_binaries]
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -247,6 +414,20 @@ jobs:
             echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
             exit 1
           fi
+
+      - name: Download the Runner daemon for nightly-only suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/debug
+
+      - name: Make the Runner daemon binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit.
+          chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -268,7 +449,7 @@ jobs:
 
   workspaces_b:
     name: Nightly workspaces-b suites
-    needs: plan
+    needs: [plan, runner_binaries]
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -290,6 +471,20 @@ jobs:
             echo "::error::Checked out ${checked} but the requested commit is ${REQUESTED_COMMIT}"
             exit 1
           fi
+
+      - name: Download the Runner daemon for nightly-only suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/debug
+
+      - name: Make the Runner daemon binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit.
+          chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -311,7 +506,7 @@ jobs:
 
   workspaces_c:
     name: Nightly workspaces-c suites
-    needs: plan
+    needs: [plan, runner_binaries]
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -334,6 +529,20 @@ jobs:
             exit 1
           fi
 
+      - name: Download the Runner daemon for nightly-only suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/debug
+
+      - name: Make the Runner daemon binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit.
+          chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -354,7 +563,7 @@ jobs:
 
   serialized:
     name: Nightly serialized suites (${{ matrix.shard_label }})
-    needs: plan
+    needs: [plan, runner_binaries]
     if: github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -394,6 +603,20 @@ jobs:
             exit 1
           fi
 
+      - name: Download the Runner daemon for nightly-only suites
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: nightly-runner-daemon-linux-x64
+          path: packages/paperclip-runner/runner/target/debug
+
+      - name: Make the Runner daemon binaries executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifacts do not preserve the executable bit.
+          chmod +x packages/paperclip-runner/runner/target/debug/paperclip-runnerd \
+            packages/paperclip-runner/runner/target/debug/fake-codex-app-server
+
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
@@ -414,7 +637,7 @@ jobs:
 
   summary:
     name: Nightly run summary
-    needs: [plan, general_server, general_chat, workspaces_a, workspaces_b, workspaces_c, serialized]
+    needs: [plan, runner_binaries, general_server, general_chat, workspaces_a, workspaces_b, workspaces_c, serialized]
     if: always() && github.repository == 'Soatrix/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 5
