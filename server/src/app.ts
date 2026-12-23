@@ -125,8 +125,6 @@ import { companySkillPolicyRoutes } from "./routes/company-skill-policy.js";
 import { inboxAgentPolicyRoutes } from "./routes/inbox-agent-policy.js";
 import { builtInAgentRoutes } from "./routes/built-in-agents.js";
 import { folderRoutes } from "./routes/folders.js";
-import { summarySlotRoutes } from "./routes/summary-slots.js";
-import { statusCardRoutes } from "./routes/status-cards.js";
 import { recordRoutes } from "./routes/records.js";
 import { coordinationRoutes } from "./routes/coordination.js";
 import { teamsCatalogRoutes } from "./routes/teams-catalog.js";
@@ -885,8 +883,6 @@ export async function createApp(
   apiDispatch.use(agentCommentaryRoutes(db));
   apiDispatch.use(agentChatMessageRoutes(db));
   apiDispatch.use(builtInAgentRoutes(db));
-  apiDispatch.use(summarySlotRoutes(db));
-  apiDispatch.use(statusCardRoutes(db, { heartbeat: headlessHeartbeat }));
   apiDispatch.use(recordRoutes(db, opts.storageService));
   apiDispatch.use(coordinationRoutes(db, { heartbeat: headlessHeartbeat }));
   apiDispatch.use(teamsCatalogRoutes(db));
@@ -1238,9 +1234,6 @@ export async function createApp(
     adapterRoutes({
       db,
       resolveRunnerTarget: (companyId, environmentId) => resolveAgentRunnerTargetForCompany(db, companyId, environmentId, undefined, workerManager),
-      getNativeRunnerEnabled: async () =>
-        (await instanceSettingsService(db).getExperimental())
-          .enableNativeRunner === true,
       getOpenAiDotEnabled: async () =>
         (await instanceSettingsService(db).getExperimental())
           .enableOpenAiDot === true,

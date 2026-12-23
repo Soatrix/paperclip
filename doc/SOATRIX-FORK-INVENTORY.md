@@ -89,6 +89,30 @@ external dependencies, so upstream's refreshed lockfile loses nothing). The
 to v3.5.0; the fork applies it to the seven retired workflow copies
 (`.github/retired-workflows/`), keeping `refresh-lockfile.yml`'s fork guard
 (`if: github.repository == 'paperclipai/paperclip'`).
+This merge integrates upstream through `7dfd6c7f0e`
+(2026-12-23, 35 commits: the task-named `9913dc0dac` batch of 34 plus one
+commit that landed while the merge was in flight). The batch carries
+upstream's `0577_material_living_tribunal`, renumbered to fork `0581`
+(fork numbers are append-only; it builds `CREATE INDEX CONCURRENTLY`, so its
+`client.ts` top-level-statements entry follows the new name), and its
+snapshot lands as `meta/0581_snapshot.json` patched with the fork's
+soft-delete columns from `meta/0580_snapshot.json` (12 keys: `archived_at`/
+`deleted_at` on agents, companies, documents, goals, issues, routines) so
+`migration-snapshot-drift.test.ts` still compares the merged schema.
+Upstream re-trimmed its rolling snapshot window again, colliding with the
+fork's `meta/0576_snapshot.json`; the fork's snapshot set keeps its own
+`0576`/`0577` files, and upstream's journal entry is renumbered to fork
+idx 581. Fifty files were changed by both sides since the previous baseline;
+forty-five auto-merged and an independent three-way re-merge of each
+reproduces the merge result exactly. Five resolved by hand follow the
+recorded patterns: the journal keeps the fork's entries and appends idx 581;
+the fork's `0576`/`0577` snapshots stay; `client.ts` keeps the renumbered
+top-level-statements list and adds `0581`; and
+`tests/runner-e2e/source-sdk-public-inputs.json` — which conflicted on
+`packages/shared/src/constants.ts` and `packages/shared/src/index.ts` —
+now holds the merged blobs' hashes. The batch adds no retired-workflow or
+lock-content changes (`pnpm-lock.yaml` and
+`tests/runner-e2e/report-lock.json` are untouched).
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through

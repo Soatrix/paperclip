@@ -36,7 +36,6 @@ export const DELIVERY_QUEUES = {
   queuedRunDispatch: "queued-run-dispatch",
   runStartHandover: "run-start-handover",
   reattachPhase: "reattach-phase",
-  statusCardEvaluation: "status-card-evaluation",
   runEvidenceMigration: "run-evidence-migration",
   providerTraceRetention: "provider-trace-retention",
   nativeRunnerEvidenceRetention: "native-runner-evidence-retention",
