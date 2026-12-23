@@ -91,7 +91,9 @@ to v3.5.0; the fork applies it to the seven retired workflow copies
 (`if: github.repository == 'paperclipai/paperclip'`).
 This merge integrates upstream through `7dfd6c7f0e`
 (2026-12-23, 35 commits: the task-named `9913dc0dac` batch of 34 plus one
-commit that landed while the merge was in flight). The batch carries
+commit that landed while the merge was in flight), and, re-fetched while in
+flight, through `23b49333a4` (4 more commits, no further migrations). The
+batch carries
 upstream's `0577_material_living_tribunal`, renumbered to fork `0581`
 (fork numbers are append-only; it builds `CREATE INDEX CONCURRENTLY`, so its
 `client.ts` top-level-statements entry follows the new name), and its
@@ -110,9 +112,11 @@ the fork's `0576`/`0577` snapshots stay; `client.ts` keeps the renumbered
 top-level-statements list and adds `0581`; and
 `tests/runner-e2e/source-sdk-public-inputs.json` — which conflicted on
 `packages/shared/src/constants.ts` and `packages/shared/src/index.ts` —
-now holds the merged blobs' hashes. The batch adds no retired-workflow or
-lock-content changes (`pnpm-lock.yaml` and
-`tests/runner-e2e/report-lock.json` are untouched).
+now holds the merged blobs' hashes. Upstream's `Swatinem/rust-cache`
+v2.9.2 → v2.9.3 action bump is applied to the two retired workflow copies
+that carry it (`.github/retired-workflows/ci-work-benchmark.yml`,
+`.github/retired-workflows/runner-windows.yml`); `pnpm-lock.yaml` and
+`tests/runner-e2e/report-lock.json` are untouched.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
