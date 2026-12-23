@@ -1,5 +1,6 @@
 import { publishLiveEvent } from "../../services/live-events.js";
 import { createReceiptSignals } from "./receipt-signals.js";
+import { grokIntakeOfferSignals } from "./grok-intake-offer-wait.js";
 import { budgetServiceInTransaction } from "../../services/budgets.js";
 import { notifyExternalAgentSettlement } from "./muse-terminal-settlement.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../../services/delivery-work-notifications.js";
@@ -241,7 +242,7 @@ export function createNativeExternalBroker<S>(db:Db,provider:Provider,identity:I
       if(!created)throw conflict("Operation reservation failed.");return created;
     }));
   }
-  async function operation(subject:S,id:string,requestId:string,action:ExternalProviderOperation["action"],input:Record<string,unknown>,proof?:{continuationReceiptId:string;continuationPersisted:true}, waitForInlineGrokReport=false) {
+  async function operation(subject:S,id:string,requestId:string,action:ExternalProviderOperation["action"],input:Record<string,unknown>,proof?:{continuationReceiptId:string;continuationPersisted:true}) {
     const authority=await identity.authorize(subject,id),{binding:b,assignment:a}=authority;
     if(!z.uuid().safeParse(requestId).success||Buffer.byteLength(JSON.stringify(input))>256*1024)throw conflict("Use a UUID requestId and bounded arguments.");
     if(provider==="openai_dot"&&["request_user_input","consume_input"].includes(action))throw forbidden("Dot-family runtime questions remain disabled.");
@@ -251,8 +252,8 @@ export function createNativeExternalBroker<S>(db:Db,provider:Provider,identity:I
     const reserved=await reserveNativeOperation(subject,authority,command,proof);
     if(store.replay.some(status=>status===reserved.status))void forward(reserved).catch(()=>{});
     const runnerConnected = () => ports.get(a.runId)?.isRunnerConnected?.() === true;
-    const grokAccept = provider === "openai_dot" && b.providerKind === "grok_bot" && action === "accept";
-    const waitForCommit = (grokAccept || waitForInlineGrokReport) && runnerConnected();
+    const waitForCommit = provider === "openai_dot" && b.providerKind === "grok_bot" &&
+      (action === "accept" || action === "tool") && runnerConnected();
     const waitStartedAt = performance.now();
     const deadline = waitStartedAt + (waitForCommit ? 12_000 : 1_500);
     const observer = waitForCommit ? receiptSignals.observe(reserved.id) : null;
@@ -387,7 +388,10 @@ export function createNativeExternalBroker<S>(db:Db,provider:Provider,identity:I
           }
           return binding.providerKind === "grok_bot" && !old;
         }));
-        if (offered) publishAssignmentProgress();
+        if (offered) {
+          grokIntakeOfferSignals(db).committed(runId);
+          publishAssignmentProgress();
+        }
       },
       settle:async event=>{
         const p=event.payload,b=eventBinding(p),requestId=z.uuid().parse(p.requestId),outcome=z.record(z.string(),z.unknown()).parse(p.outcome);
@@ -460,7 +464,7 @@ export function createNativeExternalBroker<S>(db:Db,provider:Provider,identity:I
   return {
     operation, operationStatus, port,
     submitInlineGrokReport: (subject:S, assignmentId:string, requestId:string, report:Record<string,unknown>) =>
-      operation(subject, assignmentId, requestId, "tool", report, undefined, true),
+      operation(subject, assignmentId, requestId, "tool", report),
     revokeRun:async(runId:string)=>{await ports.get(runId)?.revoke?.().catch(()=>{});},
   };
 }
