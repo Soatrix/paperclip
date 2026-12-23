@@ -92,7 +92,9 @@ to v3.5.0; the fork applies it to the seven retired workflow copies
 This merge integrates upstream through `7dfd6c7f0e`
 (2026-12-23, 35 commits: the task-named `9913dc0dac` batch of 34 plus one
 commit that landed while the merge was in flight), and, re-fetched while in
-flight, through `23b49333a4` (4 more commits, no further migrations). The
+flight, through `23b49333a4` (4 more commits, no further migrations) and
+`0eb1c34598` (1 more, retiring upstream's `posthog-direct` telemetry
+sender). The
 batch carries
 upstream's `0577_material_living_tribunal`, renumbered to fork `0581`
 (fork numbers are append-only; it builds `CREATE INDEX CONCURRENTLY`, so its
