@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+import { parse } from './mini-yaml.mjs';
 
 // Soatrix: the nightly workflow shipped with an unquoted colon in its
 // workflow_dispatch input description ("(default: master)"), so GitHub
@@ -12,6 +12,12 @@ import { parse } from 'yaml';
 // in .github/workflows with a real YAML parser, so an invalid workflow can
 // never pass again, and then assert the nightly workflow's semantics on
 // the parsed structure.
+//
+// The parser is vendored (./mini-yaml.mjs) because the CI policy job runs
+// `node --test '.github/scripts/tests/*.test.mjs'` without node_modules.
+// It is strict and fails closed: unsupported YAML constructs throw with a
+// line number instead of being guessed at, so a workflow GitHub cannot
+// load never passes these tests either.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const workflowsDir = path.join(repoRoot, '.github', 'workflows');
