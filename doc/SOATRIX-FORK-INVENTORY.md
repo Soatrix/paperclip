@@ -14,11 +14,13 @@ PR #66 likewise squash-merged upstream through `0bb512cd` (2026-12-21); PR
 #69 likewise squash-merged upstream through `eab0d82b25` (2026-12-22); PR
 #74 merged upstream through `0bc8f6fc833f` (2026-12-22, a real merge, which
 moved git's merge-base with upstream off `76e76061fa`); PR #84 merged
-upstream through `8f02f0d03b` (2026-12-22, a real merge); this merge
-integrates upstream through `6dfa6a5952` (2026-12-22, 53 commits: the
+upstream through `8f02f0d03b` (2026-12-22, a real merge); the next merge
+integrated upstream through `6dfa6a5952` (2026-12-22, 53 commits: the
 task-named `b412ef4716da` batch grew to 36 commits through `29bc22ddac`
 between task creation and merge, and 17 more commits landed through
-`6dfa6a5952` while the merge was in flight, plus fork master's own PR #82).
+`6dfa6a5952` while the merge was in flight, plus fork master's own PR #82);
+this merge integrates upstream through `711bb82007` (2026-12-23, 50 commits)
+and, re-fetched while in flight, through `ea82ca0d2e` (1 more commit).
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
@@ -64,7 +66,16 @@ names, and their snapshots land as `meta/0572_snapshot.json`–
 soft-delete columns from `0571`), and drops the merge-re-introduced upstream
 copies `0564_jazzy_spacker_dave`, `0565_first_obadiah_stane` and
 `0567_minor_nebula` that the fork already integrates under `0569`/`0570`/
-`0571`.
+`0571`. The `711bb82007` integration renumbers upstream's
+`0574_busy_stephen_strange` / `0575_tan_loners` to fork `0578`/`0579` (fork
+numbers are append-only; upstream renumbered its own snapshots too — its
+`meta/0569_snapshot.json`/`meta/0570_snapshot.json` became `meta/0574_`/
+`meta/0575_`, clashing with fork's — so both sides had added
+`meta/0574_snapshot.json`/`meta/0575_snapshot.json`; the fork's stay, and
+upstream's land as `meta/0578_snapshot.json`/`meta/0579_snapshot.json`, with
+`0579` patched to carry the fork's soft-delete columns from `0577` since the
+drift test reads only the newest snapshot). Their `client.ts`
+top-level-statements entries follow the new names.
 
 The two blocks at the end are machine-checked by
 `.github/scripts/tests/soatrix-fork-inventory.test.mjs`, which runs in the

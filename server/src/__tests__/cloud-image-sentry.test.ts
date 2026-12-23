@@ -119,7 +119,7 @@ describe("production and cloud image Sentry install", () => {
     expect(install).toContain("test ! -e node_modules/.pnpm");
     const verify = stageBody("production-app-verify");
     const copy = verify.indexOf("--from=cloud-server-deps");
-    const guard = verify.indexOf("RUN test ! -e /app/server/node_modules/.pnpm");
+    const guard = verify.indexOf("test ! -e /app/server/node_modules/.pnpm");
     expect(copy).toBeGreaterThanOrEqual(0);
     expect(guard).toBeGreaterThan(copy);
   });
@@ -147,7 +147,10 @@ describe("production and cloud image Sentry install", () => {
     // same layers as production, so production itself keeps no RUN after the
     // provider-pack check (docker-image-layer-reuse.test.ts).
     const verify = stageBody("production-app-verify");
-    expect(verify).toContain("RUN cd /app/server/dist-runtime");
+    // The audit is folded into the stage's single post-build RUN
+    // (docker-image-layer-reuse.test.ts), so it appears as a continuation
+    // line rather than its own RUN instruction.
+    expect(verify).toContain("cd /app/server/dist-runtime");
     expect(verify).toContain("gosu 65534:65534 node --input-type=module");
     expect(verify).toContain('createRequire("file:///app/server/dist-runtime/index.mjs")');
     expect(verify).toContain('require.resolve("@sentry/node")');
@@ -155,7 +158,7 @@ describe("production and cloud image Sentry install", () => {
     expect(verify).toContain("assert.equal(pkg.version, expected)");
     expect(verify).toContain('await import("@sentry/node")');
     expect(verify).toContain('assert.equal(typeof sdk.init, "function")');
-    expect(verify.indexOf("RUN cd /app/server/dist-runtime")).toBeGreaterThan(verify.indexOf("--from=cloud-server-deps"));
+    expect(verify.indexOf("cd /app/server/dist-runtime")).toBeGreaterThan(verify.indexOf("--from=cloud-server-deps"));
     // production inherits a checked tree: it copies from production-app-verify.
     expect(stageBody("production")).toContain("--from=production-app-verify");
   });

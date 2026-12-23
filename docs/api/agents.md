@@ -178,6 +178,16 @@ managed-only and Kubernetes execution policies):
   or `plugin`) fails with `422` and `details.code` set to `dot_workspace`.
 - Local non-sandbox Dot agents keep `dotWorkspaceAccess: true` support.
 
+### Microsoft Foundry experimental gate
+
+Creating an agent with `adapterType: "paperclip_runner"` and
+`adapterConfig.provider: "azure_foundry"` (or switching an existing agent to
+`provider: "azure_foundry"`) requires `enableAzureFoundry: true` in instance
+experimental settings (`enableAzureFoundry` defaults to `false`). When disabled,
+create, hire, import, and provider-switch requests fail with `422` and
+`details.code` set to `paperclip_runner_azure_foundry_disabled`. Existing
+`azure_foundry` agents can still be edited without changing their provider.
+
 ## Pause Agent
 
 ```
@@ -371,11 +381,13 @@ Returns the full organizational tree for the company.
 GET /api/companies/{companyId}/adapters/{adapterType}/models
 ```
 
-Returns selectable models for an adapter type.
+Returns selectable models (`{ id, label, access? }`) for an adapter type.
 
 - For `codex_local`, models are merged with OpenAI discovery when available.
 - For `opencode_local`, models are discovered from `opencode models` and returned in `provider/model` format.
 - `opencode_local` does not return static fallback models; if discovery is unavailable, this list can be empty.
+- For `paperclip_runner` and `opencode_local`, pass `?provider=boundless` or `?provider=openrouter` to fetch the public Boundless or OpenRouter catalog. Pass `&refresh=1` (or `true` / `yes`) to bypass the in-memory catalog cache.
+- Boundless catalog entries include optional `access` metadata (for example `"apply"` on models that require approval) when provided by the upstream catalog, and omit `access` otherwise.
 
 ## Config Revisions
 
