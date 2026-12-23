@@ -87,6 +87,36 @@ test('nightly workflow exists with expected triggers', () => {
   );
 });
 
+test('nightly workflow follows the cache writer instead of running on push', () => {
+  // The paired-images deploy gate waits at most 10 minutes for every other
+  // push run on the same commit, so the multi-hour full suite must never be
+  // a push run. It follows "Soatrix CI cache writer" (which runs on each
+  // push to master) via workflow_run, and on that event checks out the
+  // triggering run's head SHA because github.sha would be the branch tip.
+  const nightly = loadWorkflows().parsed.get('nightly.yml');
+  const triggers = nightly.on ?? nightly[true];
+  assert.ok(!triggers.push, 'nightly.yml must not declare a push trigger');
+  const workflowRun = triggers.workflow_run;
+  assert.ok(workflowRun, 'nightly.yml must declare a workflow_run trigger');
+  assert.deepEqual(workflowRun.workflows, ['Soatrix CI cache writer']);
+  assert.deepEqual(workflowRun.types, ['completed']);
+  assert.deepEqual(workflowRun.branches, ['master']);
+
+  const steps = nightly?.jobs?.nightly_tests?.steps ?? [];
+  const checkout = steps.find((step) => String(step.uses ?? '').startsWith('actions/checkout'));
+  assert.match(
+    String(checkout?.with?.ref ?? ''),
+    /github\.event\.workflow_run\.head_sha/,
+    'workflow_run runs must check out the triggering run head SHA, not github.sha',
+  );
+  const verify = steps.find((step) => /Verify exact checkout identity/.test(String(step.name ?? '')));
+  assert.match(
+    JSON.stringify(verify),
+    /github\.event\.workflow_run\.head_sha/,
+    'the identity check must expect the triggering run head SHA on workflow_run events',
+  );
+});
+
 test('nightly workflow runs the full suite on this fork only', () => {
   const nightly = loadWorkflows().parsed.get('nightly.yml');
   const job = nightly?.jobs?.nightly_tests;

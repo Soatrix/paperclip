@@ -4,10 +4,26 @@ name: Nightly Full Test Suite
 # (crash recovery, restarts, lease expiry, workspace recovery) every night.
 # This ensures these slow suites execute regularly and catch regressions
 # that PR CI skips for speed.
+#
+# The suite must never run on a push event: the paired-images deploy gate
+# ("Verify exact-revision companion checks") waits at most 10 minutes for
+# every other push run on the same commit, and the suite takes hours. So
+# besides the nightly schedule, this workflow follows "Soatrix CI cache
+# writer" (which runs on each push to master) once it completes, giving
+# every merge full-suite coverage without ever producing a push run. On a
+# workflow_run event, github.sha is the default-branch tip, so the checkout
+# uses the triggering run's head_sha instead.
 
 on:
   schedule:
     - cron: '30 3 * * *'  # 03:30 UTC daily
+  workflow_run:
+    workflows:
+      - 'Soatrix CI cache writer'
+    types:
+      - completed
+    branches:
+      - master
   workflow_dispatch:
     inputs:
       ref:
@@ -71,13 +87,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.resolve_ref.outputs.sha || github.sha }}
+          ref: ${{ steps.resolve_ref.outputs.sha || github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - name: Verify exact checkout identity
         shell: bash
         env:
-          REQUESTED_COMMIT: ${{ steps.resolve_ref.outputs.sha || github.sha }}
+          REQUESTED_COMMIT: ${{ steps.resolve_ref.outputs.sha || github.event.workflow_run.head_sha || github.sha }}
         run: |
           set -euo pipefail
           checked="$(git rev-parse HEAD)"

@@ -18,10 +18,12 @@ name: Soatrix CI cache writer
 # A pull request that edits this file runs it without saving, so the run log
 # shows the computed keys for comparison with a Runner lane's restore keys.
 #
-# Additionally, this workflow runs the full test suite (including the 125
-# nightly-only suites) on every push to master, so upstream merges and
-# master pushes are validated against crash recovery, restarts, lease expiry,
-# and workspace recovery tests.
+# This workflow only writes the caches. Full-suite coverage after each push
+# to master lives in nightly.yml, which follows this workflow with a
+# workflow_run trigger. The suite must never run on a push event: the
+# paired-images deploy gate ("Verify exact-revision companion checks") waits
+# at most 10 minutes for every other push run on the same commit, and the
+# suite takes hours.
 
 on:
   push:
@@ -184,67 +186,3 @@ jobs:
             packages/paperclip-runner/runner/target/release/deps/libpaperclip_process_table-*
             packages/paperclip-runner/runner/target/release/deps/paperclip_process_table-*.d
           key: runner-release-crate-v1-${{ steps.runner_release_crate_key.outputs.scope }}-${{ hashFiles('packages/paperclip-runner/rust-toolchain.toml', 'packages/paperclip-runner/acpx-profiles.json', 'packages/paperclip-runner/antigravity-distributions.json', 'packages/paperclip-runner/runner/Cargo.toml', 'packages/paperclip-runner/runner/Cargo.lock', 'packages/paperclip-runner/runner/crates/**', 'packages/paperclip-runner/protocol/**', 'packages/paperclip-runner/test-fixtures/**', 'packages/paperclip-runner/test/fixtures/**', 'tests/runner-e2e/fixtures/**') }}
-
-  full_test_suite:
-    name: Full test suite (nightly suites included)
-    if: github.repository == 'Soatrix/paperclip' && github.ref == 'refs/heads/master' && github.event_name == 'push'
-    needs: [rust]
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: paperclip_test
-          POSTGRES_PASSWORD: disposable_ci_only
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U paperclip_test -d postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    env:
-      PAPERCLIP_CI_FULL: "1"
-      PAPERCLIP_TEST_POSTGRES_ADMIN_URL: postgresql://paperclip_test:disposable_ci_only@127.0.0.1:5432/postgres
-      PAPERCLIP_VITEST_RETRY: "1"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Verify exact checkout identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          printf 'Full test suite checkout: %s\n' "$GITHUB_SHA"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
-        with:
-          version: 9.15.4
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Install dependencies and prepare shared packages
-        uses: ./.github/actions/setup-ci-dependencies
-
-      - name: Run general tests (all shards)
-        run: pnpm test:run:general
-
-      - name: Run serialized tests (all shards)
-        run: pnpm test:run:serialized
-
-      - name: Record full test suite scope
-        run: |
-          echo "### Master push full test suite" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Source: `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          echo "Ran all 125 nightly-only suites plus standard PR suite." >> "$GITHUB_STEP_SUMMARY"
