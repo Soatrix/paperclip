@@ -405,6 +405,37 @@ const nightlyReleaseFixtureBinaries = (() => {
   return [...names].sort();
 })();
 
+// The usage-delivery suite resolves its recovery-fixture example through the
+// templated profile path (target/${fixtureProfile}/examples/...), which the
+// release sweep above cannot see. Sweep the examples segment explicitly so a
+// new example fixture referenced from the sources fails this guard, not a
+// nightly lane.
+const nightlyReleaseExampleFixtures = (() => {
+  const names = new Set();
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (NIGHTLY_BINARY_SKIP_DIRS.has(entry.name)) continue;
+        walk(child);
+      } else if (/\.(?:ts|tsx|mts|cts|mjs|cjs|js|rs)$/.test(entry.name)) {
+        const source = readFileSync(child, 'utf8');
+        for (const match of source.matchAll(/(?:target\/release|target\/\$\{[^}]+\})\/examples\/([A-Za-z][A-Za-z0-9._-]*)/g)) {
+          names.add(match[1]);
+        }
+      }
+    }
+  };
+  for (const dir of NIGHTLY_BINARY_SCAN_DIRS) walk(path.join(repoRoot, dir));
+  return [...names].sort();
+})();
+
 test('nightly lanes get the Runner daemon the nightly-only suites require', () => {
   // The nightly-only native suites resolve the daemon and the fake fixture
   // binaries at packages/paperclip-runner/runner/target/debug/ — the paths
@@ -449,6 +480,18 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
       uploadPaths,
       new RegExp(`target/release/${binary}\\b`),
       `the runner_binaries artifact must carry ${binary}`,
+    );
+  }
+  for (const example of nightlyReleaseExampleFixtures) {
+    assert.match(
+      builderRuns,
+      new RegExp(`--example ${example}\\b`),
+      `the runner_binaries job must build the ${example} example, which the nightly fixtures resolve in target/release/examples/`,
+    );
+    assert.match(
+      uploadPaths,
+      new RegExp(`target/release/examples/${example}\\b`),
+      `the runner_binaries artifact must carry the ${example} example`,
     );
   }
   for (const lane of laneJobNames) {
@@ -507,6 +550,13 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
         releaseChmodRun,
         new RegExp(`target/release/${binary}\\b`),
         `the ${lane} lane must chmod ${binary} at target/release`,
+      );
+    }
+    for (const example of nightlyReleaseExampleFixtures) {
+      assert.match(
+        releaseChmodRun,
+        new RegExp(`target/release/examples/${example}\\b`),
+        `the ${lane} lane must chmod the ${example} example at target/release/examples (artifacts do not preserve the executable bit)`,
       );
     }
     const shard = (job.steps ?? []).find((step) => /test:run:(general|serialized)/.test(String(step.run ?? '')));

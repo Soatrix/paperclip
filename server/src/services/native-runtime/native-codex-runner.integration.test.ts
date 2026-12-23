@@ -58,8 +58,15 @@ const fakeCodexBinary = resolve(
 );
 
 function ensureRunnerTestBinaries(): void {
+  // The nightly lanes download the daemon and the fake provider built from
+  // this same commit with this same locked release command into the
+  // target/release paths above and mark them provisioned: the lanes carry no
+  // cargo cache, so this build recompiles the crate tree for minutes with no
+  // test progress and the file-stall watchdog stops the run mid-build.
   // Cargo's freshness check is necessary even when the files exist: an older
-  // fake provider can otherwise exercise a different protocol than the source.
+  // fake provider can otherwise exercise a different protocol than the
+  // source.
+  if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED === "1") return;
   execFileSync("cargo", [
     "build",
     "--release",

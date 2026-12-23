@@ -248,7 +248,7 @@ jobs:
         working-directory: packages/paperclip-runner
         run: |
           set -euo pipefail
-          cargo build --release --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --bin paperclip-runnerd --bin fake-codex-app-server --bin fake-acpx-sidecar --bin fake-harness
+          cargo build --release --manifest-path runner/Cargo.toml --locked -p paperclip-runner-core --bin paperclip-runnerd --bin fake-codex-app-server --bin fake-acpx-sidecar --bin fake-harness --example recovery-fixture
 
       - name: Upload the Runner daemon artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -259,6 +259,7 @@ jobs:
             packages/paperclip-runner/runner/target/release/fake-codex-app-server
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar
             packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
           if-no-files-found: error
           retention-days: 3
 
@@ -351,7 +352,8 @@ jobs:
           chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
             packages/paperclip-runner/runner/target/release/fake-codex-app-server \
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
-            packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/fake-harness \
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -433,7 +435,8 @@ jobs:
           chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
             packages/paperclip-runner/runner/target/release/fake-codex-app-server \
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
-            packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/fake-harness \
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -515,7 +518,8 @@ jobs:
           chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
             packages/paperclip-runner/runner/target/release/fake-codex-app-server \
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
-            packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/fake-harness \
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -597,7 +601,8 @@ jobs:
           chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
             packages/paperclip-runner/runner/target/release/fake-codex-app-server \
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
-            packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/fake-harness \
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -679,7 +684,8 @@ jobs:
           chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
             packages/paperclip-runner/runner/target/release/fake-codex-app-server \
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
-            packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/fake-harness \
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -778,7 +784,8 @@ jobs:
           chmod +x packages/paperclip-runner/runner/target/release/paperclip-runnerd \
             packages/paperclip-runner/runner/target/release/fake-codex-app-server \
             packages/paperclip-runner/runner/target/release/fake-acpx-sidecar \
-            packages/paperclip-runner/runner/target/release/fake-harness
+            packages/paperclip-runner/runner/target/release/fake-harness \
+            packages/paperclip-runner/runner/target/release/examples/recovery-fixture
 
       - name: Setup pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
