@@ -50,6 +50,24 @@ batch adds no migrations, retired-workflow or lock-content changes; six files
 `server/src/routes/openapi.ts`) were changed by both sides since the
 previous baseline and merged cleanly — an independent three-way re-merge of
 each reproduces the merge result exactly, so neither side lost a change.
+The next merge integrates upstream through `ef956e436c`
+(2026-12-23, 22 commits: the task-named `75b79afa95` batch of 12 plus 10
+commits that landed while the merge was in flight, through `c2aba8ee88`,
+`7f6b032c6d` and `ef956e436c`). The batch adds no
+migrations, retired-workflow or lock-content changes. Upstream split
+`AGENT_CHAT_DIRECTIVE` into an `AGENT_CHAT_DIRECTIVE_REFERENCE` constant and
+an `AGENT_CHAT_DIRECTIVE_TAIL` with a `renderAgentChatDirective` helper; the
+merge keeps that structure and the fork's grouped chat-completion notice
+wording in the tail paragraph. Thirteen files were changed by both sides
+since the previous baseline; twelve auto-merged and an independent three-way
+re-merge of each reproduces the merge result exactly, and
+`server/src/services/agent-conversations.ts` resolved by hand keeps both
+sides' changes. The generated
+`packages/paperclip-runner/generated/capability/capability-contract.md`
+conflicted on its header stats and was regenerated from the merged
+`spec/capability/source-contract.json` with
+`packages/paperclip-runner/scripts/generate-capability-contract.mjs`
+(`check-capability-inventory.test.mjs` passes).
 Upstream's storybook 11 bump (`8a325e74c5`) was deliberately not carried by
 the `ff3cdfe8a9` integration: it changed `pnpm-lock.yaml` without the
 reporting-lock proof renewal a fork merge must carry with it (upstream's own
