@@ -316,7 +316,22 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     useLayoutEffect(() => {
       if (!Editor || !handingOff) return;
       let frame: number | null = null;
+      let deferredAttempt: ReturnType<typeof setTimeout> | null = null;
       let cancelled = false;
+      // True while a requestAnimationFrame call is about to invoke tryHandOff.
+      // Browser rAF always fires on a later frame, but a synchronous rAF
+      // implementation (jsdom test mocks, some polyfills) invokes the callback
+      // from the scheduling call itself; re-arming from inside that callback
+      // would then recurse on a single stack until it overflows.
+      let schedulingAttempt = false;
+      const scheduleAttempt = () => {
+        schedulingAttempt = true;
+        try {
+          frame = requestAnimationFrame(tryHandOff);
+        } finally {
+          schedulingAttempt = false;
+        }
+      };
       const tryHandOff = () => {
         if (cancelled) return;
         frame = null;
@@ -325,7 +340,14 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
           latestReadOnlyRef.current ? "[contenteditable], textarea" : '[contenteditable="true"], textarea',
         );
         if (!host || !editable || composingRef.current) {
-          frame = requestAnimationFrame(tryHandOff);
+          if (schedulingAttempt) {
+            // The rAF callback fired synchronously: yield to a fresh task so
+            // the stack can unwind and the editor can finish mounting before
+            // the next attempt.
+            deferredAttempt = setTimeout(scheduleAttempt, 0);
+            return;
+          }
+          scheduleAttempt();
           return;
         }
         handingOffRef.current = false;
@@ -349,6 +371,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
       return () => {
         cancelled = true;
         if (frame !== null) cancelAnimationFrame(frame);
+        if (deferredAttempt !== null) clearTimeout(deferredAttempt);
       };
     }, [Editor, handingOff]);
 

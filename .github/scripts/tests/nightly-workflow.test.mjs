@@ -344,6 +344,43 @@ const NIGHTLY_BINARY_SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'dis
 
 const nightlyFixtureBinaries = (() => {
   const names = new Set();
+  const walk = (dir, pattern, into) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (NIGHTLY_BINARY_SKIP_DIRS.has(entry.name)) continue;
+        walk(child, pattern, into);
+      } else if (/\.(?:ts|tsx|mts|cts|mjs|cjs|js|rs)$/.test(entry.name)) {
+        const source = readFileSync(child, 'utf8');
+        for (const match of source.matchAll(pattern)) {
+          if (!NIGHTLY_NON_BINARY_TARGET_DEBUG.has(match[1])) into.add(match[1]);
+        }
+      }
+    }
+  };
+  for (const dir of NIGHTLY_BINARY_SCAN_DIRS) {
+    walk(path.join(repoRoot, dir), /target\/debug\/([A-Za-z][A-Za-z0-9._-]*)/g, names);
+  }
+  return [...names].sort();
+})();
+
+// The plugin Runner suites resolve the daemon and the fake Codex app-server at
+// target/release (a local cargo build's location) and skip that build only
+// while a nightly lane marks the binaries provisioned, so the release
+// references are derived here the same way: a new release fixture binary must
+// fail this guard, not a nightly lane. The first nightly with the split
+// lanes showed why the build cannot stay in the suite (51380987886, server
+// shard 4/8): the lane has no cargo cache, the beforeAll recompilation made
+// no test progress for 8 minutes and the file-stall watchdog stopped the run
+// mid-build.
+const nightlyReleaseFixtureBinaries = (() => {
+  const names = new Set();
   const walk = (dir) => {
     let entries;
     try {
@@ -358,8 +395,39 @@ const nightlyFixtureBinaries = (() => {
         walk(child);
       } else if (/\.(?:ts|tsx|mts|cts|mjs|cjs|js|rs)$/.test(entry.name)) {
         const source = readFileSync(child, 'utf8');
-        for (const match of source.matchAll(/target\/debug\/([A-Za-z][A-Za-z0-9._-]*)/g)) {
+        for (const match of source.matchAll(/target\/release\/([A-Za-z][A-Za-z0-9._-]*)/g)) {
           if (!NIGHTLY_NON_BINARY_TARGET_DEBUG.has(match[1])) names.add(match[1]);
+        }
+      }
+    }
+  };
+  for (const dir of NIGHTLY_BINARY_SCAN_DIRS) walk(path.join(repoRoot, dir));
+  return [...names].sort();
+})();
+
+// The usage-delivery suite resolves its recovery-fixture example through the
+// templated profile path (target/${fixtureProfile}/examples/...), which the
+// release sweep above cannot see. Sweep the examples segment explicitly so a
+// new example fixture referenced from the sources fails this guard, not a
+// nightly lane.
+const nightlyReleaseExampleFixtures = (() => {
+  const names = new Set();
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (NIGHTLY_BINARY_SKIP_DIRS.has(entry.name)) continue;
+        walk(child);
+      } else if (/\.(?:ts|tsx|mts|cts|mjs|cjs|js|rs)$/.test(entry.name)) {
+        const source = readFileSync(child, 'utf8');
+        for (const match of source.matchAll(/(?:target\/release|target\/\$\{[^}]+\})\/examples\/([A-Za-z][A-Za-z0-9._-]*)/g)) {
+          names.add(match[1]);
         }
       }
     }
@@ -379,6 +447,11 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
     nightlyFixtureBinaries.includes('paperclip-runnerd') && nightlyFixtureBinaries.length > 1,
     `the binary sweep must find the target/debug fixtures, found: ${nightlyFixtureBinaries.join(', ')}`,
   );
+  assert.ok(
+    nightlyReleaseFixtureBinaries.includes('paperclip-runnerd')
+      && nightlyReleaseFixtureBinaries.includes('fake-codex-app-server'),
+    `the release binary sweep must find the plugin Runner fixtures, found: ${nightlyReleaseFixtureBinaries.join(', ')}`,
+  );
   const nightly = loadWorkflows().parsed.get('nightly.yml');
   const builder = nightly?.jobs?.runner_binaries;
   assert.ok(builder, 'nightly.yml must keep the runner_binaries job');
@@ -397,16 +470,28 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
     'the runner_binaries job must fail loudly when the binaries are missing',
   );
   const uploadPaths = String(upload?.with?.path ?? '');
-  for (const binary of nightlyFixtureBinaries) {
+  for (const binary of [...nightlyFixtureBinaries, ...nightlyReleaseFixtureBinaries]) {
     assert.match(
       builderRuns,
       new RegExp(`--bin ${binary}\\b`),
-      `the runner_binaries job must build ${binary}, which the nightly fixtures resolve at target/debug/`,
+      `the runner_binaries job must build ${binary}, which the nightly fixtures resolve in target/`,
     );
     assert.match(
       uploadPaths,
       new RegExp(`target/release/${binary}\\b`),
       `the runner_binaries artifact must carry ${binary}`,
+    );
+  }
+  for (const example of nightlyReleaseExampleFixtures) {
+    assert.match(
+      builderRuns,
+      new RegExp(`--example ${example}\\b`),
+      `the runner_binaries job must build the ${example} example, which the nightly fixtures resolve in target/release/examples/`,
+    );
+    assert.match(
+      uploadPaths,
+      new RegExp(`target/release/examples/${example}\\b`),
+      `the runner_binaries artifact must carry the ${example} example`,
     );
   }
   for (const lane of laneJobNames) {
@@ -432,6 +517,55 @@ test('nightly lanes get the Runner daemon the nightly-only suites require', () =
         `the ${lane} lane must chmod ${binary} (artifacts do not preserve the executable bit)`,
       );
     }
+    // The plugin Runner suites resolve their fixtures at target/release and
+    // build them themselves when the lane carries no cargo cache — a build
+    // long enough to trip the file-stall watchdog mid-run. Each lane must
+    // place the same artifact at target/release, chmod it, and mark the
+    // shard step so the suite trusts the provisioned binaries.
+    const releaseDownload = (job.steps ?? []).find((step) =>
+      /Runner release binaries for the plugin Runner suites/.test(String(step.name ?? '')),
+    );
+    assert.ok(
+      releaseDownload,
+      `the ${lane} lane must download the Runner release binaries the plugin Runner suites resolve`,
+    );
+    const releaseDownloadJson = JSON.stringify(releaseDownload.with ?? {});
+    assert.match(
+      releaseDownloadJson,
+      /nightly-runner-daemon-linux-x64/,
+      `the ${lane} lane must download the release binaries from the daemon artifact`,
+    );
+    assert.match(
+      releaseDownloadJson,
+      /target\/release/,
+      `the ${lane} lane must place the release binaries at the path the plugin Runner suites resolve`,
+    );
+    const releaseChmod = (job.steps ?? []).find((step) =>
+      /Make the Runner release binaries executable/.test(String(step.name ?? '')),
+    );
+    assert.ok(releaseChmod, `the ${lane} lane must chmod the release binaries (artifacts do not preserve the executable bit)`);
+    const releaseChmodRun = String(releaseChmod.run ?? '');
+    for (const binary of nightlyReleaseFixtureBinaries) {
+      assert.match(
+        releaseChmodRun,
+        new RegExp(`target/release/${binary}\\b`),
+        `the ${lane} lane must chmod ${binary} at target/release`,
+      );
+    }
+    for (const example of nightlyReleaseExampleFixtures) {
+      assert.match(
+        releaseChmodRun,
+        new RegExp(`target/release/examples/${example}\\b`),
+        `the ${lane} lane must chmod the ${example} example at target/release/examples (artifacts do not preserve the executable bit)`,
+      );
+    }
+    const shard = (job.steps ?? []).find((step) => /test:run:(general|serialized)/.test(String(step.run ?? '')));
+    assert.ok(shard, `the ${lane} lane must run a test shard`);
+    assert.equal(
+      shard.env?.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED,
+      '1',
+      `the ${lane} lane must mark the release binaries provisioned so the plugin Runner suite skips its cargo build`,
+    );
   }
   assert.match(
     String(nightly?.jobs?.summary?.needs ?? ''),

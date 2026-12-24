@@ -38,9 +38,17 @@ export function registerNativeIngressBootstrapRetrySuite(provider: "codex" | "op
     beforeAll(() => {
       execFileSync(process.execPath, [resolve(runnerWorkspace, "../scripts/build-verified-provider-entrypoints.mjs")],
         { cwd: resolve(runnerWorkspace, ".."), stdio: "pipe", timeout: 30_000 });
-      execFileSync("cargo", ["build", "--release", "--locked", "-p", "paperclip-runner-core",
+      // The nightly lanes download the daemon and the fake provider built
+      // from this same commit with this same locked release command into the
+      // target/release paths above and mark them provisioned: the lanes
+      // carry no cargo cache, so this build recompiles the crate tree for
+      // minutes with no test progress and the file-stall watchdog stops the
+      // run mid-build. Local runs still build.
+      if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED !== "1") {
+        execFileSync("cargo", ["build", "--release", "--locked", "-p", "paperclip-runner-core",
         "--bin", "paperclip-runnerd", "--bin", "fake-codex-app-server"],
-      { cwd: runnerWorkspace, stdio: "ignore", timeout: 600_000 });
+        { cwd: runnerWorkspace, stdio: "ignore", timeout: 600_000 });
+      }
     }, 660_000);
 
     const runControlledBootstrapRetry = async (scenario: {
