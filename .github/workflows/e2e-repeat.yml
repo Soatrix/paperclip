@@ -1,0 +1,84 @@
+name: E2E flake repeat
+
+# Repeats one Playwright test many times on a single runner to prove a flake
+# fix is stable, without running the full e2e lane. Dispatch it against the
+# branch that carries the fix:
+#   gh workflow run e2e-repeat.yml --ref <branch> [-f spec=<file:line>] [-f repeat_each=20]
+on:
+  workflow_dispatch:
+    inputs:
+      spec:
+        description: "Playwright test filter (file or file:line)"
+        type: string
+        default: "tests/e2e/disconnect-resilience.spec.ts:336"
+      repeat_each:
+        description: "Playwright --repeat-each count"
+        type: number
+        default: 20
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-flake-repeat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repeat:
+    name: repeat ${{ inputs.spec }} x${{ inputs.repeat_each }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PAPERCLIP_E2E_SKIP_LLM: "true"
+      PAPERCLIP_PLAYWRIGHT_CHANNEL: "chrome"
+      # A file:line filter is not a .spec.ts basename, so the config's dynamic
+      # worker resolution would fall back to a single worker. Two workers keep
+      # the run fast without more CPU contention than a shared lane has.
+      PAPERCLIP_E2E_WORKERS: "2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js for pnpm bootstrap
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        env:
+          NPM_CONFIG_AUDIT: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        with:
+          version: 9.15.4
+
+      - name: Install dependencies and prepare shared packages
+        uses: ./.github/actions/setup-ci-dependencies
+        with:
+          save-cache: 'false'
+
+      - name: Verify runner Chrome
+        # The GitHub Ubuntu runner image ships Google Chrome; use it directly
+        # instead of downloading Playwright browser bundles.
+        run: google-chrome --version
+
+      - name: Repeat the selected e2e test
+        env:
+          REPEAT_SPEC: ${{ inputs.spec }}
+          REPEAT_EACH: ${{ inputs.repeat_each }}
+        run: |
+          npx playwright test --config tests/e2e/playwright.config.ts "$REPEAT_SPEC" --repeat-each "$REPEAT_EACH"
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: playwright-flake-repeat-report
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          retention-days: 14
