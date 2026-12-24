@@ -27,7 +27,10 @@ was in flight); the next merge integrates upstream through `f0579a6a74`
 (2026-12-23, 6 commits); this merge integrates upstream through `043c3bdde5`
 (2026-12-23, 12 commits: the task-named `8dfbe4ea03` batch plus one commit that
 landed while the merge was in flight — the `f0579a6a74` merge had already
-carried the range's first 6 commits, so this merge completes it).
+carried the range's first 6 commits, so this merge completes it). PR #109
+merged upstream through `142fe05cb4` (2026-12-24, 18 commits, a real merge);
+the next merge integrates upstream through `f238d02c1a` (2026-12-24,
+1 commit).
 That batch renumbers upstream's `0576_messy_celestials` to fork `0580` (fork
 numbers are append-only; its `client.ts` top-level-statements entry follows
 the new name — it builds `CREATE INDEX CONCURRENTLY`), and its snapshot lands
@@ -219,6 +222,22 @@ patterns: the journal keeps the fork's entries and appends renumbered idx
 Microsoft Teams connected-agent task tools (`a9dad36226`, `142fe05cb4`) land
 behind the `enableTeams` managed experimental flag; no fork-guarded behavior
 in the touched files conflicts with them.
+The next merge integrates upstream through `f238d02c1a`
+(2026-12-24, 1 commit — upstream's #27137, which honors a board Retry as
+human direction for a low-trust boundary task and refuses an out-of-boundary
+self-wake monitor at schedule time). The batch adds no migrations, no
+retired-workflow changes, no lock-content changes and no SDK-registry
+inputs, so `client.ts`, the journal, the snapshots and
+`tests/runner-e2e/source-sdk-public-inputs.json` are unchanged. One file was
+changed by both sides since the previous baseline:
+`server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
+auto-merged with both sides' disjoint edits — the fork's `comment_on_task`
+`interrupt` passthrough and the three narrowed `heartbeatRuns`
+`.for("update")` selects stay, and upstream's
+`issueWithinResolvedLowTrustBoundary` import and `wakeKeepsTrust` boundary
+check land. The other six files carry no fork divergence and match
+upstream's tree exactly. Fork master's own #110 `LazyMarkdownEditor` test
+fix does not overlap the batch.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
