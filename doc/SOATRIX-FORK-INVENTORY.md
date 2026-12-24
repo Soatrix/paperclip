@@ -186,6 +186,39 @@ drizzle-orm must recompute both entries with `dependencyFingerprint` against
 the npm tarball the lock's integrity field pins, confirming the closure still
 parses with no runtime loaders or external imports (the only reviewed-closure
 delta this time was the version constant in `version.js`).
+The next merge integrates upstream through `142fe05cb4`
+(2026-12-24, 18 commits, the whole outstanding range; re-fetched while the
+merge was in flight and upstream had not moved). The batch carries upstream's
+`0582_quarantined_artifacts_issues_to_private`, renumbered to fork `0586`
+(fork numbers are append-only). The migration is UPDATE/INSERT-only — it
+builds no `CREATE INDEX CONCURRENTLY`, so it stays out of the `client.ts`
+top-level-statements set — and upstream ships no snapshot for it: the fork's
+snapshot set is unchanged, and upstream's journal entry is renumbered to
+fork idx 586. Upstream's `low-trust-task-privacy-routes.test.ts` reads the
+migration by its upstream filename and is re-pointed at the fork's
+`0586_quarantined_artifacts_issues_to_private.sql` with a `Soatrix` comment.
+`tests/runner-e2e/source-sdk-public-inputs.json` again holds the merged
+tree's blob hashes (877 entries: upstream's new
+`packages/shared/src/microsoft-teams-tools.ts` and its test are added, no
+entry is removed; every runtime pin is unchanged and `lockSha256` still
+equals the committed `report-lock.json` output, since no lock-content file
+changed in the range), and `staleSdkPublicInputs` against the merged head
+reports no stale inputs. Upstream's Phase 2 retirement of the legacy
+`sourceTrust` outbound quarantine and promotion routes (`f7e9794379`) deletes
+`server/src/services/source-trust.ts`,
+`server/src/services/document-source-trust.ts`,
+`server/src/routes/records-trust.ts`,
+`server/src/__tests__/source-trust.test.ts` and
+`ui/src/components/SourceTrustBadge.tsx`, none of which the fork had changed
+since the previous baseline, so the deletions stand and must not be
+resurrected. Twenty-three files were changed by both sides since the previous
+baseline; twenty-one auto-merged and an independent three-way re-merge of
+each reproduces the merge result exactly. The other two follow the recorded
+patterns: the journal keeps the fork's entries and appends renumbered idx
+586, and the SDK registry is regenerated from the merged tree. Upstream's
+Microsoft Teams connected-agent task tools (`a9dad36226`, `142fe05cb4`) land
+behind the `enableTeams` managed experimental flag; no fork-guarded behavior
+in the touched files conflicts with them.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
