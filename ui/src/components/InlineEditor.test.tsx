@@ -94,6 +94,22 @@ describe("InlineEditor restoring a draft after a reload", () => {
     expect(container.textContent).toBe("Their title");
   });
 
+  // Fresh data (bootstrap, a fast refetch) can reach the page before the
+  // draft restores, so the editor mounts already knowing the title moved on.
+  // The restore must still run its guarded check and surface the conflict
+  // instead of leaving the stale-based draft looking valid. Reproduces the
+  // ordering that made the disconnect-resilience e2e flake.
+  it("flags the conflict when a newer title reached the page before the restore", async () => {
+    serverTitle = "Their title";
+    await render("Their title");
+    await settle();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(serverTitle).toBe("Their title");
+    expect(textarea()?.value).toBe("My title");
+    expect(textarea()?.getAttribute("aria-invalid")).toBe("true");
+    expect(localStorage.getItem(STORAGE_KEY)).not.toBeNull();
+  });
+
   it("keeps an offline draft open until it can be saved", async () => {
     serverTitle = "Old title";
     let offline = true;
