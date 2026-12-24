@@ -4075,6 +4075,13 @@
       "when": 1798093902000,
       "tag": "0585_round_northstar",
       "breakpoints": true
+    },
+    {
+      "idx": 586,
+      "version": "7",
+      "when": 1798093903000,
+      "tag": "0586_quarantined_artifacts_issues_to_private",
+      "breakpoints": true
     }
   ]
 }
