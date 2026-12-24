@@ -10,10 +10,36 @@ import type { MarkdownEditorRef } from "@/components/MarkdownEditor";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mockControl = vi.hoisted(() => ({
-  /** Start the mock editor without its editable element, as the real one does. */
-  editableReady: false,
-}));
+const mockControl = vi.hoisted(() => {
+  const listeners: Array<() => void> = [];
+  const control = {
+    /** Start the mock editor without its editable element, as the real one does. */
+    editableReady: false,
+    /**
+     * Test hook: make the editable element appear now, on the test's signal.
+     * A 5 ms timer here used to race the test's fixed 1 ms and 20 ms waits on
+     * busy runners; only the test may decide when the editable exists.
+     */
+    showEditable() {
+      if (control.editableReady) return;
+      control.editableReady = true;
+      for (const listener of listeners.splice(0)) listener();
+    },
+    /** Mock-internal: call back when the editable appears; returns cleanup. */
+    onEditableReady(listener: () => void) {
+      if (control.editableReady) {
+        listener();
+        return () => {};
+      }
+      listeners.push(listener);
+      return () => {
+        const index = listeners.indexOf(listener);
+        if (index >= 0) listeners.splice(index, 1);
+      };
+    },
+  };
+  return control;
+});
 
 vi.mock("./MarkdownEditor", async () => {
   const React = await import("react");
@@ -24,9 +50,10 @@ vi.mock("./MarkdownEditor", async () => {
     const [ready, setReady] = React.useState(mockControl.editableReady);
     React.useEffect(() => {
       // The real editor creates its contenteditable after mount, on a later
-      // task than the handoff's first poll attempts.
-      const timer = setTimeout(() => setReady(true), 5);
-      return () => clearTimeout(timer);
+      // task than the handoff's first poll attempts. The editable appears
+      // only when the test calls mockControl.showEditable() — never on a
+      // timer, so no wait in this file can race the editor's readiness.
+      return mockControl.onEditableReady(() => setReady(true));
     }, []);
     React.useImperativeHandle(
       ref,
@@ -88,8 +115,15 @@ describe("LazyMarkdownEditor focus handoff", () => {
   // after mount, that recursed on a single stack until
   // "Maximum call stack size exceeded" escaped as an uncaught error and
   // failed the whole vitest shard (nightly workspaces-a).
+  //
+  // The test — not a timer — decides when the editable appears, and both the
+  // mid-state and the end state are awaited with vi.waitFor. The original
+  // fixed 1 ms and 20 ms sleeps raced the mock editor's 5 ms readiness timer
+  // on slow runners (PR #106 run 51597714417 and nightly 51614936817 on
+  // master 23608e4d, workspaces-a).
   it("completes the focus handoff when the editor's editable appears after mount, without recursing on synchronous rAF", async () => {
     const handleChange = vi.fn();
+    const raf = vi.mocked(window.requestAnimationFrame);
 
     await act(async () => {
       root.render(
@@ -104,30 +138,47 @@ describe("LazyMarkdownEditor focus handoff", () => {
     const textarea = container.querySelector("textarea");
     expect(textarea).not.toBeNull();
 
+    // The mount-time idle upgrade schedules one rAF of its own; from here on
+    // every rAF call is a handoff attempt.
+    raf.mockClear();
+
     await act(async () => {
       textarea!.focus();
     });
 
-    // The editable appears only after a later task, so the first poll
-    // attempts must neither recurse nor abandon the handoff.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1));
+    // The component does not await the editor module's dynamic import, so
+    // poll until the mock editor has mounted and the handoff has begun
+    // attempting — all while the editable is still absent. Two rAF calls
+    // prove a retry went through the `setTimeout(scheduleAttempt, 0)` guard:
+    // the first attempt arms rAF, its synchronous callback finds no editable
+    // and re-arms from a fresh task instead of recursing on the same stack.
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="mock-editor-starting"]'),
+      ).not.toBeNull();
+      expect(raf.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
+    // The editable has not been shown yet, so the handoff cannot have
+    // completed: the fallback textarea must still be live.
     expect(
       container.querySelector('[data-testid="lazy-markdown-editor-fallback"]'),
     ).not.toBeNull();
 
+    // The test decides when the editable appears; no timer can decide first.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      mockControl.showEditable();
     });
-    expect(
-      container.querySelector('[data-testid="lazy-markdown-editor-fallback"]'),
-    ).toBeNull();
-    const editable = container.querySelector<HTMLDivElement>(
-      '[data-testid="mock-editor-editable"]',
-    );
-    expect(editable).not.toBeNull();
-    expect(document.activeElement).toBe(editable);
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="lazy-markdown-editor-fallback"]'),
+      ).toBeNull();
+      const editable = container.querySelector<HTMLDivElement>(
+        '[data-testid="mock-editor-editable"]',
+      );
+      expect(editable).not.toBeNull();
+      expect(document.activeElement).toBe(editable);
+    });
     expect(handleChange).not.toHaveBeenCalled();
   });
 });
