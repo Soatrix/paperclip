@@ -244,7 +244,9 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
   const matchedCompany = useMemo(() => {
     if (!companyPrefix) return null;
     const requestedPrefix = companyPrefix.toUpperCase();
-    return companies.find((company) => company.issuePrefix.toUpperCase() === requestedPrefix) ?? null;
+    return companies.find((company) => company.issuePrefix.toUpperCase() === requestedPrefix)
+      ?? companies.find((company) => company.previousIssuePrefixes?.includes(requestedPrefix))
+      ?? null;
   }, [companies, companyPrefix]);
   const hasUnknownCompanyPrefix =
     Boolean(companyPrefix) && !companiesLoading && companies.length > 0 && !matchedCompany;

@@ -26,6 +26,8 @@ export interface Company {
   stoppedAt?: Date | null;
   aiBillingPolicy?: AiBillingPolicy;
   issuePrefix: string;
+  /** Prefixes this organization used before; links and task numbers that use one still open. */
+  previousIssuePrefixes?: string[];
   issueCounter: number;
   budgetMonthlyCents: number;
   spentMonthlyCents: number;
