@@ -712,7 +712,12 @@ jobs:
     needs: [gate, test_selection]
     if: ${{ always() && !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.full_ci == 'true' && ((needs.test_selection.outputs.plan || needs.gate.outputs.plan) == '' || fromJSON((needs.test_selection.outputs.plan || needs.gate.outputs.plan)).jobs.general_tests.run) }}
     runs-on: ${{ needs.gate.outputs.runner }}
-    timeout-minutes: 20
+    # Soatrix: the hosted lane shards ci:server into 8 bins against this job
+    # timeout. Upstream test growth has pushed the heaviest bin past 20 minutes
+    # (both attempts of PR run 51567865345 were cancelled by this job timeout,
+    # at 20m06s and 20m12s after job start), so the hosted ceiling is raised to
+    # 30 minutes. The AWS lane keeps its own matrix and is unaffected.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.gate.outputs.runner == 'ubuntu-latest' && 4 || 256 }}
