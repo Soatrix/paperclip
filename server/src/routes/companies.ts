@@ -1337,6 +1337,11 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
       await assertCompanyLifecycleAccess(req, companyId, "company:archive");
     }
 
+    // A new prefix renumbers every task, so it needs the same role as archiving.
+    if (body.issuePrefix !== undefined && body.issuePrefix !== existingCompany.issuePrefix) {
+      await assertCompanyLifecycleAccess(req, companyId, "company:archive");
+    }
+
     // PAP-749 task 1d-lite: ownerless cards route to the default decision owner,
     // so it must be a person who is an active member of this company.
     if (typeof body.defaultDecisionOwnerUserId === "string") {

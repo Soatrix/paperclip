@@ -298,6 +298,7 @@ import { createPluginHostServiceCleanup } from "./services/plugin-host-service-c
 import { pluginRegistryService } from "./services/plugin-registry.js";
 import { createHostClientHandlers } from "@paperclipai/plugin-sdk";
 import type { BetterAuthSessionResult } from "./auth/better-auth.js";
+import { previousIssuePrefixMiddleware } from "./middleware/previous-issue-prefixes.js";
 import { createCachedViteHtmlRenderer } from "./vite-html-renderer.js";
 import {
   DEFAULT_JSON_BODY_LIMIT,
@@ -638,6 +639,7 @@ export async function createApp(
   );
   app.use("/api", apiCompression());
   app.use(httpLogger);
+  app.use(previousIssuePrefixMiddleware(db));
   // Link server telemetry events to the acting user, company, and browser
   // session while a server telemetry plugin subscriber is active. Installs
   // without an active telemetry plugin skip context capture so browser tracing

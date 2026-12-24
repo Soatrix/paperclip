@@ -1111,7 +1111,7 @@ function MarkdownBodyImpl({
   const company = useOptionalCompany();
   const companies = company?.companies;
   const knownPrefixesKey = companies?.length
-    ? companies.map((c) => c.issuePrefix).join("\0")
+    ? companies.flatMap((c) => [c.issuePrefix, ...(c.previousIssuePrefixes ?? [])]).join("\0")
     : "";
   const knownPrefixes = useMemo(
     () => (knownPrefixesKey ? knownPrefixesKey.split("\0") : undefined),

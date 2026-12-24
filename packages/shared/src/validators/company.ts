@@ -39,6 +39,8 @@ export const updateCompanySchema = objectWithoutDefaults(
     .partial()
     .extend({
       status: z.enum(COMPANY_STATUSES).optional(),
+      /** Changing it renumbers existing tasks (ABC-12 becomes XYZ-12). */
+      issuePrefix: z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/, "Use 1 to 10 capital letters and digits, starting with a letter").optional(),
       spentMonthlyCents: z.number().int().nonnegative().optional(),
       // PAP-749 task 1d-lite: the default decision owner (a user). `null` clears
       // it, sending ownerless cards back to Unassigned.

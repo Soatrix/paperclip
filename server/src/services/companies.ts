@@ -26,6 +26,7 @@ import {
   costEvents,
 } from "@paperclipai/db";
 import { conflict, notFound, unprocessable } from "../errors.js";
+import { loadPreviousIssuePrefixes, previousIssuePrefixesOf } from "../middleware/previous-issue-prefixes.js";
 import { isCloudManagedInstance } from "./cloud-instance.js";
 import { notifyCloudOfPrimaryCompanyLifecycleChange } from "./cloud-lifecycle-sync.js";
 import {
@@ -143,10 +144,12 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
   };
 
   function enrichCompany<
-    T extends { logoAssetId: string | null; status: string; pauseReason: string | null; spentMonthlyCents: number },
+    T extends { issuePrefix: string; logoAssetId: string | null; status: string; pauseReason: string | null; spentMonthlyCents: number },
   >(company: T) {
+    const previousIssuePrefixes = previousIssuePrefixesOf(db, company.issuePrefix);
     return {
       ...company,
+      ...(previousIssuePrefixes.length > 0 ? { previousIssuePrefixes } : {}),
       status: company.status as Company["status"],
       pauseReason: company.pauseReason as Company["pauseReason"],
       spentMonthlyCents: Number(company.spentMonthlyCents ?? 0),
@@ -217,7 +220,16 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     // Only patch and environment facts gate the lock. Every comparison against
     // the company's own name or prefix happens below, under the lock.
     // An explicit prefix in the patch is the caller's decision; never override it.
-    if (companyPatch.issuePrefix !== undefined) return null;
+    if (companyPatch.issuePrefix !== undefined) {
+      const toPrefix = companyPatch.issuePrefix;
+      // FOR UPDATE also waits for tasks being created under the old prefix.
+      const [current] = await tx.select({ issuePrefix: companies.issuePrefix }).from(companies)
+        .where(eq(companies.id, companyId)).for("update");
+      if (!current || current.issuePrefix === toPrefix) return null;
+      const [holder] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.issuePrefix, toPrefix));
+      if (holder) throw conflict("Another organization uses this prefix.", { code: "issue_prefix_in_use" });
+      return { fromPrefix: current.issuePrefix, toPrefix };
+    }
     const nextName = companyPatch.name;
     if (typeof nextName !== "string" || nextName.trim().length === 0) return null;
     if (!isCloudManagedInstance()) return null;
@@ -476,11 +488,12 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           entityType: "company",
           entityId: id,
           details: {
-            source: "company_rename",
-            reason: "issue_prefix_rederived",
+            source: data.issuePrefix === undefined ? "company_rename" : "issue_prefix_change",
+            reason: data.issuePrefix === undefined ? "issue_prefix_rederived" : "issue_prefix_changed",
             ...result.issuePrefixRederived,
           },
         });
+        await loadPreviousIssuePrefixes(db);
       }
       if (result.reactivated) {
         await logActivity(db, {
