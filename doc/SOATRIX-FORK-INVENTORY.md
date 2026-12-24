@@ -169,7 +169,18 @@ Upstream's edits to its seventeen retired workflow definitions are applied to
 the `.github/retired-workflows/` copies; no workflow is restored and none
 newly retired. `pnpm-lock.yaml` and `tests/runner-e2e/report-lock.json` hold
 upstream's exact bytes from `5fd5d08503`, which `lockfile-trust.mjs` admits
-because every changed lock-content file matches that commit exactly.
+because every changed lock-content file matches that commit exactly. That
+lock bumps `drizzle-orm` from `0.45.2` to `0.45.4`, which required
+re-recording the two reviewed-closure fingerprints in
+`scripts/ci/reviewed-test-dependencies.mjs` (`index.js` now `78267624…`,
+`pg-core/index.js` now `0c6d8eec…`; full hashes in the contracts map). Those
+hashes are fork-maintained: upstream does not run the fork's
+`qualify_test_selection` job that enforces them, so an upstream drizzle-orm
+bump arrives with stale hashes, and a later integration that bumps
+drizzle-orm must recompute both entries with `dependencyFingerprint` against
+the npm tarball the lock's integrity field pins, confirming the closure still
+parses with no runtime loaders or external imports (the only reviewed-closure
+delta this time was the version constant in `version.js`).
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
