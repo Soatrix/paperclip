@@ -3,7 +3,7 @@ import { RUNNER_TOOL_BRIDGE_DIAGNOSTIC_CODE } from "../tool-input-coercion.js";
 import {
   classifyClaudeStatusBanner,
   CONTEXT_WINDOW_EXHAUSTED_ERROR_CODE,
-  createClaudeCompactionLoopGuard,
+  createClaudeCompactionTracker,
   isClaudeContextWindowExhaustedText,
 } from "./claude-status-banners.js";
 import { resolveCompletionContinuation } from "../completion-continuation.js";
@@ -863,9 +863,8 @@ class CodexAcpxSession implements HarnessSession {
   #progressItemId: string | null = null;
   #progressSegmentCount = 0;
   #lastFlushedMessageId: string | null = null;
-  /** Claude compaction banners in this session; pairs start and end notices. */
-  #compactionCount = 0;
-  #compactionGuard: ReturnType<typeof createClaudeCompactionLoopGuard> | null = null;
+  /** Tracks Claude compaction notice pairing and unproductive compaction loops. */
+  readonly #compactionTracker = createClaudeCompactionTracker();
   #assistantMessageId: string | null = null;
   #workspaceRoots: string[] | null = null;
   #closed = false;
@@ -1610,7 +1609,8 @@ class CodexAcpxSession implements HarnessSession {
     toolEvidence?: AcpxToolEvidence,
     sessionFailure?: { value?: { title?: string; details?: string } },
   ): Promise<void> {
-    this.#compactionGuard = this.#agent === "claude" ? createClaudeCompactionLoopGuard() : null;
+    this.#compactionTracker.beginTurn();
+    // Soatrix: the fork's stall watchdog stays alongside upstream's tracker.
     const stall = new AcpxTurnStallWatchdog(
       this.#turnStallTimeoutMs,
       this.#turnStartTimeoutMs,
@@ -1689,7 +1689,7 @@ class CodexAcpxSession implements HarnessSession {
       }
       this.#cancelPendingRuntimeRequests("provider turn settled", turnId);
       if (this.#terminalTurns.has(turnId)) return;
-      const compactionExhausted = this.#compactionGuard?.tripped ?? null;
+      const compactionExhausted = this.#agent === "claude" ? this.#compactionTracker.tripped : null;
       if (compactionExhausted) {
         const reaffirmedSemanticResult =
           this.#pendingSemanticTransfer?.turnId === turnId
@@ -2032,9 +2032,9 @@ class CodexAcpxSession implements HarnessSession {
         : null;
       if (banner) {
         // Harness lifecycle text is a status notice, never part of the answer.
-        if (banner.phase === "running") this.#compactionCount += 1;
+        const { noticeSequence, trip } = this.#compactionTracker.observeBanner(banner);
         const noticeId = banner.category === "context_compaction"
-          ? `${turnId}:compaction:${this.#compactionCount}`
+          ? `${turnId}:compaction:${noticeSequence}`
           : `${turnId}:status:${index}`;
         this.#emit(
           "provider.notice.recorded",
@@ -2053,14 +2053,13 @@ class CodexAcpxSession implements HarnessSession {
           },
           { turnId, itemId: noticeId },
         );
-        const trip = this.#compactionGuard?.observeBanner(banner) ?? null;
         if (trip) {
           void this.#host.interruptActiveTurn(trip.code).catch(() => undefined);
         }
         return;
       }
       if (!isReasoning && output.trim().length > 0) {
-        this.#compactionGuard?.observeProgress();
+        this.#compactionTracker.observeProgress();
       }
       let kimiCommentary: { text: string; itemId: string } | undefined;
       // The pinned Copilot mapper supplies actual native identity, including
@@ -2121,7 +2120,7 @@ class CodexAcpxSession implements HarnessSession {
       this.#flushProgress(turnId);
     }
     if (event.type === "tool_call") {
-      this.#compactionGuard?.observeProgress();
+      this.#compactionTracker.observeProgress();
     }
     if (event.type === "status" && event.tag === "usage_update") {
       this.#usage = boundedRecord({
