@@ -712,7 +712,10 @@ jobs:
     needs: [gate, test_selection]
     if: ${{ always() && !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.full_ci == 'true' && ((needs.test_selection.outputs.plan || needs.gate.outputs.plan) == '' || fromJSON((needs.test_selection.outputs.plan || needs.gate.outputs.plan)).jobs.general_tests.run) }}
     runs-on: ${{ needs.gate.outputs.runner }}
-    timeout-minutes: 20
+    # Soatrix fork: shard 7/8 hit exactly 20:06 on a healthy run (run
+    # 51567865345) and was cancelled with no failing test; 30 absorbs
+    # hosted-runner slowdowns on top of a rebalanced shard partition.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.gate.outputs.runner == 'ubuntu-latest' && 4 || 256 }}

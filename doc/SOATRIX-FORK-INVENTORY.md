@@ -490,6 +490,24 @@ writing one here.
   (which already sets `PAPERCLIP_CI_FULL=1`). This ensures upstream merges
   and master pushes are validated against these suites. Tests: all suites in
   `scripts/ci/nightly-only-suites.json`.
+- The `General tests` job in `.github/workflows/pr-trusted.yml` uses
+  `timeout-minutes: 30`; upstream keeps 20. With 8 hosted server shards,
+  shard 7/8 was cancelled at exactly 20:06 on a healthy PR run (Soatrix run
+  51567865345, 2026-12-24) with no failing test while sibling shards took
+  13.0-18.9 minutes, so a slow hosted runner could turn a green PR red. No
+  test guards a workflow timeout value.
+- `scripts/general-server-shard-durations.json` is re-measured from Soatrix
+  PR runs with the upstream refresh-script methodology instead of inheriting
+  upstream weights: upstream runners executed the general server lane
+  roughly 1.6x faster than the fork's hosted runners, and 861 of 2486
+  measured suites were missing from the inherited manifest, so the real
+  partition carried 72.5 file-minutes on one shard against 45.6 on the
+  lightest (measured from run 51567865345 attempt 1). An upstream merge
+  regenerates this manifest from upstream runs and supersedes the fork
+  refresh — on a merge conflict prefer the regenerated upstream file, then
+  re-measure from a fork run per the manifest's `$comment` if the hosted
+  shards skew again. Tests: `scripts/__tests__/run-vitest-stable-shard.test.mjs`
+  (manifest coverage and partition invariants).
 
 ### Known divergences kept on purpose
 - `headless-e2e-sdk-cli.test.ts`: the fork's split of the CLI scenario is kept;
@@ -548,6 +566,7 @@ scripts/__tests__/docker-cache-export-policy.test.mjs
 scripts/__tests__/eval-schedule-monitor.test.mjs
 scripts/__tests__/merge-queue-checks-workflow.test.mjs
 scripts/__tests__/release-verify-workflow.test.mjs
+scripts/__tests__/run-vitest-stable-shard.test.mjs
 scripts/__tests__/storybook-deploy.test.mjs
 scripts/ci/test-selection-pr-timings.test.mjs
 scripts/ci/test-selection-timings.test.mjs
