@@ -165,6 +165,11 @@ upstream retired the legacy cloud fast-response key store and deleted
 a slow-runner timeout comment, so the deletion stands and must not be
 resurrected; and `tests/runner-e2e/source-sdk-public-inputs.json` again holds
 the merged blobs' hashes (875 entries verified against the merged tree).
+Upstream's `release-workflow-injection.test.ts` (`48aa5da6a`) reads
+`.github/workflows/release.yml`, which the fork retired (`5d63fbdb3`), so the
+test's guard covers the retained release workflows (`release-smoke.yml`,
+`release-verify.yml`) instead — CI caught the missing file on the first head;
+do not resurrect `release.yml` or drop the retained-workflow scoping.
 Upstream's edits to its seventeen retired workflow definitions are applied to
 the `.github/retired-workflows/` copies; no workflow is restored and none
 newly retired. `pnpm-lock.yaml` and `tests/runner-e2e/report-lock.json` hold

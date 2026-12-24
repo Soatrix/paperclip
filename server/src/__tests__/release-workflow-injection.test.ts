@@ -25,6 +25,10 @@ function collectRunInputsInterpolations(workflowFile: string): string[] {
 describe("release workflow script injection guard", () => {
   it("never interpolates ${{ inputs.* }} or ${{ needs.*.outputs.* }} directly inside shell run: blocks", () => {
     expect(collectRunInputsInterpolations(".github/workflows/release-smoke.yml")).toEqual([]);
-    expect(collectRunInputsInterpolations(".github/workflows/release.yml")).toEqual([]);
+    // Soatrix: upstream (48aa5da6a) also guards .github/workflows/release.yml, which
+    // this fork retired to .github/retired-workflows/release.yml (5d63fbdb3). The
+    // guard covers the retained releaser .github/workflows/release-verify.yml
+    // instead; a later integration must not resurrect release.yml.
+    expect(collectRunInputsInterpolations(".github/workflows/release-verify.yml")).toEqual([]);
   });
 });
