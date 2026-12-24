@@ -125,8 +125,6 @@ import { companySkillPolicyRoutes } from "./routes/company-skill-policy.js";
 import { inboxAgentPolicyRoutes } from "./routes/inbox-agent-policy.js";
 import { builtInAgentRoutes } from "./routes/built-in-agents.js";
 import { folderRoutes } from "./routes/folders.js";
-import { summarySlotRoutes } from "./routes/summary-slots.js";
-import { statusCardRoutes } from "./routes/status-cards.js";
 import { recordRoutes } from "./routes/records.js";
 import { coordinationRoutes } from "./routes/coordination.js";
 import { teamsCatalogRoutes } from "./routes/teams-catalog.js";
@@ -326,7 +324,6 @@ import {
   stopServerMetrics,
 } from "./services/server-metrics.js";
 import { chatWebhookBodyParser } from "./middleware/chat-webhook-body.js";
-import { postHogRequestContextMiddlewareForEnv } from "./services/posthog-direct/request-context.js";
 import * as serverTelemetry from "./telemetry.js";
 import { createChatWebhookDiagnostics } from "./services/chat-webhook-diagnostics.js";
 
@@ -643,16 +640,15 @@ export async function createApp(
   app.use("/api", apiCompression());
   app.use(httpLogger);
   app.use(previousIssuePrefixMiddleware(db));
-  // Link server analytics events to the acting user, company, and browser
-  // session when direct PostHog delivery is on OR a server telemetry plugin
-  // subscriber is active (including `PAPERCLIP_POSTHOG_DIRECT=0`). Self-hosted
-  // servers without telemetry plugins skip context capture so posthog-js
-  // tracing headers are ignored there.
-  const postHogRequestContext =
+  // Link server telemetry events to the acting user, company, and browser
+  // session while a server telemetry plugin subscriber is active. Installs
+  // without an active telemetry plugin skip context capture so browser tracing
+  // headers are ignored there.
+  const telemetryRequestContext =
     typeof serverTelemetry.resolveTelemetryRequestContextMiddleware === "function"
       ? serverTelemetry.resolveTelemetryRequestContextMiddleware()
-      : postHogRequestContextMiddlewareForEnv();
-  if (postHogRequestContext) app.use(postHogRequestContext);
+      : null;
+  if (telemetryRequestContext) app.use(telemetryRequestContext);
   const privateHostnameGateEnabled = shouldEnablePrivateHostnameGuard({
     deploymentMode: opts.deploymentMode,
     deploymentExposure: opts.deploymentExposure,
@@ -887,8 +883,6 @@ export async function createApp(
   apiDispatch.use(agentCommentaryRoutes(db));
   apiDispatch.use(agentChatMessageRoutes(db));
   apiDispatch.use(builtInAgentRoutes(db));
-  apiDispatch.use(summarySlotRoutes(db));
-  apiDispatch.use(statusCardRoutes(db, { heartbeat: headlessHeartbeat }));
   apiDispatch.use(recordRoutes(db, opts.storageService));
   apiDispatch.use(coordinationRoutes(db, { heartbeat: headlessHeartbeat }));
   apiDispatch.use(teamsCatalogRoutes(db));
@@ -1240,9 +1234,6 @@ export async function createApp(
     adapterRoutes({
       db,
       resolveRunnerTarget: (companyId, environmentId) => resolveAgentRunnerTargetForCompany(db, companyId, environmentId, undefined, workerManager),
-      getNativeRunnerEnabled: async () =>
-        (await instanceSettingsService(db).getExperimental())
-          .enableNativeRunner === true,
       getOpenAiDotEnabled: async () =>
         (await instanceSettingsService(db).getExperimental())
           .enableOpenAiDot === true,

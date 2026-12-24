@@ -685,6 +685,7 @@ export interface CancelledTurnSettlement {
 }
 
 export interface HarnessSession {
+  readonly replaysSettledResult?: true;
   supportsTurnReasoning?(): boolean;
   downloadAttachment?: DownloadRunnerAttachment;
   turnControlCapabilities?(): NativeTurnControlCapabilities | null;

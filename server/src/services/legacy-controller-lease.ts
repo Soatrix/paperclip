@@ -19,6 +19,11 @@ export const LEGACY_CONTROLLER_RENEW_MS = 10_000;
 
 type Run = typeof heartbeatRuns.$inferSelect;
 
+/** The run fields the lease watch reads. Production callers hold full rows
+ * (always assignable to this Pick); unit tests build exactly this much. */
+type WatchedLegacyControllerRun = Pick<Run,
+  "id" | "companyId" | "runtimeMode" | "controllerBootId" | "controllerLeaseExpiresAt">;
+
 /** A lease lost before adapter dispatch: no provider work began, so the
  * continuation is retryable rather than an opaque `setup_failed`. */
 export const CONTROLLER_LEASE_LOST_FAILURE_CODE = "controller_lease_lost";
@@ -103,6 +108,18 @@ export const LEGACY_CONTROLLER_RENEWAL_RETRY_DELAY_MS = 1_000;
 
 export const LEGACY_CONTROLLER_RENEWAL_BUSY_RETRY_DELAY_MS = 250;
 
+/** The watch's first deadline never fires inside the initial renewal's own
+ * statement window. The remaining lease time is measured against this
+ * process's clock while the lease lives on the database's clock, so a
+ * controller whose clock runs ahead of the database computes a remaining time
+ * at or below zero for a lease the database still holds — a zero deadline then
+ * races and kills the healthy first renewal that the stale-lease tick below
+ * has already started. The deadline exists to stop waiting for a renewal that
+ * cannot succeed; a lease the database no longer holds is still aborted
+ * promptly by that attempt's rejection, which needs no statement window. */
+export const LEGACY_CONTROLLER_INITIAL_DEADLINE_FLOOR_MS =
+  LEGACY_CONTROLLER_RENEWAL_STATEMENT_TIMEOUT_MS + LEGACY_CONTROLLER_RENEWAL_RETRY_DELAY_MS + 1_000;
+
 function isStatementTimeout(error: unknown): boolean {
   for (let cause = error, depth = 0; cause && depth < 4; cause = (cause as { cause?: unknown }).cause, depth++) {
     if ((cause as { code?: unknown }).code === "57014") return true;
@@ -146,7 +163,7 @@ async function flushRenewals(db: Db, batch: RenewalBatch) {
         let issuedAt = 0;
         const outcomes = await controllerLeaseDb(db).transaction(async (tx) => {
           issuedAt = Date.now();
-          await tx.execute(sql`select set_config('statement_timeout', ${`${statementTimeoutMs}ms`}, true)`);
+          await tx.execute(sql`select set_config('statement_timeout', ${`${statementTimeoutMs}ms`}, true), set_config('idle_in_transaction_session_timeout', '15000ms', true)`);
           return renewLegacyControllerLeasesInTransaction(tx as unknown as Db, [...targets.values()]);
         });
         for (const request of requests) {
@@ -374,7 +391,7 @@ export async function revokeExpiredLegacyController(db: Db, run: Run): Promise<b
  * lease duration even when the database connection never settles. */
 export function watchLegacyControllerLease(
   db: Db,
-  run: Run,
+  run: WatchedLegacyControllerRun,
   controller: AbortController,
   { renewalStatementTimeoutMs = LEGACY_CONTROLLER_RENEWAL_STATEMENT_TIMEOUT_MS } = {},
 ) {
@@ -412,7 +429,7 @@ export function watchLegacyControllerLease(
     deadline.unref();
   };
   const initialRemainingMs = (run.controllerLeaseExpiresAt?.getTime() ?? 0) - Date.now();
-  armDeadline(Math.max(0, initialRemainingMs));
+  armDeadline(Math.max(0, initialRemainingMs, LEGACY_CONTROLLER_INITIAL_DEADLINE_FLOOR_MS));
   const assertOwned = async (stage?: "dispatching") => {
     if (stopped) return;
     controller.signal.throwIfAborted();

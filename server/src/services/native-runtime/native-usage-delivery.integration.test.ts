@@ -25,9 +25,18 @@ describe("producer-owned native usage", () => {
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: Db;
   beforeAll(async () => {
-    execFileSync("cargo", ["build", ...(fixtureProfile === "release" ? ["--release"] : []), "--locked",
-      "--manifest-path", resolve(runnerRoot, "Cargo.toml"), "-p", "paperclip-runner-core", "--example", "recovery-fixture"],
-    { timeout: 600_000, stdio: "pipe" });
+    // The nightly lanes download the recovery-fixture example built from
+    // this same commit with this same locked release command into the
+    // target/release path below and mark it provisioned: the lanes carry no
+    // cargo cache, so building here recompiles the crate tree for minutes
+    // with no test progress and the file-stall watchdog stops the run
+    // mid-build. Local runs still build, and cargo keeps a local build up
+    // to date.
+    if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED !== "1") {
+      execFileSync("cargo", ["build", ...(fixtureProfile === "release" ? ["--release"] : []), "--locked",
+        "--manifest-path", resolve(runnerRoot, "Cargo.toml"), "-p", "paperclip-runner-core", "--example", "recovery-fixture"],
+      { timeout: 600_000, stdio: "pipe" });
+    }
     database = await startEmbeddedPostgresTestDatabase("native-usage-delivery-");
     db = createDb(database.connectionString);
   }, 660_000);

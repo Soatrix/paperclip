@@ -75,7 +75,15 @@ describe("durable Dot Runner integration", () => {
   let root: string;
   beforeAll(async () => {
     const runnerRoot = fileURLToPath(new URL("../../../packages/paperclip-runner/", import.meta.url));
-    execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", join(runnerRoot, "runner/Cargo.toml"), "-p", "paperclip-runner-core", "--bin", "paperclip-runnerd"], { cwd: runnerRoot, stdio: "inherit", timeout: 600_000 });
+    // The nightly lanes download the daemon built from this same commit into
+    // the target/release path below and mark it provisioned: the lanes carry
+    // no cargo cache, so building here recompiles the crate tree for minutes
+    // with no test progress and the file-stall watchdog stops the run
+    // mid-build (nightly run 51410193251, server shard 1/8). Local runs
+    // still build, and cargo keeps a local build up to date.
+    if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED !== "1") {
+      execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", join(runnerRoot, "runner/Cargo.toml"), "-p", "paperclip-runner-core", "--bin", "paperclip-runnerd"], { cwd: runnerRoot, stdio: "inherit", timeout: 600_000 });
+    }
     if (externalUrl) await applyPendingMigrations(externalUrl);
     else temporary = await startEmbeddedPostgresTestDatabase("paperclip-dot-runner-");
     db = createDb(externalUrl ?? temporary.connectionString);
@@ -3166,12 +3174,16 @@ describe("durable Dot Runner integration", () => {
             offer: { assignmentId: assignment!.id, status: "offered" } });
           expect((await requestTurn()).offer).toEqual(pickup.offer);
           const legacy = await call("paperclip_grok_request_turn", intake);
+          const taskReadTool = pickup.offer.tools.find((tool: { operationId: string }) => tool.operationId === "get_task");
+          expect(taskReadTool).toMatchObject({ operationId: "get_task", inputSchema: { required: ["taskId"] } });
+          expect(legacy.offer.tools).toContainEqual(taskReadTool);
+          expect(legacy.offer.deferredToolIds).not.toContain("get_task");
           expect(legacy.offer).toMatchObject({
             assignmentId: assignment!.id, status: "offered", requestOrigin: "grok_conversation",
             text: pickup.offer.text, instructions: pickup.offer.instructions,
             toolUsageInstructions: expect.stringContaining("paperclip_grok_read"),
             deferredToolIds: expect.arrayContaining(["write_document"]),
-            tools: expect.arrayContaining(["get_task_history", "create_task", "paperclip_finish"]
+            tools: expect.arrayContaining(["search_tasks", "get_task_history", "get_agent", "call_api", "create_task", "paperclip_finish"]
               .map(operationId => expect.objectContaining({ operationId }))),
           });
           expect(JSON.stringify(legacy.offer).length).toBeLessThan(JSON.stringify(pickup.offer).length);

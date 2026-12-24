@@ -80,7 +80,7 @@ import {
   RoutineBatchRunFailedError,
 } from "./services/coordination/event-triggers.js";
 import type { createDeliveryWorkCoordinator } from "./services/delivery-work-coordinator.js";
-import { assertEphemeralServerConfig, assertEphemeralServerData } from "./services/ephemeral-server-contract.js";
+import { assertEphemeralServerConfig, assertEphemeralServerData, resolveValidatedDirectDatabaseUrl } from "./services/ephemeral-server-contract.js";
 import { claimVolumeFreeControllerState } from "./services/native-runtime/volume-free-controller-state.js";
 import { deploymentNotifications } from "./services/deployment-notifications.js";
 import { registerTerminalWorkspaceWork, TERMINAL_WORKSPACE_RETRY_MS } from "./services/terminal-workspace-work.js";
@@ -209,7 +209,6 @@ import { questionResponseDeliveryService, registerQuestionResponseDeliveryWork }
 import { moveAgentsOffRetiredEnvironments, retireUninstalledPluginEnvironments } from "./services/managed-plugin-uninstall.js";
 import { createAgentLifecycle } from "./services/agent-lifecycle.js";
 import { deliverNativeQuestionResponse } from "./services/native-runtime/native-question-bridge.js";
-import { registerStatusCardEvaluationWork, statusCardEvaluationService } from "./services/status-card-evaluation.js";
 import { createSecretProposalsService } from "./services/secret-proposals.js";
 import { environmentRuntimeService } from "./services/environment-runtime.js";
 import { historicalCleanupVerificationService } from "./services/historical-cleanup-verification.js";
@@ -574,7 +573,14 @@ async function startServerWithDatabaseTeardown(
     const migrationUrl = startupConfig.databaseMigrationUrl ?? startupConfig.databaseUrl;
     migrationSummary = await ensureMigrations(migrationUrl, "PostgreSQL");
 
-    db = createDb(startupConfig.databaseUrl, serverDatabaseClientOptions());
+    const directConnectionUrl = resolveValidatedDirectDatabaseUrl(
+      startupConfig.databaseUrl,
+      process.env.PAPERCLIP_DATABASE_LISTEN_URL,
+    );
+    db = createDb(startupConfig.databaseUrl, {
+      ...serverDatabaseClientOptions(),
+      ...(directConnectionUrl ? { directConnectionUrl } : {}),
+    });
     pluginMigrationDb = startupConfig.databaseMigrationUrl ? createDb(startupConfig.databaseMigrationUrl) : db;
     logger.info("Using external PostgreSQL via DATABASE_URL/config");
     activeDatabaseConnectionString = startupConfig.databaseUrl;
@@ -1471,7 +1477,6 @@ async function startServerWithDatabaseTeardown(
   });
   const externalObjects = externalObjectService(db as any, {
     pluginWorkerManager,
-    enabled: async () => (await instanceSettingsService(db).getExperimental()).enableExternalObjects === true,
   });
 
   // The retry backstop for orphan sandboxes. An acquire that rejects a
@@ -1739,7 +1744,6 @@ async function startServerWithDatabaseTeardown(
     releaseSettledNativeProcessesForShutdown = () => releaseOwnedSettledNativeRunProcessesAtShutdown(db as any);
     prepareHotRestartShutdown = heartbeat.prepareHotRestartShutdown;
     const routines = routineService(db as any, { pluginWorkerManager });
-    const statusCardEvaluation = statusCardEvaluationService(db as any, heartbeat);
     const issues = issueService(db as any);
     const mergedPullRequestConfirmations = issueThreadInteractionService(db as any, {
       wakeup: heartbeat.wakeup,
@@ -2146,14 +2150,6 @@ async function startServerWithDatabaseTeardown(
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
       await step("join_request_retention", () => registerJoinRequestRetentionWork(deliveryWork, joinRequestRetentionService(db as any),
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
-      await step("status_card_evaluation", () => {
-        const work = registerStatusCardEvaluationWork(deliveryWork, statusCardEvaluation,
-          () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped);
-        idleDeadlineOwners.statusCards = bindIdleDeadlineOwner(work.reconciliationSnapshot,
-          (tx, now, owner) => statusCardEvaluation.readIdleSchedule(tx, now, owner),
-          () => ({ coverage: { kind: "status_cards" } }));
-        return work.ready;
-      });
       await step("attention_retention", () => registerAttentionRetentionWork(deliveryWork, attentionRetentionService(db as any),
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
       await step("decision_prioritization", () => {
@@ -2524,7 +2520,7 @@ async function startServerWithDatabaseTeardown(
         step: "telemetry_flush",
         signal,
         timeoutMs: 5_000,
-        // Flushes queued events, then closes the Cloud PostHog client if any.
+        // Flushes queued collector events and drains in-flight plugin dispatches.
         run: () => shutdownTelemetry(),
         log: logger,
       });
