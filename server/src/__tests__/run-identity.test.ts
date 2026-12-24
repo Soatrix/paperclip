@@ -496,11 +496,14 @@ const support = externalDatabaseUrl ? { supported: true } : await getEmbeddedPos
     const initial = await initializeRunIdentity(db, { ...input, messageIds: [input.messageIds[0]], responsibleUserId: "A", cause: "instruction" });
     const pending = await reserveSteeredIdentity(db, { ...input, messageId: input.messageIds[1] });
     expect(pending?.status).toBe("pending");
-    const timer = setTimeout(async () => {
-      await db.transaction(async tx => {
-        await tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, input.runId)).for("update");
-        await acceptSteeredIdentity(tx, pending!);
-      });
+    // Settle steering on the live path: reconcileSteeredIdentity locks the task
+    // before the run, so this cannot hold the run row and then wait for the task
+    // row while the retrying capture below holds the task row (the nightly
+    // deadlock). A raw run-row lock plus acceptSteeredIdentity acquires the two
+    // rows in the opposite order of every production identity transaction.
+    let settled: Promise<void> | undefined;
+    const timer = setTimeout(() => {
+      settled = reconcileSteeredIdentity(db, pending!);
     }, 30);
     try {
       const resolved = await resolveRequestRunIdentity(db, input, {
@@ -514,6 +517,9 @@ const support = externalDatabaseUrl ? { supported: true } : await getEmbeddedPos
       expect(resolved.activeIdentityContextId).toBe(pending!.id);
     } finally {
       clearTimeout(timer);
+      // A failure settling steering fails this test itself instead of escaping
+      // as an unhandled rejection.
+      await settled;
     }
   });
 
