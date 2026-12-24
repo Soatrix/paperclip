@@ -129,6 +129,47 @@ stays — and a later integration must not resurrect them. The `client.ts`
 resolution had also dropped upstream's direct-connection URL support
 (`directConnectionUrl`, `hasDirectDedicatedConnection`); CI caught the loss
 and the file was rebuilt as upstream plus the fork's recorded edits.
+The next merge integrates upstream through `5fd5d08503`
+(2026-12-24, 64 commits: the task-named `06e379fd` batch of 61 plus three
+commits that landed while the merge was in flight, through `9b62b0f7d0` and
+`5fd5d08503`), and folds in fork master's own PRs #104 and #105, which landed
+on master mid-flight. The batch carries upstream's
+`0578_strong_steel_serpent`, `0579_microsoft_teams_bot_flag_runtime_hook` and
+`0580_quarantined_issues_to_private`, renumbered to fork `0582`–`0584`, and
+upstream's `0581_round_northstar`, renumbered to fork `0585` (fork numbers are
+append-only; `0585_round_northstar` builds `CREATE INDEX CONCURRENTLY`, so its
+`client.ts` top-level-statements entry follows the new name). Upstream trimmed
+its rolling snapshot window again — its `meta/0574_snapshot.json` became
+`meta/0578_snapshot.json` and its `meta/0573_snapshot.json` became
+`meta/0581_snapshot.json`, colliding with the fork's files of those names —
+so the fork's snapshot set keeps its own `0578`/`0581` files, and upstream's
+land as `meta/0582_snapshot.json`/`meta/0585_snapshot.json`, with `0585`
+patched to carry the fork's soft-delete columns from the fork's `0581`
+snapshot (12 keys: `archived_at`/`deleted_at` on agents, companies, documents,
+goals, issues, routines) so `migration-snapshot-drift.test.ts` still compares
+the merged schema; the journal keeps the fork's entries and appends idx
+582–585. Sixty-four files were changed by both sides since the previous
+baseline; fifty-one auto-merged and an independent three-way re-merge of each
+reproduces the merge result exactly. The rest resolved by hand follow the
+recorded patterns: upstream shipped the same 1 MiB `spawnSync` `maxBuffer`
+bump the fork had already patched in `scripts/application-node-policy.test.mjs`,
+`scripts/docker-cache-export-policy.mjs` and
+`server/src/__tests__/cli-invocation-safety.test.ts`, so the fork's commented
+versions stay; upstream replaced the fork's recursive-halving
+`compileRedactionPatterns` in `server/src/services/run-failure-diagnostics.ts`
+with bounded-chunk redaction (`MAX_CHUNK_PATTERNS`/`MAX_CHUNK_CHARS` plus
+literal fallbacks) that covers the same degraded-redaction behavior, so the
+fork's helper is dropped and a later integration must not resurrect it;
+upstream retired the legacy cloud fast-response key store and deleted
+`tests/e2e/onboarding-mobile-desktop-nudge.spec.ts`, whose only fork delta was
+a slow-runner timeout comment, so the deletion stands and must not be
+resurrected; and `tests/runner-e2e/source-sdk-public-inputs.json` again holds
+the merged blobs' hashes (875 entries verified against the merged tree).
+Upstream's edits to its seventeen retired workflow definitions are applied to
+the `.github/retired-workflows/` copies; no workflow is restored and none
+newly retired. `pnpm-lock.yaml` and `tests/runner-e2e/report-lock.json` hold
+upstream's exact bytes from `5fd5d08503`, which `lockfile-trust.mjs` admits
+because every changed lock-content file matches that commit exactly.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
