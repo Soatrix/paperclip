@@ -179,9 +179,15 @@ export interface DatabaseClientOptions {
   applicationName?: string;
   /**
    * Connection-level `statement_timeout` in milliseconds, sent as a startup
-   * parameter (no extra round trip). For dedicated single-purpose pools only.
+   * parameter (no extra round trip). `0` disables the timeout.
    */
   statementTimeoutMs?: number;
+  /**
+   * Connection-level `idle_in_transaction_session_timeout` in milliseconds,
+   * sent as a startup parameter so abandoned transactions cannot hold locks or
+   * pin pool connections indefinitely. `0` disables the timeout.
+   */
+  idleInTransactionSessionTimeoutMs?: number;
   dedicatedConnectionMax?: number;
   dedicatedConnectionWaitMs?: number;
   directConnectionUrl?: string;
@@ -215,6 +221,12 @@ export const DEFAULT_DATABASE_APPLICATION_NAME = "paperclip";
  * answer a retransmitted SYN.
  */
 export const DEFAULT_DATABASE_CONNECT_ATTEMPT_TIMEOUT_MS = 2_000;
+/**
+ * Default PostgreSQL `idle_in_transaction_session_timeout` in milliseconds so
+ * stalled or abandoned transactions release locks and pool slots automatically.
+ * Set `DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS=0` to disable.
+ */
+export const DEFAULT_DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS = 60_000;
 
 function envBoolean(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
   const value = env[name]?.trim().toLowerCase();
@@ -273,6 +285,15 @@ export function databaseClientOptionsFromEnv(env: NodeJS.ProcessEnv = process.en
   if (maxLifetimeSeconds !== undefined) options.maxLifetimeSeconds = maxLifetimeSeconds;
   const applicationName = envNonEmptyString(env, "DATABASE_APPLICATION_NAME");
   if (applicationName !== undefined) options.applicationName = applicationName;
+  const statementTimeoutMs = envNonNegativeInteger(env, "DATABASE_STATEMENT_TIMEOUT_MS");
+  if (statementTimeoutMs !== undefined) options.statementTimeoutMs = statementTimeoutMs;
+  const idleInTransactionSessionTimeoutMs = envNonNegativeInteger(
+    env,
+    "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS",
+  );
+  if (idleInTransactionSessionTimeoutMs !== undefined) {
+    options.idleInTransactionSessionTimeoutMs = idleInTransactionSessionTimeoutMs;
+  }
   const dedicatedConnectionMax = envPositiveInteger(env, "DATABASE_DEDICATED_CONNECTION_MAX");
   if (dedicatedConnectionMax !== undefined) options.dedicatedConnectionMax = dedicatedConnectionMax;
   const dedicatedConnectionWaitMs = envPositiveInteger(env, "DATABASE_DEDICATED_CONNECTION_WAIT_MS");
@@ -286,10 +307,11 @@ export function databaseClientOptionsFromEnv(env: NodeJS.ProcessEnv = process.en
  * concurrent runs do not starve each other or `/api/health` behind postgres.js's
  * 10-connection driver default, idle connections are reaped after
  * `DEFAULT_DATABASE_IDLE_TIMEOUT_SECONDS`, each address of the database host
- * gets `DEFAULT_DATABASE_CONNECT_ATTEMPT_TIMEOUT_MS`, and the pool identifies
- * itself as `DEFAULT_DATABASE_APPLICATION_NAME`. Everything else stays at the
- * driver default. An explicit value (including `idleTimeoutSeconds: 0`) always
- * wins over the default.
+ * gets `DEFAULT_DATABASE_CONNECT_ATTEMPT_TIMEOUT_MS`, idle transactions are
+ * bounded by `DEFAULT_DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS`, and the
+ * pool identifies itself as `DEFAULT_DATABASE_APPLICATION_NAME`. Everything else
+ * stays at the driver default. An explicit value (including `0`) always wins
+ * over the default.
  */
 export function resolveDatabaseClientOptions(
   options: DatabaseClientOptions,
@@ -305,6 +327,8 @@ export function resolveDatabaseClientOptions(
     idleTimeoutSeconds: options.idleTimeoutSeconds ?? DEFAULT_DATABASE_IDLE_TIMEOUT_SECONDS,
     connectAttemptTimeoutMs: options.connectAttemptTimeoutMs ?? DEFAULT_DATABASE_CONNECT_ATTEMPT_TIMEOUT_MS,
     applicationName: options.applicationName ?? DEFAULT_DATABASE_APPLICATION_NAME,
+    idleInTransactionSessionTimeoutMs:
+      options.idleInTransactionSessionTimeoutMs ?? DEFAULT_DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS,
   };
 }
 
@@ -322,6 +346,9 @@ export function postgresJsOptions(options: DatabaseClientOptions): Record<string
   const connection: Record<string, string> = {};
   if (options.applicationName !== undefined) connection.application_name = options.applicationName;
   if (options.statementTimeoutMs !== undefined) connection.statement_timeout = String(options.statementTimeoutMs);
+  if (options.idleInTransactionSessionTimeoutMs !== undefined) {
+    connection.idle_in_transaction_session_timeout = String(options.idleInTransactionSessionTimeoutMs);
+  }
   if (Object.keys(connection).length) driverOptions.connection = connection;
   return driverOptions;
 }
@@ -765,7 +792,13 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
     const validDirectUrl = parseNonPooledPostgresUrl(resolved.directConnectionUrl);
     const dedicatedUrl = validDirectUrl ?? url;
     const set: DedicatedConnectionSet = dedicatedConnectionSet(() => createDbClient(dedicatedUrl, {
-      ...resolved, maxConnections: 1, applicationName: "paperclip-workspace-finalization-lock",
+      ...resolved,
+      maxConnections: 1,
+      applicationName: "paperclip-workspace-finalization-lock",
+      // Dedicated lock transactions legitimately stay idle in transaction across
+      // long external steps (such as restore-point uploads), so disable the
+      // pooled idle-in-transaction cutoff on these connections.
+      idleInTransactionSessionTimeoutMs: 0,
     }, db, set), resolved, validDirectUrl !== null);
     dedicatedConnectionSets.set(db, set);
     trackClientEnd(db, timeoutSeconds => Promise.all([
@@ -1132,6 +1165,14 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   // Soatrix: upstream 0577_material_living_tribunal renumbered to 0581 (fork
   // numbers are append-only); it builds CREATE INDEX CONCURRENTLY.
   "0581_material_living_tribunal.sql",
+  // Soatrix: upstream 0578_strong_steel_serpent /
+  // 0579_microsoft_teams_bot_flag_runtime_hook /
+  // 0580_quarantined_issues_to_private renumbered to fork 0582-0584 (fork
+  // numbers are append-only); none build CREATE INDEX CONCURRENTLY, so they
+  // stay out of this set.
+  // Soatrix: upstream 0581_round_northstar renumbered to 0585 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0585_round_northstar.sql",
 ]);
 
 async function applyPendingMigrationsManually(

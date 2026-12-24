@@ -597,7 +597,7 @@ import {
 } from "./agent-invokability.js";
 
 
-import { createRunSecretRedactionRegistry } from "./run-secret-redaction.js";
+import { createRunOutputSecretStore, createRunSecretRedactionRegistry } from "./run-secret-redaction.js";
 
 
 import { environmentService } from "./environments.js";
@@ -3066,7 +3066,7 @@ export function heartbeatService(
         const retained = await timePreparation("workspace_verification", () =>
           verifyRetryWorkspace(db, pluginWorkerManager, run, issueId, responsibleUserId, freshRetryFallback,
             agent.adapterType === "paperclip_runner" && pluginWorkerManager
-              ? { selectCandidate: async () => { verifyManagedWorkspace = true; return true; } } : undefined));
+              ? { selectCandidate: async () => { verifyManagedWorkspace = true; return true; } } : { context }));
         if (retained.mode === "reuse_issue_workspace") {
           freshWorkspace = retained;
           if (verifyManagedWorkspace)
@@ -3956,6 +3956,7 @@ export function heartbeatService(
         appendRunEvent, appendRunEventBatch, getCurrentUserRedactionOptions,
         assertWriterAuthority: createRunLogWriterAuthority(db, run, runOptions.nativeLeaseOwner),
         runtimeLogSecretValues: observabilitySecretValues(observability),
+        retainedOutputSecretValues: () => createRunOutputSecretStore(db).valuesForRun(run.companyId, run.id),
         deferNativeLogRecovery: runOptions.nativeRestartRecovery?.kind === "reattach_remote_runner",
         signal: executionControl.controller.signal,
       });

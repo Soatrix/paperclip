@@ -63,6 +63,7 @@ import type { PaperclipDesiredSkillEntry, PaperclipSkillEntry } from "@paperclip
 import type {
   AgentDesiredSkillEntry,
   CatalogSkill,
+  CompanyPortabilityFileEntry,
   CompanySkill,
   CompanySkillAuditFinding,
   CompanySkillAuditResult,
@@ -126,18 +127,21 @@ import type {
   CompanySkillVersionFileInventoryEntry,
   IssueAttachment,
   IssueDocument,
+  SkillPolicyEvaluationResource,
 } from "@paperclipai/shared";
 import {
   isUuidLike,
   joinFrontmatterBlock,
   normalizeAgentUrlKey,
+  normalizeSkillPolicySourceLocator,
   parseFrontmatterMarkdown,
   splitFrontmatterBlock,
   stringifyFrontmatter,
 } from "@paperclipai/shared";
+import { normalizeSkillPolicySourceType } from "./company-skill-policy.js";
 import { resolveManagedProjectWorkspaceDir, resolvePaperclipInstanceRoot } from "../home-paths.js";
 import { conflict, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
-import { ghFetch, gitHubApiBase, resolveRawGitHubUrl } from "./github-fetch.js";
+import { ghFetch, gitHubApiBase, readBoundedResponseJson, readBoundedResponseText, resolveRawGitHubUrl } from "./github-fetch.js";
 import { agentService } from "./agents.js";
 import { listSkillUsageAgentRows, skillExistsForCompany } from "./company-skills-detail-queries.js";
 import { issueDocumentSelect, mapIssueDocumentRow } from "./documents.js";
@@ -917,7 +921,7 @@ async function fetchText(url: string) {
   if (!response.ok) {
     throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
   }
-  return response.text();
+  return readBoundedResponseText(response);
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -929,7 +933,7 @@ async function fetchJson<T>(url: string): Promise<T> {
   if (!response.ok) {
     throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
   }
-  return response.json() as Promise<T>;
+  return readBoundedResponseJson<T>(response);
 }
 
 
@@ -1098,6 +1102,21 @@ export function isGitRepoSkillImportSource(source: string) {
   }
 }
 
+export function resolveSkillImportPolicyResource(source: string): SkillPolicyEvaluationResource {
+  const parsed = parseSkillImportSourceInput(source);
+  const resolvedSource = parsed.resolvedSource;
+  return {
+    sourceType: normalizeSkillPolicySourceType(
+      isGitRepoSkillImportSource(resolvedSource)
+        ? "git"
+        : /^https?:\/\//i.test(resolvedSource)
+          ? "external_package"
+          : "workspace",
+    ),
+    sourceLocator: normalizeSkillPolicySourceLocator(resolvedSource),
+  };
+}
+
 function resolveBundledSkillsRoot() {
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   return [
@@ -1255,6 +1274,23 @@ function readInlineSkillImports(companyId: string, files: Record<string, string>
   }
 
   return imports;
+}
+
+export function listPackageSkillPolicyResources(
+  companyId: string,
+  files: Record<string, CompanyPortabilityFileEntry>,
+): SkillPolicyEvaluationResource[] {
+  const textFiles: Record<string, string> = {};
+  for (const [filePath, entry] of Object.entries(files)) {
+    if (typeof entry === "string") {
+      textFiles[filePath] = entry;
+    }
+  }
+  return readInlineSkillImports(companyId, textFiles).map((imported) => ({
+    skillKey: imported.key,
+    sourceType: normalizeSkillPolicySourceType(imported.sourceType),
+    ...(imported.sourceLocator ? { sourceLocator: normalizeSkillPolicySourceLocator(imported.sourceLocator) } : {}),
+  }));
 }
 
 async function statPath(targetPath: string) {

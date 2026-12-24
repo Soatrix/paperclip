@@ -4047,6 +4047,34 @@
       "when": 1798045678210,
       "tag": "0581_material_living_tribunal",
       "breakpoints": true
+    },
+    {
+      "idx": 582,
+      "version": "7",
+      "when": 1798070073628,
+      "tag": "0582_strong_steel_serpent",
+      "breakpoints": true
+    },
+    {
+      "idx": 583,
+      "version": "7",
+      "when": 1798093900000,
+      "tag": "0583_microsoft_teams_bot_flag_runtime_hook",
+      "breakpoints": true
+    },
+    {
+      "idx": 584,
+      "version": "7",
+      "when": 1798093901000,
+      "tag": "0584_quarantined_issues_to_private",
+      "breakpoints": true
+    },
+    {
+      "idx": 585,
+      "version": "7",
+      "when": 1798093902000,
+      "tag": "0585_round_northstar",
+      "breakpoints": true
     }
   ]
 }
