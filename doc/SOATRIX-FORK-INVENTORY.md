@@ -45,19 +45,20 @@ Upstream also trimmed its own rolling snapshot window (its
 `meta/0571_snapshot.json` became its `meta/0576_snapshot.json`, colliding
 with the fork's); the fork's snapshot set keeps its own `0571`/`0576` files,
 and upstream's journal entry is renumbered to fork idx 580.
-The next merge integrates upstream through `7a58e9a269`
-(2026-12-24, 3 commits, a real merge). The batch adds no migrations,
-retired-workflow or lock-content changes; it lands upstream's bundled
-`packages/routines-catalog` workspace package (covered by the
-`packages/*` workspace glob; its shard weight entries are added where the
-fork lists workspaces) and upstream's UI layout-shift and Tasks-default-view
-work. Seven files were changed by both sides since the previous baseline; six
-auto-merged with both sides' disjoint edits: `Dockerfile` keeps the fork's
-plugin-nextcloud-talk copy/build lines and Sentry optional-peer stage while
-upstream's routines-catalog copy lands;
-`scripts/ci/reviewed-test-dependencies.mjs` keeps the fork's Soatrix
-fingerprint comment — both sides independently recorded the same
-drizzle-orm@0.45.4 hashes, so the entries collapse to one;
+The next merge integrates upstream through `97e84de5ae`
+(2026-12-24, 4 commits: the task-named `7a58e9a269` batch of 3 plus
+`97e84de5ae`, which landed while the merge was in flight; real merges). The
+batch adds no migrations, retired-workflow or lock-content changes; it lands
+upstream's bundled `packages/routines-catalog` workspace package (covered by
+the `packages/*` workspace glob; its shard weight entries are added where the
+fork lists workspaces), upstream's UI layout-shift and Tasks-default-view
+work, and the experimental installable-routines directory. Seven files were
+changed by both sides since the previous baseline; six auto-merged with both
+sides' disjoint edits: `Dockerfile` keeps the fork's plugin-nextcloud-talk
+copy/build lines and Sentry optional-peer stage while upstream's
+routines-catalog copy lands; `scripts/ci/reviewed-test-dependencies.mjs`
+keeps the fork's Soatrix fingerprint comment — both sides independently
+recorded the same drizzle-orm@0.45.4 hashes, so the entries collapse to one;
 `scripts/run-vitest-stable.mjs`, `vitest.config.ts` and
 `tests/runner-e2e/source-sdk-public-inputs.json` keep the fork's entries and
 add upstream's; `ui/src/components/Layout.tsx` keeps the fork's
@@ -65,7 +66,14 @@ add upstream's; `ui/src/components/Layout.tsx` keeps the fork's
 The seventh, `scripts/ci/workspaces-b-shard.mjs`, was the one content
 conflict — two disjoint weight entries added at the same line — resolved by
 keeping both `@paperclipai/plugin-nextcloud-talk` (fork) and
-`@paperclipai/routines-catalog` (upstream).
+`@paperclipai/routines-catalog` (upstream). In the in-flight merge
+`tests/runner-e2e/source-sdk-public-inputs.json` again conflicted on
+`packages/shared/src/constants.ts` and `packages/shared/src/index.ts` and now
+holds the merged tree's blob hashes (880 entries: upstream's new
+`routine-templates` types, validators and their test are added, no entry is
+removed; `lockSha256` still equals the committed `report-lock.json` output
+and every runtime pin is unchanged, verified with
+`source-sdk-public-inputs.mjs --check` against the merged head).
 The next merge integrates upstream through `1c4e552be3`
 (2026-12-23, 11 commits: the task-named `4c226bbb67` batch plus two commits
 (`c0466e7b34`, `1c4e552be3`) that landed while the merge was in flight). The
