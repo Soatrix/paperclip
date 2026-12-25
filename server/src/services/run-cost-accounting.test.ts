@@ -353,6 +353,24 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await readCostAccountingWork(db, Date.now(), directory)).toEqual({ pending: false, nextRunAt: null });
   });
 
+  it("charges a gateway run at the served models' market rates instead of Claude Code's price", async () => {
+    const owner = await seed({ status: "running", finishedAt: null, costAccountingPending: false, usageJson: null });
+    const recorder = await createRunUsageRecorder(db, { ...owner, adapterType: "claude_local" }, directory);
+    const main = { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 100_000 };
+    const background = { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 };
+    await recorder.capture({ complete: true, usageBasis: "per_run", provider: "anthropic", biller: "anthropic", billingType: "metered_api",
+      model: "mixed", costUsd: 7, usage: { inputTokens: 2_000_000, cachedInputTokens: 0, outputTokens: 100_000 },
+      usageByModel: [{ model: "soatrix-reasoning", usage: main, costUsd: 6 }, { model: "claude-haiku-4-5", usage: background, costUsd: 1 }] });
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, owner.runId));
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const events = await db.select({ model: costEvents.model, cents: sql<string>`${costEvents.costCents}::float8::text`, status: costEvents.costStatus })
+      .from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId)).orderBy(costEvents.model);
+    expect(events).toEqual([
+      { model: "claude-haiku-4-5", cents: "15", status: "estimated" },
+      { model: "soatrix-reasoning", cents: "72", status: "estimated" },
+    ]);
+  });
+
   it("settles while company and agent accounting rows are held by unrelated writers", async () => {
     const owner = await seed();
     const [policy] = await db.insert(budgetPolicies).values({ companyId: owner.companyId, scopeType: "company",
