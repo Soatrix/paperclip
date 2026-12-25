@@ -1563,8 +1563,6 @@ type IssueDetailChatTabProps = {
   emailThreadEnabled?: boolean;
 };
 
-const DesignSandboxTaskThread = lazy(() => import("../components/design-sandbox/DesignSandboxTaskThread"));
-
 const IssueDetailChatTab = memo(function IssueDetailChatTab({
   executionBlocked,
   interruption,
@@ -1713,7 +1711,6 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   const ThreadComponent = classicTaskInterfaceEnabled
     ? LazyIssueChatThread
     : TaskChatThread;
-  const designSandbox = useDesignSandbox();
   const queryClient = useQueryClient();
   const issueQueryRef = queryIssueId ?? issueId;
   const scrollLocation = useLocation();
@@ -3159,20 +3156,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
     </div>
   );
 
-  return import.meta.env.DEV && designSandbox && !classicTaskInterfaceEnabled && !conversationMode ? (
-    <Suspense fallback={savedThread}>
-      <DesignSandboxTaskThread
-        previewMode="playback"
-        key={issueId}
-        header={threadHeader}
-        agentName={agentMap.get(issueAssigneeAgentId ?? "")?.name ?? "Preview agent"}
-        agent={agentMap.get(issueAssigneeAgentId ?? "")}
-        defaultConversation={issueQueryRef === "DES-1" || issueQueryRef === "DES-7"}
-      >
-        {savedThread}
-      </DesignSandboxTaskThread>
-    </Suspense>
-  ) : savedThread;
+  return savedThread;
 });
 
 type IssueDetailActivityTabProps = {
@@ -9842,7 +9826,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   mentions={mentionOptions}
                   conversationMode={!!issue.conversationAgentId}
                   secondaryQueriesReady={isConversationMode ? secondaryQueriesReady : true}
-                  onboardingAnalyticsUserId={conversation && session && (session.browserAnalytics || productAnalyticsActive) && issue.originKind === "onboarding_chat"
+                  onboardingAnalyticsUserId={conversation && session && productAnalyticsActive && issue.originKind === "onboarding_chat"
                     && issue.conversationUserId === session.session.userId ? session.session.userId : undefined}
                   composerPause={activePauseHold ? {
                     scope: activePauseHold.isRoot && childIssues.length === 0 ? "leaf" : "subtree",

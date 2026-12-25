@@ -74,6 +74,59 @@ holds the merged tree's blob hashes (880 entries: upstream's new
 removed; `lockSha256` still equals the committed `report-lock.json` output
 and every runtime pin is unchanged, verified with
 `source-sdk-public-inputs.mjs --check` against the merged head).
+This merge integrates upstream through `193e73e410`
+(2026-12-25, 17 commits: the task-named `d062569544` batch of 16 plus
+`193e73e410`, which landed while the merge was in flight) and, re-fetched
+while in flight, through `af427c75af` (2 more commits: `af427c75af`
+externalizes cloud infra defaults into `vars.*` expressions — its edits to
+the fork-retired workflow copies `ci-profile`, `cloud-migrator-artifacts` and
+`runner-protocol-live-evals` arrive via the merge because upstream maintains
+those copies too — and `5239d9af83` retires the production UX labs, design
+sandboxes and standalone previews into `ui/storybook/support`; no further
+conflicts, no further protected-path changes; a real merge). The
+batch adds no migrations and no retired-workflow changes; it does refresh
+`pnpm-lock.yaml` (`efeef5209a`) together with the renewed
+`tests/runner-e2e/report-lock.json` proof, so `lockfile-trust.mjs` admits the
+lock and the SDK registry's `lockSha256` moves to the new report-lock output.
+Eleven files were changed by both sides since the previous baseline; the
+capability-inventory family dominates. `spec/capability/capabilities.yaml`
+and `packages/paperclip-runner/docs/capability-contract.md` are rebuilt from
+the merged `skills/paperclip/SKILL.md` and
+`skills/paperclip/references/api-reference.md` (162 rows: upstream's new
+"Recommend a vetted routine template (Installable Routines)" heading plus the
+fork's anchor shifts); the rebuild is validated by regenerating both sides'
+committed files byte-exactly from their own skill files before applying it to
+the merged tree. `packages/paperclip-runner/generated/capability/*` are
+regenerated with the dependency-free
+`generate-capability-contract.mjs` against the merged tree.
+`generated/capability/semantic-tool-contracts.json`,
+`protocol/fixtures/evals/native-execution-seeded.json` and
+`protocol/manifest.json` are recomputed because the merged semantic catalog
+is a third state — the fork and upstream each added tools to
+`semantic-action-catalog.ts` — so `catalogSha256` is now
+`8d253103…ff42fc` and the manifest hashes follow; the pipeline is validated
+byte-exactly against both sides' committed files first.
+`scripts/general-server-shard-durations.json` keeps the fork's re-measured
+weights; upstream's twenty removals cover test files the merged tree no
+longer has, nineteen of which were already absent from the fork's manifest,
+and the fork's one stale entry (`source-trust.test.ts`) is dropped.
+`server/src/__tests__/cloud-image-sentry.test.ts` keeps the fork's version
+and `scripts/assert-cloud-image-sentry.mjs` is restored: upstream retired the
+runtime probe as orphaned and deleted both, but the fork's
+production-app-verify Sentry audit still drives the probe — do not adopt
+upstream's probe deletion while the fork's audit runs, and do not resurrect
+upstream's "every @sentry/node mention sits after the production stage"
+invariant, which contradicts the fork's shared-stage install.
+`doc/observability.md` keeps the fork's Soatrix GlitchTip deployment
+verification section and appends upstream's task execution attempts section.
+`tests/runner-e2e/source-sdk-public-inputs.json` again holds the merged
+blobs' hashes (880 entries: 16 changed against the fork's registry, 7 against
+upstream's; `lockSha256` equals the merged `report-lock.json` output
+`5e1f6dab…`, verified with `source-sdk-public-inputs.mjs --check`).
+Upstream's other deletions were audited: `cloud-stack-auth.ts` is inlined
+into `cloud-trial-types.ts` by upstream itself, the deleted analytics replay
+modules were never touched by the fork, and the remaining orphaned script
+deletions have no fork references.
 The next merge integrates upstream through `1c4e552be3`
 (2026-12-23, 11 commits: the task-named `4c226bbb67` batch plus two commits
 (`c0466e7b34`, `1c4e552be3`) that landed while the merge was in flight). The
