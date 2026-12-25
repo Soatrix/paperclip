@@ -1,5 +1,6 @@
 import { centsToUsd, unitsToCents, usdToUnits } from "@paperclipai/shared";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
+import { priceGatewayReceipt } from "./gateway-pricing.js";
 
 type RateTuple = readonly [input: string, cachedInput: string, cacheWrite1h: string, output: string];
 
@@ -88,6 +89,9 @@ function resolveAnthropicRateCard(model: string | null | undefined): { card: Rat
  * card in that family so budgets stay conservative rather than hard-stopping on
  * unpriced usage. */
 export function priceAnthropicReceipt(receipt: AdapterUsageCheckpoint): AdapterUsageCheckpoint {
+  // Soatrix: gateway aliases carry a made-up Claude price; see gateway-pricing.ts.
+  const gatewayReceipt = priceGatewayReceipt(receipt);
+  if (gatewayReceipt !== receipt) return gatewayReceipt;
   const resolved = resolveAnthropicRateCard(receipt.model);
   if (!receipt.complete || !receipt.usage || receipt.usageBasis !== "per_run"
     || receipt.provider !== "anthropic" || receipt.biller !== "anthropic"

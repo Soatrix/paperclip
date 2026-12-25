@@ -3376,7 +3376,7 @@ function IssueDetailActivityTab({
                       undefined,
                       {
                         style: "currency",
-                        currency: "USD",
+                        currency: "AUD",
                         minimumFractionDigits: 4,
                         maximumFractionDigits: 4,
                       },

@@ -1,5 +1,6 @@
 import { beginIdleTrackedWork } from "./task-admission.js";
 import { priceAnthropicReceipt } from "./anthropic-pricing.js";
+import { priceGatewayReceipt } from "./gateway-pricing.js";
 import { priceCodexReceipt } from "./codex-pricing.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -722,7 +723,8 @@ export async function createRunUsageRecorder(db: Db, input: { companyId: string;
     // terminal. A failed retry must propagate and leave finalization pending.
     persistFailure: async () => { await chain; await persistFailure(); },
     complete: (result: AdapterExecutionResult) => enqueue(async () => {
-      const final = checkpointSchema.parse({ ...result, complete: result.usageComplete !== false }) as AdapterUsageCheckpoint;
+      // Soatrix: reprice first, so the comparison below never sees a gateway run's Claude price.
+      const final = priceGatewayReceipt(checkpointSchema.parse({ ...result, complete: result.usageComplete !== false }) as AdapterUsageCheckpoint);
       const previous = attempts.get(currentAttempt);
       // A bounded stdout tail can lose a terminal record already saved from the
       // full stream. Keep that stronger evidence, but never hide additional

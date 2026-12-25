@@ -608,6 +608,15 @@ writing one here.
   existing transient retry lane resumes the session instead of holding the run
   slot until the wall-clock timeout. Tests:
   `packages/adapters/claude-local/src/server/execute.output-idle-watchdog.test.ts`.
+- Gateway model prices: Claude Code reports a Claude list price for the
+  gateway's `soatrix-*` aliases. `priceAnthropicReceipt` first calls
+  `priceGatewayReceipt`, which replaces that figure with an estimate at the
+  served model's market rate, in Australian dollars. Budget fields are labeled
+  AUD for the same reason. When an alias moves to another model, or a rate or
+  the exchange rate changes, update `gateway-pricing.ts` and LiteLLM's prices
+  together. Tests:
+  `server/src/services/gateway-pricing.test.ts`, and the gateway run in
+  `server/src/services/run-cost-accounting.test.ts`.
 
 ### Import, export and skills
 - Re-importing a company updates routines from the earlier import instead of
@@ -804,6 +813,7 @@ tests/runner-e2e/reliability-testops.test.mjs
 tests/runner-e2e/workflow-image-only.test.ts
 tests/runner-e2e/workflow-security.test.ts
 tests/runner-e2e/workflow-target.test.ts
+server/src/services/gateway-pricing.test.ts
 scripts/nextcloud/nextcloud.test.mjs
 ```
 
@@ -812,6 +822,7 @@ scripts/nextcloud/nextcloud.test.mjs
 Each line is `path :: test name` for a test that the fork added.
 
 ```text
+server/src/services/run-cost-accounting.test.ts :: charges a gateway run at the served models' market rates instead of Claude Code's price
 .github/scripts/tests/soatrix-retired-workflows.test.mjs :: no retired workflow is active again
 .github/scripts/tests/soatrix-retired-workflows.test.mjs :: active workflows run only on Linux x64 in this fork
 .github/scripts/soatrix-vitest-qualification.test.mjs :: requires each named suite, with passing tests
