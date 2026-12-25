@@ -76,7 +76,14 @@ and every runtime pin is unchanged, verified with
 `source-sdk-public-inputs.mjs --check` against the merged head).
 This merge integrates upstream through `193e73e410`
 (2026-12-25, 17 commits: the task-named `d062569544` batch of 16 plus
-`193e73e410`, which landed while the merge was in flight; a real merge). The
+`193e73e410`, which landed while the merge was in flight) and, re-fetched
+while in flight, through `af427c75af` (2 more commits: `af427c75af`
+externalizes cloud infra defaults into `vars.*` expressions — its edits to
+the fork-retired workflow copies `ci-profile`, `cloud-migrator-artifacts` and
+`runner-protocol-live-evals` arrive via the merge because upstream maintains
+those copies too — and `5239d9af83` retires the production UX labs, design
+sandboxes and standalone previews into `ui/storybook/support`; no further
+conflicts, no further protected-path changes; a real merge). The
 batch adds no migrations and no retired-workflow changes; it does refresh
 `pnpm-lock.yaml` (`efeef5209a`) together with the renewed
 `tests/runner-e2e/report-lock.json` proof, so `lockfile-trust.mjs` admits the
