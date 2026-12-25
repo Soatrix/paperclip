@@ -231,7 +231,7 @@ export function BudgetAlertActions({
   const limitInput = (
     <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
       <label className="text-xs font-medium text-muted-foreground" htmlFor={`attention-budget-${item.id}`}>
-        New limit (USD)
+        New limit (AUD)
       </label>
       <Input
         id={`attention-budget-${item.id}`}

@@ -119,7 +119,7 @@ export function BudgetIncidentCard({
         {isIncompleteAccountingHardStop ? null : (
           <div className="rounded-xl border border-border/60 bg-background/60 p-3">
             <label className="text-(length:--text-micro) uppercase tracking-(--tracking-caps) text-muted-foreground">
-              {isRunCap ? "New run cap (attempted runs)" : "New budget (USD)"}
+              {isRunCap ? "New run cap (attempted runs)" : "New budget (AUD)"}
             </label>
             <div className="mt-2 flex flex-col gap-3 sm:flex-row">
               <Input

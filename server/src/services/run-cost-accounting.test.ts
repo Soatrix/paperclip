@@ -366,8 +366,8 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     const events = await db.select({ model: costEvents.model, cents: sql<string>`${costEvents.costCents}::float8::text`, status: costEvents.costStatus })
       .from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId)).orderBy(costEvents.model);
     expect(events).toEqual([
-      { model: "claude-haiku-4-5", cents: "15", status: "estimated" },
-      { model: "soatrix-reasoning", cents: "72", status: "estimated" },
+      { model: "claude-haiku-4-5", cents: "23.01", status: "estimated" },
+      { model: "soatrix-reasoning", cents: "110.448", status: "estimated" },
     ]);
   });
 

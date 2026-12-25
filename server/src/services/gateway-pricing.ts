@@ -1,7 +1,7 @@
 import { centsToUsd, unitsToCents, usdToUnits } from "@paperclipai/shared";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 
-/** USD per 1M tokens. */
+/** Published USD price per 1M tokens. */
 type GatewayRates = { input: string; cachedInput: string; output: string; pricedAs: string };
 
 // Soatrix's LiteLLM gateway serves these aliases from free NVIDIA endpoints, so
@@ -12,7 +12,15 @@ type GatewayRates = { input: string; cachedInput: string; output: string; priced
 // https://openrouter.ai/nvidia/nemotron-3.5-super-vl (DeepInfra, Together),
 // https://docs.z.ai/guides/overview/pricing, and for the Omni model
 // https://tokenfactory.nebius.com (no cached rate published: input rate used).
-const VERSION = "soatrix-gateway-2026-12-25";
+const VERSION = "soatrix-gateway-aud-2026-12-25";
+
+// Soatrix reads its costs in Australian dollars. Every agent runs through the
+// gateway, so the ledger's amounts, budgets and "$" are AUD for this fork, even
+// where a field is named Usd. A run on a provider's own API would still be USD.
+// 1 AUD = 0.6519 USD on 2026-12-24:
+// https://www.rba.gov.au/statistics/frequency/exchange-rates.html
+const AUD_PER_THOUSAND_USD = 1534n;
+const audUnits = (usd: string) => usdToUnits(usd) * AUD_PER_THOUSAND_USD / 1000n;
 const NEMOTRON_ULTRA: GatewayRates = { input: "0.5", cachedInput: "0.1", output: "2.2", pricedAs: "Nemotron 3 Ultra 550B" };
 const NEMOTRON_SUPER: GatewayRates = { input: "0.15", cachedInput: "0.02", output: "0.5", pricedAs: "Nemotron 3.5 Super VL 120B" };
 const NEMOTRON_NANO_OMNI: GatewayRates = { input: "0.06", cachedInput: "0.06", output: "0.24", pricedAs: "Nemotron 3 Nano Omni 30B" };
@@ -42,13 +50,13 @@ function costUnits(model: string, usage: NonNullable<AdapterUsageCheckpoint["usa
   const counts = [usage.inputTokens, usage.cachedInputTokens ?? 0, usage.outputTokens];
   if (counts.some(count => !Number.isSafeInteger(count) || count < 0)) return null;
   const numerator = [rates.input, rates.cachedInput, rates.output]
-    .reduce((total, rate, index) => total + BigInt(counts[index]) * usdToUnits(rate), 0n);
+    .reduce((total, rate, index) => total + BigInt(counts[index]) * audUnits(rate), 0n);
   return (numerator + 500_000n) / 1_000_000n;
 }
 
 /** Claude Code does not know the gateway's aliases, so the cost it reports for
  * them is a Claude list price. Replace that figure, for the run and for each
- * model in it, with an estimate at the served model's own market rate.
+ * model in it, with an estimate in AUD at the served model's own market rate.
  * Returns the same receipt when the run did not use the gateway. */
 export function priceGatewayReceipt(receipt: AdapterUsageCheckpoint): AdapterUsageCheckpoint {
   const parts = receipt.usageByModel ?? [];
@@ -77,7 +85,7 @@ export function priceGatewayReceipt(receipt: AdapterUsageCheckpoint): AdapterUsa
 
   const models = parts.length ? parts.map(part => part.model) : [receipt.model ?? ""];
   const single = models.length === 1 ? resolveRates(models[0]).rates : null;
-  const cents = (usd: string) => unitsToCents(usdToUnits(usd));
+  const cents = (usd: string) => unitsToCents(audUnits(usd));
   return {
     ...receipt,
     ...(parts.length ? { usageByModel: pricedParts } : {}),
@@ -88,7 +96,7 @@ export function priceGatewayReceipt(receipt: AdapterUsageCheckpoint): AdapterUsa
     pricingProvenance: {
       source: "rate_card",
       version: VERSION,
-      evidence: ["market price of the served model at a paid host; not an invoice, the endpoint in use is free",
+      evidence: ["AUD at 1.534 per USD; market price of the served model at a paid host; not an invoice, the endpoint in use is free",
         ...models.map(model => resolveRates(model).note), receipt.pricingProvenance?.evidence].filter(Boolean).join("; ").slice(0, 1000),
       ...(single ? { inputCentsPerMillion: cents(single.input), cachedInputCentsPerMillion: cents(single.cachedInput),
         outputCentsPerMillion: cents(single.output) } : {}),

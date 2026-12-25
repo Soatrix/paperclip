@@ -13,25 +13,25 @@ const receipt: AdapterUsageCheckpoint = {
 const forModel = (model: string): AdapterUsageCheckpoint => ({ ...receipt, model, usageByModel: [{ model, usage, costUsd: 6 }] });
 
 describe("gateway receipt pricing", () => {
-  it("replaces Claude Code's reported price with the served model's rate", () => {
+  it("replaces Claude Code's reported price with the served model's rate in Australian dollars", () => {
     const priced = priceAnthropicReceipt(receipt);
-    expect(priced).toMatchObject({ costUsd: null, costUsdExact: "0.200000000", costStatus: "estimated",
-      usageByModel: [{ model: "soatrix-coding", costUsd: 0.2 }],
-      pricingProvenance: { source: "rate_card", inputCentsPerMillion: "15.0000000", outputCentsPerMillion: "50.0000000" } });
+    expect(priced).toMatchObject({ costUsd: null, costUsdExact: "0.306800000", costStatus: "estimated",
+      usageByModel: [{ model: "soatrix-coding", costUsd: 0.3068 }],
+      pricingProvenance: { source: "rate_card", inputCentsPerMillion: "23.0100000", outputCentsPerMillion: "76.7000000" } });
     expect(priced.pricingProvenance?.evidence).toContain("not an invoice");
     expect(receipt.costUsd).toBe(6);
   });
 
   it.each([
-    ["soatrix-reasoning", "0.720000000"], ["soatrix-general", "0.200000000"], ["soatrix-fast", "0.084000000"],
-    ["soatrix-glm", "0.200000000"], ["soatrix-glm[1m]", "0.200000000"],
+    ["soatrix-reasoning", "1.104480000"], ["soatrix-general", "0.306800000"], ["soatrix-fast", "0.128856000"],
+    ["soatrix-glm", "0.306800000"], ["soatrix-glm[1m]", "0.306800000"],
   ])("prices %s", (model, expected) => {
     expect(priceAnthropicReceipt(forModel(model)).costUsdExact).toBe(expected);
   });
 
   it("charges cached input at the cached rate", () => {
     const cached = { inputTokens: 0, cachedInputTokens: 1_000_000, outputTokens: 0 };
-    expect(priceAnthropicReceipt({ ...receipt, usage: cached, usageByModel: undefined }).costUsdExact).toBe("0.020000000");
+    expect(priceAnthropicReceipt({ ...receipt, usage: cached, usageByModel: undefined }).costUsdExact).toBe("0.030680000");
   });
 
   it("prices background Haiku calls as the gateway model and keeps parts equal to the total", () => {
@@ -41,22 +41,22 @@ describe("gateway receipt pricing", () => {
     }, usageByModel: [{ model: "soatrix-reasoning", usage, costUsd: 6 }, { model: "claude-haiku-4-5-20251001", usage: odd, costUsd: 3 }] });
     const parts = priced.usageByModel!.reduce((sum, part) => sum + usdToUnits(part.costUsd), 0n);
     expect(parts).toBe(usdToUnits(priced.costUsdExact!));
-    expect(priced.costUsdExact).toBe("1.107653970");
+    expect(priced.costUsdExact).toBe("1.699141190");
   });
 
   it("uses the highest gateway rate for an alias without one", () => {
     const priced = priceAnthropicReceipt(forModel("soatrix-new"));
-    expect(priced.costUsdExact).toBe("0.720000000");
+    expect(priced.costUsdExact).toBe("1.104480000");
     expect(priced.pricingProvenance?.evidence).toContain("soatrix-new has no rate");
   });
 
   it("projects a running agent's spend at the same rate", () => {
-    expect(liveRunUsageCostCents({ ...receipt, complete: false, costUsd: null, usageByModel: undefined })).toBe("20.0000000");
+    expect(liveRunUsageCostCents({ ...receipt, complete: false, costUsd: null, usageByModel: undefined })).toBe("30.6800000");
   });
 
   it("leaves an unfinished receipt unpriced unless it already carries Claude Code's price", () => {
     const unfinished = { ...receipt, complete: false };
-    expect(priceAnthropicReceipt(unfinished)).toMatchObject({ complete: false, costUsd: null, costUsdExact: "0.200000000" });
+    expect(priceAnthropicReceipt(unfinished)).toMatchObject({ complete: false, costUsd: null, costUsdExact: "0.306800000" });
     const unpriced = { ...unfinished, costUsd: null, usageByModel: undefined };
     expect(priceAnthropicReceipt(unpriced)).toBe(unpriced);
   });

@@ -611,8 +611,10 @@ writing one here.
 - Gateway model prices: Claude Code reports a Claude list price for the
   gateway's `soatrix-*` aliases. `priceAnthropicReceipt` first calls
   `priceGatewayReceipt`, which replaces that figure with an estimate at the
-  served model's market rate. When an alias moves to another model or a rate
-  changes, update `gateway-pricing.ts` and LiteLLM's prices together. Tests:
+  served model's market rate, in Australian dollars. Budget fields are labeled
+  AUD for the same reason. When an alias moves to another model, or a rate or
+  the exchange rate changes, update `gateway-pricing.ts` and LiteLLM's prices
+  together. Tests:
   `server/src/services/gateway-pricing.test.ts`, and the gateway run in
   `server/src/services/run-cost-accounting.test.ts`.
 
