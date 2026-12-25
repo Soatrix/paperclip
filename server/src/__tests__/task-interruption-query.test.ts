@@ -1002,6 +1002,25 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
     expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
   });
 
+  it("does not report a timed-out run as a task-interruption failure", async () => {
+    const companyId = randomUUID(), agentId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Timed out task", issuePrefix: `M${companyId.slice(0, 7)}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Worker", adapterType: "claude_local" });
+    const [issue] = await db.insert(issues).values({ companyId, title: "Timed out", status: "in_progress",
+      assigneeAgentId: agentId }).returning();
+    // A timed-out run reached its terminal status on its own; it was not
+    // interrupted mid-attempt. reportRunFailure already reports it with errorCode
+    // "timeout", so it must not be reported again as "Couldn't finish this attempt."
+    await db.insert(heartbeatRuns).values({ companyId, agentId, issueId: issue!.id,
+      status: "timed_out", errorCode: "timeout",
+      finishedAt: new Date(), startedAt: new Date(Date.now() - 60_000),
+      resultJson: { timeoutDiagnostic: { kind: "turn_limit" } } });
+    captureTaskInterruptionFailure.mockClear();
+    const shown = await taskInterruptionPresentation(db, issue!);
+    expect(shown).toBeDefined();
+    expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
+  });
+
   it("loads preDispatchTaskWait and zero-provider-work receipts through PostgreSQL so waiting tasks hide the failure banner", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
