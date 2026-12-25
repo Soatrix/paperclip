@@ -1273,7 +1273,6 @@
     "server/src/__tests__/sleep-managed-fixture.test.ts": 3965,
     "server/src/__tests__/sleep-otel-export.test.ts": 4514,
     "server/src/__tests__/snapshot-attempt-upload-abort.test.ts": 7376,
-    "server/src/__tests__/source-trust.test.ts": 13136,
     "server/src/__tests__/speko-call-report.test.ts": 2055,
     "server/src/__tests__/speko-chaos.integration.test.ts": 13301,
     "server/src/__tests__/speko-delivery-diagnostics.test.ts": 1564,
