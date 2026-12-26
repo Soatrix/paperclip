@@ -124,6 +124,11 @@ export async function deleteCompany(db: Db, id: string, actorUserId?: string | n
         const [existing] = await tx.select({ id: companies.id }).from(companies)
           .where(eq(companies.id, id)).for("no key update");
         if (!existing) return null;
+        // Background jobs lock a task and then its runs, wakeups or comments.
+        // Take every task lock before deleting any of those, or a job that
+        // holds a task waits on a deleted row while this waits on the task.
+        await tx.select({ id: issues.id }).from(issues)
+          .where(eq(issues.companyId, id)).orderBy(issues.id).for("no key update");
         await requestCompanyStoredObjectDeletion(tx as unknown as Db, id);
         await queueCompanyGoogleRevocations(tx as unknown as Db, id, "company_deleted");
         await mcpCompanyDeletion.deleteCompanyData(tx, id);
@@ -177,9 +182,6 @@ export async function deleteCompany(db: Db, id: string, actorUserId?: string | n
         await tx.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, id));
         await tx.delete(agentApiKeys).where(eq(agentApiKeys.companyId, id));
         await tx.delete(agentRuntimeState).where(eq(agentRuntimeState.companyId, id));
-        // Match receipt completion and comment deletion: task before comment.
-        await tx.select({ id: issues.id }).from(issues)
-          .where(eq(issues.companyId, id)).orderBy(issues.id).for("no key update");
         await tx.delete(issueComments).where(eq(issueComments.companyId, id));
         await tx.delete(approvalComments).where(eq(approvalComments.companyId, id));
         await notifyCompanyRetentionWork(tx, id);

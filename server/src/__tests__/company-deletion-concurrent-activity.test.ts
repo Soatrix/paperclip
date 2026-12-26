@@ -91,13 +91,13 @@ describeEmbeddedPostgres("company deletion", () => {
     expect(await db.select().from(agents).where(eq(agents.id, seeded.agentId))).toEqual([]);
   }
 
-  async function waitForDeleteToWaitOnLock() {
+  async function waitForLockWaiter() {
     const deadline = Date.now() + 10_000;
     for (;;) {
       const waiting = await db.execute(sql`select 1 from pg_stat_activity
         where wait_event_type = 'Lock' and pid <> pg_backend_pid()`);
       if (waiting.length > 0) return;
-      if (Date.now() > deadline) throw new Error("The company delete never waited on the writer");
+      if (Date.now() > deadline) throw new Error("No transaction waited on a lock");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
@@ -118,7 +118,7 @@ describeEmbeddedPostgres("company deletion", () => {
     };
     const deleted = deleteCompany(db, seeded.companyId);
     try {
-      await waitForDeleteToWaitOnLock();
+      await waitForLockWaiter();
     } finally {
       release();
       await Promise.allSettled([deleted, writer]);
@@ -144,6 +144,24 @@ describeEmbeddedPostgres("company deletion", () => {
     const entry: LateEntry = { ...(refs.run ? { runId: seeded.runId } : {}), ...(refs.agent ? { agentId: seeded.agentId } : {}) };
 
     expect(await deleteWhileWriterHoldsEntry(seeded, entry)).toMatchObject({ id: seeded.companyId });
+    await expectGone(seeded);
+  });
+
+  it("deletes the company when a background job locks one of its tasks and then a record under deletion", async () => {
+    const seeded = await seedCompany();
+    const [task] = await db.insert(issues).values({ companyId: seeded.companyId, title: "Task" }).returning();
+    let job: Promise<unknown> = Promise.resolve();
+    hook.duringDelete = async () => {
+      job = db.transaction(async (tx) => {
+        await tx.select({ id: issues.id }).from(issues).where(eq(issues.id, task!.id)).for("update");
+        await tx.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.companyId, seeded.companyId)).for("update");
+      });
+      job.catch(() => undefined);
+      await waitForLockWaiter();
+    };
+
+    expect(await deleteCompany(db, seeded.companyId)).toMatchObject({ id: seeded.companyId });
+    await job;
     await expectGone(seeded);
   });
 
