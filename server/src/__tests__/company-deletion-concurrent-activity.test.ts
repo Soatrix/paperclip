@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { activityLog, agents, companies, completionContracts, createDb, decisionQueues, heartbeatRuns, inboxDismissals,
+import { activityLog, agents, companies, completionContracts, createDb, decisionQueues, heartbeatRunEvents, heartbeatRuns, inboxDismissals,
   issues, nativeRunResults, type Db } from "@paperclipai/db";
 import { uniqueIssuePrefix } from "./helpers/issue-prefix.js";
 import {
@@ -27,6 +27,8 @@ vi.mock("../services/scheduled-retry-cancellation-notifications.js", async (impo
 const { deleteCompany } = await import("../services/company-deletion.ts");
 const { RESTRICTING_TABLE_NAMES } = await import("../services/company-deletion-records.ts");
 const { logActivity } = await import("../services/activity-log.ts");
+const { agentExecutionStopBlocker } = await import("../services/agent-execution-stop.ts");
+const { currentProcessSpaceHash } = await import("../services/controller-process-identity.ts");
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -91,13 +93,13 @@ describeEmbeddedPostgres("company deletion", () => {
     expect(await db.select().from(agents).where(eq(agents.id, seeded.agentId))).toEqual([]);
   }
 
-  async function waitForDeleteToWaitOnLock() {
+  async function waitForLockWaiter() {
     const deadline = Date.now() + 10_000;
     for (;;) {
       const waiting = await db.execute(sql`select 1 from pg_stat_activity
         where wait_event_type = 'Lock' and pid <> pg_backend_pid()`);
       if (waiting.length > 0) return;
-      if (Date.now() > deadline) throw new Error("The company delete never waited on the writer");
+      if (Date.now() > deadline) throw new Error("No transaction waited on a lock");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
@@ -118,7 +120,7 @@ describeEmbeddedPostgres("company deletion", () => {
     };
     const deleted = deleteCompany(db, seeded.companyId);
     try {
-      await waitForDeleteToWaitOnLock();
+      await waitForLockWaiter();
     } finally {
       release();
       await Promise.allSettled([deleted, writer]);
@@ -126,6 +128,32 @@ describeEmbeddedPostgres("company deletion", () => {
     await writer;
     return deleted;
   }
+
+  it("lets a retiring agent pass old cancelled runs whose stop can no longer be proven", async () => {
+    const { companyId, agentId, runId } = await seedCompany();
+    const old = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+    const setRun = (values: Partial<typeof heartbeatRuns.$inferInsert>) => db.update(heartbeatRuns)
+      .set({ status: "cancelled", runtimeMode: "native", startedAt: old, finishedAt: old, processHostHash: "earlier-container", ...values })
+      .where(eq(heartbeatRuns.id, runId));
+    const launch = { companyId, agentId, runId, stream: "system", level: "info", payload: {} };
+    await db.insert(heartbeatRunEvents).values([
+      { ...launch, seq: 1, eventType: "native.process_start_requested" }, { ...launch, seq: 2, eventType: "native.process_identity_recorded" }]);
+    const retiring = () => agentExecutionStopBlocker(db, [agentId], { retiring: true });
+
+    await setRun({});
+    expect(await agentExecutionStopBlocker(db, [agentId])).toBe("native_stop_unproven");
+    expect(await retiring()).toBeNull();
+    for (const values of [{ finishedAt: new Date() }, { processHostHash: currentProcessSpaceHash() }, { processHostHash: "remote" }, { processHostHash: null }]) {
+      await setRun(values);
+      expect(await retiring()).toBe("native_stop_unproven");
+    }
+
+    await db.update(agents).set({ lifecycleState: "terminating",
+      lifecycleOperation: { id: randomUUID(), hostComplete: false, completedPluginIds: [], attempts: 1, pendingReason: "native_stop_unproven" } as never,
+    }).where(eq(agents.id, agentId));
+    await expect(deleteCompany(db, companyId)).rejects.toThrow("Lead is waiting on native_stop_unproven");
+    await db.delete(heartbeatRunEvents);
+  });
 
   it("deletes the company when a background writer commits an activity entry after the activity sweep", async () => {
     const seeded = await seedCompany();
@@ -144,6 +172,24 @@ describeEmbeddedPostgres("company deletion", () => {
     const entry: LateEntry = { ...(refs.run ? { runId: seeded.runId } : {}), ...(refs.agent ? { agentId: seeded.agentId } : {}) };
 
     expect(await deleteWhileWriterHoldsEntry(seeded, entry)).toMatchObject({ id: seeded.companyId });
+    await expectGone(seeded);
+  });
+
+  it("deletes the company when a background job locks one of its tasks and then a record under deletion", async () => {
+    const seeded = await seedCompany();
+    const [task] = await db.insert(issues).values({ companyId: seeded.companyId, title: "Task" }).returning();
+    let job: Promise<unknown> = Promise.resolve();
+    hook.duringDelete = async () => {
+      job = db.transaction(async (tx) => {
+        await tx.select({ id: issues.id }).from(issues).where(eq(issues.id, task!.id)).for("update");
+        await tx.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.companyId, seeded.companyId)).for("update");
+      });
+      job.catch(() => undefined);
+      await waitForLockWaiter();
+    };
+
+    expect(await deleteCompany(db, seeded.companyId)).toMatchObject({ id: seeded.companyId });
+    await job;
     await expectGone(seeded);
   });
 

@@ -33,6 +33,7 @@ import type { BetterAuthSessionResult } from "../auth/better-auth.js";
 import { logger } from "../middleware/logger.js";
 import { createActivityToastIdentity } from "./activity-toast-identity.js";
 import { recentSubtaskParents } from "./recent-subtask-parents.js";
+import { orgFlowHint } from "./org-flow-hint.js";
 import { taskToastEligible } from "./task-toast-eligibility.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { trackIdleWork } from "../services/task-admission.js";
@@ -466,6 +467,7 @@ export function setupLiveEventsWebSocketServer(
               bodySnippet: "notificationDetails" in identity ? identity.notificationDetails?.bodySnippet : undefined } } : {}),
             taskIdentityChanged: issueActivityChangesTaskIdentity(event.payload.action, event.payload.details),
             ...identity,
+            ...await orgFlowHint(db, context!.actor, event.companyId, event.payload, reads),
             ...await recentSubtaskParents(db, context!.actor, event.companyId, event.payload, reads) } };
         }
         if (event.type === "heartbeat.run.status" || event.type === "heartbeat.run.queued") {
@@ -648,6 +650,7 @@ export function setupLiveEventsWebSocketServer(
         // task chat threads invalidate live without sending restricted record details.
         ...(recordSourceIssueId ? { sourceIssueId: recordSourceIssueId } : {}),
         ...(issueId && payload.entityType !== "record" ? await readActivityIdentity(event) : {}),
+        ...await orgFlowHint(db, context!.actor, event.companyId, payload, reads),
         ...await recentSubtaskParents(db, context!.actor, event.companyId, payload, reads),
       } };
       if (event.type === "agent.status") return { ...event, payload: { agentId: payload.agentId, status: payload.status } };

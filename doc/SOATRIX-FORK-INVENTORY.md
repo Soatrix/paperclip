@@ -560,6 +560,25 @@ writing one here.
   Conversation tasks section of `skills/paperclip/SKILL.md` say the same. Tests:
   `server/src/__tests__/agent-conversation-delivery.test.ts`.
 
+
+### Realtime / live events
+- Live `activity.logged` events carry an optional org flow hint
+  (`server/src/realtime/org-flow-hint.ts`): `{ orgFlow: { kind, fromAgentId,
+  toAgentId } }` with kind `out` when a task moves from its creating agent to
+  another agent, `back` when it is assigned back to its creator or an assignee
+  moves their own task to `in_review`, `done` or `blocked`, and `{}`
+  when there is no flow to report. Computed only after task authorization, from
+  the task row's assignee/creator/parent/conversationAgentId plus the event
+  performer (actorId) and _previous/changes only as a change gate; agent chat
+  (conversationAgentId), person/system-created tasks without a creating agent,
+  same-agent ends, and unrelated edits yield no hint. Comments hint by
+  commenter role: `out` from the requester to the assignee, `back` from the
+  assignee to the requester, and nothing for a third-party commenter. Read at
+  most two indexed lookups per delivery via sharedDeliveryRead; a failed lookup
+  returns `{}` and never blocks or drops the event. Wired into both
+  `activity.logged` branches of `server/src/realtime/live-events-ws.ts`
+  (local_implicit and signed-in). No new event type, endpoint, migration or
+  polling. Tests: `server/src/__tests__/org-flow-hint.test.ts`.
 ### Tool gateway
 - Test-fixture MCP tools (`mcp-remote-fixture`, `mcp-stdio-fixture`) are hidden
   from agents unless explicitly enabled with `PAPERCLIP_ENABLE_TOOL_FIXTURES=true`

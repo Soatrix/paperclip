@@ -1134,6 +1134,42 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     },
   );
 
+  it("respondInteraction saves a person's answers, and only valid ones", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const humanUserId = randomUUID();
+    await db.insert(companyMemberships).values({
+      companyId, principalType: "user", principalId: humanUserId, status: "active", membershipRole: "owner",
+    });
+    const issueId = randomUUID();
+    await db.insert(issues).values({ id: issueId, companyId, title: "Question", status: "in_review", priority: "medium" });
+    const interactionId = await seedInteraction(companyId, issueId, {
+      kind: "ask_user_questions",
+      payload: {
+        version: 1,
+        questions: [{
+          id: "plan", prompt: "Which plan?", selectionMode: "single", required: true,
+          options: [{ id: "small", label: "Small" }, { id: "large", label: "Large" }],
+        }],
+      } as never,
+    });
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.gateway", createEventBusStub());
+    const answer = (optionIds: string[]) => services.issues.respondInteraction({
+      issueId, interactionId, companyId, action: "answer", actorUserId: humanUserId, answers: [{ questionId: "plan", optionIds }],
+    });
+
+    await expect(answer(["huge"])).rejects.toThrow("Unknown optionId");
+    await expect(services.issues.respondInteraction({
+      issueId, interactionId, companyId, action: "answer", actorUserId: humanUserId,
+    })).rejects.toThrow();
+    expect((await answer(["large"])).applied).toBe(true);
+    expect((await answer(["small"])).applied).toBe(false);
+
+    const [row] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, interactionId));
+    expect(row).toMatchObject({
+      status: "answered", resolvedByUserId: humanUserId, result: { answers: [{ questionId: "plan", optionIds: ["large"] }] },
+    });
+  });
+
   it("respondInteraction converges (applied:false) when the interaction is already resolved", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const humanUserId = randomUUID();
