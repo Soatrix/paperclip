@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { activityLog, agents, companies, createDb, heartbeatRuns, type Db } from "@paperclipai/db";
+import { activityLog, agents, companies, completionContracts, createDb, decisionQueues, heartbeatRuns, inboxDismissals,
+  issues, nativeRunResults, type Db } from "@paperclipai/db";
+import { uniqueIssuePrefix } from "./helpers/issue-prefix.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -23,6 +25,7 @@ vi.mock("../services/scheduled-retry-cancellation-notifications.js", async (impo
 });
 
 const { deleteCompany } = await import("../services/company-deletion.ts");
+const { RESTRICTING_TABLE_NAMES } = await import("../services/company-deletion-records.ts");
 const { logActivity } = await import("../services/activity-log.ts");
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -34,10 +37,17 @@ if (!embeddedPostgresSupport.supported) {
   );
 }
 
+/** Cleared by company-deletion.ts itself or by one of its other participants. */
+const CLEARED_ELSEWHERE = ["activity_log", "agent_api_keys", "agent_runtime_state", "agent_task_sessions",
+  "agent_wakeup_requests", "agents", "approval_comments", "approvals", "assets", "budget_incidents", "budget_policies",
+  "company_memberships", "company_secrets", "company_skills", "cost_events", "execution_admissions", "finance_events",
+  "goals", "heartbeat_run_events", "heartbeat_runs", "invites", "issue_comments", "issue_read_states", "issues",
+  "join_requests", "principal_permission_grants", "projects"];
+
 type Seeded = { companyId: string; agentId: string; runId: string };
 type LateEntry = { agentId?: string; runId?: string };
 
-describeEmbeddedPostgres("company deletion with a concurrent activity writer", () => {
+describeEmbeddedPostgres("company deletion", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
@@ -135,5 +145,51 @@ describeEmbeddedPostgres("company deletion with a concurrent activity writer", (
 
     expect(await deleteWhileWriterHoldsEntry(seeded, entry)).toMatchObject({ id: seeded.companyId });
     await expectGone(seeded);
+  });
+
+  async function seedCompanyWithRestrictingRecords() {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Old", issuePrefix: uniqueIssuePrefix() });
+    const [agent] = await db.insert(agents).values({ companyId, name: "Lead", status: "terminated", lifecycleState: "terminated" }).returning();
+    const [issue] = await db.insert(issues).values({ companyId, title: "Task" }).returning();
+    const [contract] = await db.insert(completionContracts).values({
+      companyId, issueId: issue!.id, revision: 1, schemaVersion: "1", policyVersion: "1", risk: "low",
+      createdByActorType: "user", createdByActorId: "board", canonicalSha256: "a".repeat(64), contractJson: {},
+      incompleteCriteriaPolicy: "block", completionAuthority: "agent",
+    } as typeof completionContracts.$inferInsert).returning();
+    const [run] = await db.insert(heartbeatRuns).values({
+      companyId, agentId: agent!.id, issueId: issue!.id, nativeIssueId: issue!.id, status: "succeeded", completionContractId: contract!.id,
+    } as typeof heartbeatRuns.$inferInsert).returning();
+    await db.insert(nativeRunResults).values({
+      companyId, issueId: issue!.id, runId: run!.id, completionContractId: contract!.id, serverFingerprint: "f",
+      schemaStatus: "valid", resultJson: {}, canonicalSha256: "b".repeat(64),
+    } as unknown as typeof nativeRunResults.$inferInsert);
+    await db.insert(decisionQueues).values({ companyId, key: "queue", title: "Queue", createdByType: "system", createdByRunId: run!.id });
+    await db.insert(inboxDismissals).values({ companyId, userId: "board", itemKey: "attention:1" });
+    return companyId;
+  }
+
+  it("deletes a company that holds run results, contracts, decision queues and dismissals, and only that company", async () => {
+    const removed = await seedCompanyWithRestrictingRecords();
+    const kept = await seedCompanyWithRestrictingRecords();
+
+    expect(await deleteCompany(db, removed)).toMatchObject({ id: removed });
+
+    expect(await db.select().from(companies).where(eq(companies.id, removed))).toEqual([]);
+    for (const table of [issues, heartbeatRuns, completionContracts, nativeRunResults, decisionQueues, inboxDismissals]) {
+      expect(await db.select().from(table).where(eq(table.companyId, removed))).toEqual([]);
+      expect(await db.select().from(table).where(eq(table.companyId, kept))).toHaveLength(1);
+    }
+    await deleteCompany(db, kept);
+  });
+
+  it("covers every table that blocks a company deletion and has no parent that clears it", async () => {
+    const rows = await db.execute<{ name: string }>(sql`
+      select distinct c.conrelid::regclass::text as name from pg_constraint c
+      where c.contype = 'f' and c.confrelid = 'companies'::regclass and c.confdeltype in ('a', 'r')
+        and not exists (select 1 from pg_constraint p where p.contype = 'f' and p.conrelid = c.conrelid
+          and p.confdeltype = 'c' and p.confrelid <> 'companies'::regclass and p.confrelid <> p.conrelid)`);
+    const covered = new Set([...CLEARED_ELSEWHERE, ...RESTRICTING_TABLE_NAMES]);
+    expect([...rows].map((row) => row.name).filter((name) => !covered.has(name))).toEqual([]);
   });
 });
