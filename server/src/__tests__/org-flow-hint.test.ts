@@ -149,7 +149,8 @@ describe("orgFlowHint", () => {
     const db = makeDb(taskRow);
     const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
     expect(Object.keys(result)).toEqual(["orgFlow"]);
-    expect(Object.keys(result.orgFlow!)).toEqual(["kind", "fromAgentId", "toAgentId"]);
+    const flow = result as { orgFlow: { kind: string; fromAgentId: string; toAgentId: string } };
+    expect(Object.keys(flow.orgFlow)).toEqual(["kind", "fromAgentId", "toAgentId"]);
   });
 
   it("returns back when assigned back to creator", async () => {
