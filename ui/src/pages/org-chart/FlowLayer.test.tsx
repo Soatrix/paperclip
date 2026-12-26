@@ -6,6 +6,12 @@ import { useCompanyLiveEvent } from "@/context/LiveUpdatesProvider";
 import { FlowLayer } from "./FlowLayer";
 import type { ReportingRoute } from "./layout";
 
+// useCompanyLiveEvent no-ops without a LiveEventSubscriptionContext.Provider, so
+// mock it as a vi.fn so tests can capture and invoke the registered handler.
+vi.mock("@/context/LiveUpdatesProvider", () => ({
+  useCompanyLiveEvent: vi.fn(),
+}));
+
 const mockUseCompanyLiveEvent = useCompanyLiveEvent as unknown as ReturnType<typeof vi.fn>;
 
 const p = (x: number, y: number) => ({ x, y });
