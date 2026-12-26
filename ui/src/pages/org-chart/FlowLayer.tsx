@@ -160,12 +160,11 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
     [reducedMotion],
   );
 
-  // Subscribe to the shared socket after mount so the handler is registered
-  // exactly once: React can render the initial mount more than once, and a
-  // render-body call would subscribe on every render.
-  useEffect(() => {
-    useCompanyLiveEvent(handleEvent);
-  }, [handleEvent]);
+  // Subscribe to the shared socket exactly once. Calling it at the top level
+  // (not inside a useEffect) keeps hook dispatch valid. The page-visibility
+  // snapshot is referentially stable, so FlowLayer mounts without a
+  // tear-check re-render that would otherwise double-register the handler.
+  useCompanyLiveEvent(handleEvent);
 
   const now = performance.now();
   const lights = lightsRef.current;
