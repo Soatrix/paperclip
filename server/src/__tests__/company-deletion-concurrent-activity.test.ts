@@ -149,7 +149,7 @@ describeEmbeddedPostgres("company deletion", () => {
 
   async function seedCompanyWithRestrictingRecords() {
     const companyId = randomUUID();
-    await db.insert(companies).values({ id: companyId, name: "Old", issuePrefix: uniqueIssuePrefix() });
+    await db.insert(companies).values({ id: companyId, name: "Old", issuePrefix: uniqueIssuePrefix("OLD") });
     const [agent] = await db.insert(agents).values({ companyId, name: "Lead", status: "terminated", lifecycleState: "terminated" }).returning();
     const [issue] = await db.insert(issues).values({ companyId, title: "Task" }).returning();
     const [contract] = await db.insert(completionContracts).values({
