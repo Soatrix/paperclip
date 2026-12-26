@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { InvocationScopeDeniedError, type AgentSessionEvent, type PluginContext } from "@paperclipai/plugin-sdk";
 import { createAgentLimits, MAX_PAIR_WAKES, MAX_TURNS } from "./limits.js";
+import { followUpId, isOpen, parseFollowUpId } from "./followup.js";
 import { botRequest, parseTalkMessage } from "./talk.js";
 import { createTalkBridge } from "./worker.js";
 
@@ -47,8 +48,10 @@ function delivery({ id = "7", sender = "dan", text = "{mention-user1}, are you h
 function setup(config: Record<string, unknown> | null = {}) {
   const started: Array<{ agent: string; prompt: string; end: (event: Partial<AgentSessionEvent>) => void }> = [];
   const talk: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const tasks: Array<Record<string, any>> = [];
+  const wakeups: string[] = [];
   const open = new Set<string>();
-  const state = { startError: null as Error | null, configError: null as Error | null, secretReads: 0 };
+  const state = { startError: null as Error | null, configError: null as Error | null, taskError: null as Error | null, comments: [] as unknown[], secretReads: 0 };
   const agents = [
     { id: "a1", name: "Kira (KM)", status: "idle" },
     { id: "a2", name: "Paige (PC)", status: "idle" },
@@ -56,6 +59,18 @@ function setup(config: Record<string, unknown> | null = {}) {
     { id: "a4", name: "Old Kira", status: "terminated" },
   ];
   const ctx = {
+    manifest: { id: "paperclip.nextcloud-talk" },
+    issues: {
+      create: async (input: Record<string, unknown>) => {
+        if (state.taskError) throw state.taskError;
+        const task = { ...input, id: `t${tasks.length + 1}`, identifier: `ABC-${tasks.length + 1}`, originKind: "plugin:paperclip.nextcloud-talk" };
+        tasks.push(task);
+        return task;
+      },
+      get: async (id: string) => tasks.find(task => task.id === id) ?? null,
+      requestWakeup: async (id: string) => { wakeups.push(id); return { queued: true, runId: null }; },
+      listComments: async () => state.comments,
+    },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
     companies: { list: async () => [{ id: "unconfigured" }, { id: "c1" }, { id: "unconfigured-too" }] },
     config: {
@@ -75,6 +90,7 @@ function setup(config: Record<string, unknown> | null = {}) {
     },
     agents: {
       list: async () => agents,
+      get: async (id: string) => agents.find(agent => agent.id === id) ?? null,
       sessions: {
         create: async (agentId: string) => {
           const sessionId = `${agentId}-${open.size}-${started.length}`;
@@ -90,9 +106,16 @@ function setup(config: Record<string, unknown> | null = {}) {
       },
     },
   };
-  const onWebhook = createTalkBridge(ctx as unknown as PluginContext);
+  const makeBridge = () => createTalkBridge(ctx as unknown as PluginContext);
+  let { onWebhook, onIssueUpdated } = makeBridge();
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-  return { started, talk, open, state, send: async (options: EventOptions) => { await onWebhook(delivery(options)); await settle(); }, settle };
+  /** Ends a task as its agent does. */
+  const finish = async (task: Record<string, any>, status = "done") => {
+    task.status = status;
+    await onIssueUpdated({ eventType: "issue.updated", entityId: task.id, companyId: "c1", payload: { status } } as never);
+  };
+  const restart = () => { ({ onWebhook, onIssueUpdated } = makeBridge()); };
+  return { tasks, wakeups, finish, restart, started, talk, open, state, send: async (options: EventOptions) => { await onWebhook(delivery(options)); await settle(); }, settle };
 }
 
 const kira = { "mention-user1": user("agent-kira") };
@@ -228,6 +251,111 @@ describe("agents that mention each other", () => {
   });
 });
 
+describe("an answer that is not finished", () => {
+  const messages = (bridge: ReturnType<typeof setup>) => bridge.talk.flatMap(call => call.body.message ? [String(call.body.message)] : []);
+
+  /** Runs Kira on the message with number 7. */
+  async function run(reply: string | null, output: string | null, bridge = setup()) {
+    await bridge.send({ id: "7", mentions: kira, text: "{mention-user1}, why was it removed?" });
+    if (reply) await bridge.send({ id: "8", sender: "agent-kira", text: reply, replyTo: "dan", replyToId: "7" });
+    bridge.started.at(-1)!.end({ eventType: "done", message: output });
+    await bridge.settle();
+    return bridge;
+  }
+
+  it("becomes a task for the agent that knows the room and the message", async () => {
+    // This is the reply that left a person waiting: a promise, and then the run ended.
+    const bridge = await run("I don't yet know why. I'll check with the website team and come back to you once I have an answer.", "Done.");
+    expect(bridge.tasks).toHaveLength(1);
+    expect(bridge.tasks[0]).toMatchObject({ companyId: "c1", assigneeAgentId: "a1", status: "todo", title: "Talk: @agent-kira, why was it removed?" });
+    expect(bridge.tasks[0]!.description).toContain("talk send room1 --reply-to 7");
+    expect(bridge.tasks[0]!.description).toContain("> I don't yet know why.");
+    expect(bridge.wakeups).toEqual(["t1"]);
+    expect(messages(bridge)).toEqual(["This is not finished yet. Kira (KM) continues on ABC-1 and posts the result here."]);
+  });
+
+  it("also does so when the agent says that it is open, or sent no reply", async () => {
+    expect((await run("It was removed on purpose. It still has to be restored.", "TALK-RESULT: OPEN")).tasks).toHaveLength(1);
+    const silent = await run(null, "TALK-RESULT: ANSWERED");
+    expect(silent.tasks[0]!.description).toContain("You have not answered yet.");
+  });
+
+  it("leaves a finished answer alone, also when the last line is missing", async () => {
+    expect((await run("It was removed because the page was not ready.", null)).tasks).toEqual([]);
+  });
+
+  it("recognises promises, but not other uses of the same words", () => {
+    for (const text of ["I'll look into it.", "I will ask Ben and Uma.", "Let me check with Finance.", "We’ll get back to you tomorrow.", "I'm going to find out."]) {
+      expect(isOpen(null, text), text).toBe(true);
+    }
+    for (const text of ["I checked with Ben: it was removed on Tuesday.", "You will find the check in the report.", "Ask Finance if you need the invoice."]) {
+      expect(isOpen("**TALK-RESULT: ANSWERED**", text), text).toBe(false);
+    }
+  });
+
+  it("stays quiet at the end of the task when the agent has posted the result", async () => {
+    const bridge = await run("I'll check.", null);
+    await bridge.send({ id: "9", sender: "agent-kira", text: "It was removed on purpose.", replyTo: "dan", replyToId: "7" });
+    await bridge.finish(bridge.tasks[0]!);
+    expect(messages(bridge)).toHaveLength(1);
+  });
+
+  it("posts the agent's last comment when the agent did not post a result, and does so once", async () => {
+    for (const promise of [false, true]) {
+      const bridge = await run("I'll check.", null);
+      if (promise) await bridge.send({ id: "9", sender: "agent-kira", text: "I'll ask Ben.", replyTo: "dan", replyToId: "7" });
+      bridge.state.comments = [
+        { authorAgentId: "a1", body: "It was removed on purpose.", createdAt: "2026-01-02T00:00:00Z" },
+        { authorAgentId: "a1", body: "Started.", createdAt: "2026-01-01T00:00:00Z" },
+        { authorAgentId: "a2", body: "Thanks.", createdAt: "2026-01-03T00:00:00Z" },
+      ];
+      await bridge.finish(bridge.tasks[0]!);
+      await bridge.finish(bridge.tasks[0]!);
+      expect(messages(bridge).slice(1)).toEqual(["Kira (KM) finished ABC-1:\n\nIt was removed on purpose."]);
+      expect(bridge.talk.at(-1)!.body).toMatchObject({ replyTo: 7 });
+    }
+  });
+
+  it("still posts the outcome after a restart, and says when the task was stopped", async () => {
+    const bridge = await run("I'll check.", null);
+    bridge.restart();
+    await bridge.finish(bridge.tasks[0]!, "in_progress");
+    expect(messages(bridge)).toHaveLength(1);
+    await bridge.finish(bridge.tasks[0]!, "cancelled");
+    expect(messages(bridge).at(-1)).toBe("Kira (KM) stopped without a result: ABC-1. See the task for details.");
+  });
+
+  it("ignores tasks that it did not create", async () => {
+    const bridge = await run("I'll check.", null);
+    await bridge.finish(Object.assign(bridge.tasks[0]!, { originKind: "manual" }));
+    expect(messages(bridge)).toHaveLength(1);
+    expect(parseFollowUpId("something else")).toBeNull();
+    expect(parseFollowUpId(followUpId({ room: "room1", messageId: "7", account: "a:b" }))).toEqual({ room: "room1", messageId: "7", account: "a:b" });
+  });
+
+  it("says so when the task cannot start", async () => {
+    const bridge = setup();
+    bridge.state.taskError = new Error("no");
+    await run("I'll check.", null, bridge);
+    expect(messages(bridge)).toEqual(["This is not finished yet, and Kira (KM)'s task for it could not start. Mention them again to retry."]);
+  });
+
+  it("does not let follow-up tasks restart the count of turns between agents", async () => {
+    const bridge = setup();
+    let sender = "agent-paige";
+    for (let step = 0; step < 20; step += 1) {
+      const other = sender === "agent-paige" ? "agent-kira" : "agent-paige";
+      await bridge.send({ id: String(100 + step), sender, mentions: { "mention-user1": user(other) } });
+      if (bridge.started.length === step) break;
+      // Each run ends with a task, and the next mention comes from that task and not from the run.
+      bridge.started.at(-1)!.end({ eventType: "done", message: "TALK-RESULT: OPEN" });
+      await bridge.settle();
+      sender = other;
+    }
+    expect(bridge.started).toHaveLength(MAX_TURNS);
+  });
+});
+
 describe("Nextcloud Talk mentions", () => {
   it("wakes the mentioned agent, marks the message and closes the session at the end", async () => {
     const bridge = setup();
@@ -236,10 +364,12 @@ describe("Nextcloud Talk mentions", () => {
     expect(bridge.started[0]!.prompt).toContain("> @agent-kira, are you here?");
     expect(bridge.started[0]!.prompt).toContain("talk send room1 --reply-to 7");
     expect(bridge.talk).toEqual([{ url: "https://cloud.example.com/ocs/v2.php/apps/spreed/api/v1/bot/room1/reaction/7", body: { reaction: "👀" } }]);
-    bridge.started[0]!.end({ eventType: "done" });
+    await bridge.send({ id: "8", sender: "agent-kira", text: "Yes.", replyTo: "dan", replyToId: "7" });
+    bridge.started[0]!.end({ eventType: "done", message: "TALK-RESULT: ANSWERED" });
     await bridge.settle();
     expect(bridge.open.size).toBe(0);
     expect(bridge.talk).toHaveLength(1);
+    expect(bridge.tasks).toEqual([]);
   });
 
   it("wakes the author of the message that a trusted person replies to", async () => {

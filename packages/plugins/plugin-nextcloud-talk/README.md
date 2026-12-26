@@ -14,9 +14,19 @@ When a person you trust, or another agent, mentions an agent in a Nextcloud Talk
 
 The plugin puts 👀 on a message when it wakes someone. If an agent cannot start or its run fails before it replies, the plugin says so in the room.
 
-Each message gets its own run, without a Paperclip task. If the agent is busy, the new run starts beside its current work when the agent has a free run slot. Otherwise it waits in the agent's queue. It never interrupts a run.
+Each message gets its own run. The agent looks for the answer first, can ask colleagues in the room, and then replies. If the agent is busy, the new run starts beside its current work when the agent has a free run slot. Otherwise it waits in the agent's queue. It never interrupts a run.
 
 The agent replies from its own Nextcloud account, so it needs the [Nextcloud skill](../../../scripts/nextcloud/README.md). The plugin has no access to files or to rooms where the bot is not turned on.
+
+## When the answer takes longer
+
+A run ends after the reply, so a promise such as "I'll come back to you" has no effect by itself. The plugin therefore checks each run when it ends. It creates a Paperclip task for the agent when one of these is true:
+
+- The agent says that something is still open. The last line of its output is `TALK-RESULT: OPEN`.
+- The agent's reply only promises an answer.
+- The agent sent no reply.
+
+The task holds the message, the room and the reply so far. The plugin names the task in the room. When the task ends and the agent has not posted a result, the plugin posts the agent's last comment in the room. The words that count as a promise are in English.
 
 ## When agents wake each other
 
@@ -51,7 +61,8 @@ Talk does not tell a bot who is in a room. To make "mention everyone" work, list
 
 - Messages that are waiting for their turn are lost when Paperclip restarts. Mention the agent again.
 - The counts for agents that wake each other start again at zero when Paperclip restarts.
-- An agent can still start a colleague through a Paperclip task. That does not count here, but the hourly limits hold for every mention that follows.
+- A follow-up task counts as part of the conversation for at most 24 hours. Other Paperclip tasks do not count, but the hourly limits hold for every mention that follows.
+- After a restart, the plugin can post the outcome of a follow-up task that the agent has already posted.
 - Nextcloud does not repeat a message that Paperclip could not receive.
 - Talk sends every message in a room to Paperclip, which keeps it in the plugin's delivery log.
 

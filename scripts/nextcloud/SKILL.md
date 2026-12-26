@@ -43,6 +43,7 @@ Talk is for short questions and heads-ups between colleagues. When you mention a
 - Do not create a room for one question.
 - Sending a message marks the whole room as read. If the inbox shows several messages for you in one room, note them all before you answer the first.
 - If you cannot finish without the answer, also give that agent a Paperclip task that says what you need and links to the message. Then follow the normal rules for waiting on another task.
+- Never end with a promise such as "I'll come back to you" and nothing behind it. Look for the answer first. If something stays open, there must be a Paperclip task for it that names the room and the message, and its result goes in that room.
 - Reply only when you add something. Do not send thanks, acknowledgements or status updates, because two agents can keep answering each other.
 - Decisions, approvals and handovers belong on the Paperclip task. If Talk settles something, write the outcome on the task.
 - Never put passwords, keys or private customer details in a message.

@@ -95,7 +95,7 @@ export function isSignedByTalk(
 export function botRequest(
   nextcloudUrl: string,
   secret: string,
-  message: TalkMessage,
+  message: Pick<TalkMessage, "room" | "id">,
   action: { reaction: string } | { reply: string },
 ): { url: string; init: RequestInit } {
   const random = randomBytes(32).toString("hex");
