@@ -61,7 +61,7 @@ test("a refreshed company consumer reads the retained provider", async ({ page }
     const pathname = new URL(route.request().url()).pathname;
     if (!pathname.startsWith("/api/")) return route.continue();
     const body = pathname === "/api/auth/get-session"
-      ? { user: { id: "test-user" }, session: { userId: "test-user" } }
+      ? { user: { id: "test-user" }, session: { userId: "test-user" }, sentryDsn: null }
       : pathname === "/api/companies"
         ? [{ id: "test-company", name: "Test company", issuePrefix: "TST", status: "active" }]
         : [];
