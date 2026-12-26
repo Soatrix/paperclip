@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { InvocationScopeDeniedError, type AgentSessionEvent, type PluginContext } from "@paperclipai/plugin-sdk";
 import { answersFrom, askMessage, parseReference } from "./ask.js";
+import { linkTasks } from "./link.js";
 import { createAgentLimits, MAX_PAIR_WAKES, MAX_TURNS } from "./limits.js";
 import { followUpId, isOpen, parseFollowUpId } from "./followup.js";
 import { botRequest, parseTalkMessage } from "./talk.js";
@@ -711,6 +712,13 @@ describe("questions for a person", () => {
       .toContain(`(https://paperclip.example.com/ABC/issues/ABC-9#interaction-${card().id})`);
   });
 
+  it("still recognises its own message when the task in it is a link", () => {
+    const task = { identifier: "ABC-9", title: "Plan" };
+    const text = askMessage("dan", { name: "Kira" }, task as never, card() as never, "https://paperclip.example.com");
+    expect(text).toContain("\n\n[ABC-9](https://paperclip.example.com/ABC/issues/ABC-9) · card 1a2b3c4d");
+    expect(parseReference(text)).toEqual({ task: "ABC-9", card: "1a2b3c4d" });
+  });
+
   it("reads numbers, labels and free text", () => {
     const one = [question()] as never;
     expect(answersFrom(one, " 1. ")).toEqual([{ questionId: "q1", optionIds: ["o1"] }]);
@@ -725,5 +733,35 @@ describe("questions for a person", () => {
       { questionId: "q1", optionIds: [], otherText: "Small, and Monday" },
       { questionId: "q2", optionIds: ["text"], otherText: "Small, and Monday" },
     ]);
+  });
+});
+
+describe("task links", () => {
+  const url = "https://paperclip.example.com/";
+  const link = (task: string) => `[${task}](https://paperclip.example.com/ABC/issues/${task})`;
+
+  it("links bare task numbers of this company only", () => {
+    expect(linkTasks("Kira finished ABC-9: see ABC-10, (ABC-11) and UTF-8.", "ABC-9", url))
+      .toBe(`Kira finished ${link("ABC-9")}: see ${link("ABC-10")}, (${link("ABC-11")}) and UTF-8.`);
+  });
+
+  it.each([
+    link("ABC-9"),
+    "[the ABC-9 plan](https://example.com/a)",
+    "https://paperclip.example.com/ABC/issues/ABC-9",
+    "`ABC-9`",
+    "```\nABC-9\n```",
+    "branch fix/ABC-9-login, ABC-1…",
+  ])("leaves %j as it is", text => {
+    expect(linkTasks(text, "ABC-9", url)).toBe(text);
+  });
+
+  it("completes a link that is relative to Paperclip", () => {
+    expect(linkTasks("[ABC-9](/ABC/issues/ABC-9)", "ABC-9", url)).toBe(link("ABC-9"));
+  });
+
+  it("changes nothing without an address or a task number", () => {
+    expect(linkTasks("ABC-9", "ABC-9", undefined)).toBe("ABC-9");
+    expect(linkTasks("ABC-9", "", url)).toBe("ABC-9");
   });
 });

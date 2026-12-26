@@ -5,7 +5,7 @@ const PLUGIN_ID = "paperclip.nextcloud-talk";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.4.0",
+  version: "0.4.1",
   displayName: "Nextcloud Talk",
   description: "Wakes an agent to reply when a trusted person or another agent writes to it in a Nextcloud Talk room, and asks that person there when an agent needs an answer.",
   author: "Paperclip",

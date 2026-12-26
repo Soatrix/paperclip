@@ -26,6 +26,7 @@ import {
   type FollowUp,
 } from "./followup.js";
 import { createAgentLimits, DEFAULT_WAKES_PER_HOUR, type Refusal, type TalkRun } from "./limits.js";
+import { linkTasks } from "./link.js";
 import { botRequest, isSignedByTalk, parseTalkMessage, type TalkMessage } from "./talk.js";
 
 const MAX_MESSAGE_CHARS = 8_000;
@@ -261,7 +262,9 @@ export function createTalkBridge(ctx: PluginContext) {
         assigneeAgentId: agent.id,
         originId,
       });
-      await answer(settings, message, { reply: followUpNotice(agent, task.identifier ?? "a Paperclip task") });
+      await answer(settings, message, {
+        reply: linkTasks(followUpNotice(agent, task.identifier ?? "a Paperclip task"), task.identifier ?? "", process.env.PAPERCLIP_PUBLIC_URL),
+      });
       await ctx.issues.requestWakeup(task.id, settings.companyId, { reason: "nextcloud_talk_follow_up", idempotencyKey: `talk:${originId}` });
       return true;
     } catch (error) {
@@ -295,7 +298,13 @@ export function createTalkBridge(ctx: PluginContext) {
     await answer(
       { nextcloudUrl: String(config.nextcloudUrl), secret },
       { room: followUp.room, id: followUp.messageId },
-      { reply: outcomeNotice(agent?.name ?? "The agent", task.identifier ?? "the task", status, last?.body ?? null) },
+      {
+        reply: linkTasks(
+          outcomeNotice(agent?.name ?? "The agent", task.identifier ?? "the task", status, last?.body ?? null),
+          task.identifier ?? "",
+          process.env.PAPERCLIP_PUBLIC_URL,
+        ),
+      },
     );
   }
 
