@@ -112,12 +112,14 @@ export async function orgFlowHint(
   }
 
   // 8. Parent fallback (lookup 2, indexed): if no assignee on the task, use the parent's assignee.
-  if (!toAgentId && task.parentId) {
+  // Capture in a const so the type stays narrowed inside the sharedDeliveryRead callback.
+  const parentId = task.parentId;
+  if (!toAgentId && parentId) {
     try {
-      const parentRows = await sharedDeliveryRead(reads, `org-flow-parent:${task.parentId}`, async () =>
+      const parentRows = await sharedDeliveryRead(reads, `org-flow-parent:${parentId}`, async () =>
         db.select({ assigneeAgentId: issues.assigneeAgentId })
           .from(issues)
-          .where(and(eq(issues.companyId, companyId), eq(issues.id, task.parentId)))
+          .where(and(eq(issues.companyId, companyId), eq(issues.id, parentId)))
           .limit(1));
       toAgentId = parentRows[0]?.assigneeAgentId ?? null;
     } catch {

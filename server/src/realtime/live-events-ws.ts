@@ -466,6 +466,7 @@ export function setupLiveEventsWebSocketServer(
               bodySnippet: "notificationDetails" in identity ? identity.notificationDetails?.bodySnippet : undefined } } : {}),
             taskIdentityChanged: issueActivityChangesTaskIdentity(event.payload.action, event.payload.details),
             ...identity,
+            ...await orgFlowHint(db, context!.actor, event.companyId, event.payload, reads),
             ...await recentSubtaskParents(db, context!.actor, event.companyId, event.payload, reads) } };
         }
         if (event.type === "heartbeat.run.status" || event.type === "heartbeat.run.queued") {
@@ -648,6 +649,7 @@ export function setupLiveEventsWebSocketServer(
         // task chat threads invalidate live without sending restricted record details.
         ...(recordSourceIssueId ? { sourceIssueId: recordSourceIssueId } : {}),
         ...(issueId && payload.entityType !== "record" ? await readActivityIdentity(event) : {}),
+        ...await orgFlowHint(db, context!.actor, event.companyId, payload, reads),
         ...await recentSubtaskParents(db, context!.actor, event.companyId, payload, reads),
       } };
       if (event.type === "agent.status") return { ...event, payload: { agentId: payload.agentId, status: payload.status } };
