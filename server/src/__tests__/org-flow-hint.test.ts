@@ -307,22 +307,23 @@ describe("orgFlowHint", () => {
   });
 
   it("board.comment.posted follows the same commenter roles", async () => {
-    const taskRow = {
+    const baseRow = {
       id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
-    const db = makeDb(taskRow);
-    const out = await orgFlowHint(db, companyId, {
+    // The in-memory db returns the task row only on its first lookup, so each
+    // hint evaluation needs its own db instance.
+    const out = await orgFlowHint(makeDb(baseRow), companyId, {
       action: "board.comment.posted", entityType: "issue", entityId: issueId,
       actorId: "agent-a", actorType: "agent", details: { commentId: "comment-1", boardEventType: "board.comment.posted" },
     });
     expect(out).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-b" } });
-    const back = await orgFlowHint(db, companyId, {
+    const back = await orgFlowHint(makeDb(baseRow), companyId, {
       action: "board.comment.posted", entityType: "issue", entityId: issueId,
       actorId: "agent-b", actorType: "agent", details: { commentId: "comment-2", boardEventType: "board.comment.posted" },
     });
     expect(back).toEqual({ orgFlow: { kind: "back", fromAgentId: "agent-b", toAgentId: "agent-a" } });
-    const third = await orgFlowHint(db, companyId, {
+    const third = await orgFlowHint(makeDb(baseRow), companyId, {
       action: "board.comment.posted", entityType: "issue", entityId: issueId,
       actorId: "agent-c", actorType: "agent", details: { commentId: "comment-3", boardEventType: "board.comment.posted" },
     });
