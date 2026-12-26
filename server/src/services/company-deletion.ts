@@ -21,6 +21,8 @@ import { withAccountHomeSecretMutationLock } from "@paperclipai/adapter-codex-lo
 import type { Db } from "@paperclipai/db";
 import { eq, inArray } from "drizzle-orm";
 import { createAgentLifecycle, processAgentLifecycle } from "./agent-lifecycle.js";
+import { restrictingRecordsCompanyDeletion } from "./company-deletion-records.js";
+import { logger } from "../middleware/logger.js";
 import { requestRestorePointDeletion } from "./git-restore-point-ledger.js";
 import { requestCompanyStoredObjectDeletion } from "./tool-access/connections/stored-object-deletion.js";
 import { queueCompanyGoogleRevocations } from "./tool-access/connections/google-pending-revocation.js";
@@ -169,6 +171,7 @@ export async function deleteCompany(db: Db, id: string, actorUserId?: string | n
         await notifyCancelledWorkspacePreservation(tx, { companyId: id });
         await notifyUnsafeWorkspaceExportRecovery(tx, { companyId: id });
         await executionAdmissionCompanyDeletion.deleteCompanyData(tx, id);
+        await restrictingRecordsCompanyDeletion.deleteCompanyData(tx, id);
         await lockRunsAndSweepLateActivity(tx, id);
         await tx.delete(heartbeatRuns).where(eq(heartbeatRuns.companyId, id));
         await tx.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, id));
@@ -225,7 +228,12 @@ export async function deleteCompany(db: Db, id: string, actorUserId?: string | n
           rows = await removeCompanyRow();
         }
         return rows[0] ?? null;
-      }));
+      })).catch((error: unknown) => {
+        // A large company can outlast the caller's connection, and then the
+        // request log no longer says why the deletion rolled back.
+        logger.error({ err: error, companyId: id }, "company deletion rolled back");
+        throw error;
+      });
   invalidateMembershipReadCache(db, { companyId: id });
   invalidatePermissionGrantReadCache(db, { companyId: id });
   await tailscaleDeletion.stopNetworks();
