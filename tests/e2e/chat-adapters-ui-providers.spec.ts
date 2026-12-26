@@ -177,14 +177,14 @@ test.describe("native chat adapter UI", () => {
     const retryButton = page.getByRole("button", { name: "Retry", exact: true });
     await expect(retryButton).toBeEnabled();
     available = true;
-    // Once setup is available, a background refetch can finish the retry
-    // before the click lands, detaching the Retry button mid-click. Either way
-    // the page must recover in place.
-    const ready = page.getByRole("button", { name: "Pick another workspace", exact: true });
-    await expect(async () => {
-      if (await retryButton.isVisible()) await retryButton.click({ timeout: 2_000 }).catch(() => undefined);
-      await expect(ready).toBeVisible({ timeout: 2_000 });
-    }).toPass({ timeout: 30_000 });
+    // Clicking "Retry" refetches setup options, which the mock now serves as
+    // available, so the page recovers in place with the workspace confirmation
+    // card. A background refetch may recover the page first and detach the
+    // Retry button mid-click — in that case the card is already showing, so
+    // only click while the button is still present, then wait for the definite
+    // recovery state instead of retrying on a timer.
+    if (await retryButton.isVisible()) await retryButton.click({ timeout: 2_000 }).catch(() => undefined);
+    await expect(page.getByRole("button", { name: "Pick another workspace", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
   });
