@@ -29,6 +29,7 @@ const responses: Record<string, unknown> = {
   "/api/auth/get-session": {
     session: { id: "session", userId: "user" },
     user: { id: "user", name: "Operator", email: "operator@example.com", image: null },
+    sentryDsn: null,
   },
   "/api/cli-auth/me": { userId: "user", isInstanceAdmin: false, companyIds: ["company"] },
 };

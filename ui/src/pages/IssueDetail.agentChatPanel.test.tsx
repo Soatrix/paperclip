@@ -270,6 +270,7 @@ function installMockFetch() {
       return json({
         session: { id: "session-1", userId: "user-1" },
         user: { id: "user-1", email: "riley@example.com", name: "Riley Board", image: null },
+        sentryDsn: null,
       });
     }
     if (pathname === "/api/instance/settings/experimental") {

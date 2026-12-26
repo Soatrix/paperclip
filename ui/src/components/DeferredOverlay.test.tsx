@@ -9,6 +9,7 @@ const captureBrowserExceptionMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../lib/browser-error-reporter", () => ({
   reportBrowserException: (...args: unknown[]) => captureBrowserExceptionMock(...args),
+  dispatchBrowserErrorEvent: vi.fn(),
 }));
 
 function OverlayBoom(): never {

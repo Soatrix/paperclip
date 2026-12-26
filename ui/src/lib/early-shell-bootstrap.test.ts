@@ -77,6 +77,7 @@ describe("early shell bootstrap adoption", () => {
     const session = {
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "user@example.com", name: "User", image: null },
+      sentryDsn: null,
       boardBootstrap: {
         userId: "u1",
         companies: [],
@@ -119,6 +120,7 @@ describe("early shell bootstrap adoption", () => {
       promise: Promise.resolve({
         session: { id: "s1", userId: "u1" },
         user: { id: "u1", email: "user@example.com", name: "User", image: null },
+        sentryDsn: null,
       }),
     });
     await expect(authApi.getSession()).resolves.toBeNull();
@@ -136,6 +138,7 @@ describe("early shell bootstrap adoption", () => {
       promise: Promise.resolve({
         session: { id: "s1", userId: "u1" },
         user: { id: "u1", email: "user@example.com", name: "User", image: null },
+        sentryDsn: null,
       }),
     });
 
