@@ -160,7 +160,12 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
     [reducedMotion],
   );
 
-  useCompanyLiveEvent(handleEvent);
+  // Subscribe to the shared socket after mount so the handler is registered
+  // exactly once: React can render the initial mount more than once, and a
+  // render-body call would subscribe on every render.
+  useEffect(() => {
+    useCompanyLiveEvent(handleEvent);
+  }, [handleEvent]);
 
   const now = performance.now();
   const lights = lightsRef.current;
