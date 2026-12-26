@@ -1,8 +1,7 @@
 # Observability
 
 This document covers how an operator turns on the two opt-in observability
-paths, OpenTelemetry traces and Sentry error monitoring, and what Sentry events
-may contain. See the
+paths — OpenTelemetry traces and vendor-neutral external error-reporting hooks. See the
 [Telemetry Data Contract](../packages/shared/src/telemetry/README.md) for the
 separate first-party event system, and `rules/data-paths.mdc` for how the paths
 differ.

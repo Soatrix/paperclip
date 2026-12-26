@@ -1,7 +1,8 @@
 import { currentRunFailureText } from "./native-runtime/native-exact-resume-failure.js";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { agents, dotRunnerAssignments, grokBotDispatches, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
-import { captureRunFailure, type RunFailureStatus } from "../sentry.js";
+import { type RunFailureStatus } from "../sentry.js";
+import { reportServerRunFailure } from "../error-reporter.js";
 import {
   collectRunFailureDiagnostics,
   collectRunFailureHostTokenSecrets,
@@ -627,7 +628,8 @@ async function captureTerminalRunFailure(
       const { createRunSecretRedactionRegistry } = await import("./run-secret-redaction.js");
       redacted = await createRunSecretRedactionRegistry(db).redactForRun(run.companyId, run.id, snapshot);
     }
-    captureRunFailure({
+    // Route terminal run failure reports through reportServerRunFailure (error-reporter.js) so tests intercepting it capture the call.
+    reportServerRunFailure({
       companyId: run.companyId,
       agentId: run.agentId,
       taskId,

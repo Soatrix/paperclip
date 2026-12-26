@@ -131,9 +131,9 @@ describe("CloudAccessGate restart recovery", () => {
   it("revokes cached board access when returning to an account with a new session snapshot", async () => {
     const previous = responses["/api/auth/get-session"];
     const boot = (userId: string, companyIds: string[]) => ({
+      sentryDsn: null,
       session: { id: `session-${userId}`, userId },
       user: { id: userId, name: "Operator", email: `${userId}@example.com`, image: null },
-      sentryDsn: null,
       boardBootstrap: { userId, companies: [], boardAccess: { userId, isInstanceAdmin: false, companyIds } },
     });
     responses["/api/auth/get-session"] = boot("user", ["revoked-company"]);
