@@ -139,7 +139,7 @@ describe("FlowManager queueing", () => {
   it("caps waiting at 24 and drops the oldest", () => {
     const edges: ReportingRoute[] = [];
     for (let i = 1; i <= 37; i++) edges.push(route("ceo", `mgr-${i}`, [p(100, 100), p(160, 100)]));
-    const { flow, clock } = makeFlow(edges, 0);
+    const { flow, clock, advance } = makeFlow(edges, 0);
     for (let i = 1; i <= 37; i++) {
       flow.offer({ kind: "out", fromAgentId: `mgr-${i}`, toAgentId: "ceo" }, clock());
     }

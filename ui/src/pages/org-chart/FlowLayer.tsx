@@ -170,7 +170,7 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
       {/* Travelling lights: one circle per in-flight light, solid dot = out, ring = back. */}
       {lights.map((light) => {
         const dimmed =
-          Boolean(matchingAgentIds) &&
+          matchingAgentIds != null &&
           !(matchingAgentIds.has(light.fromAgentId) && matchingAgentIds.has(light.toAgentId));
         const r =
           light.kind === "out" ? lightSize : lightSize + lightRingWidth;

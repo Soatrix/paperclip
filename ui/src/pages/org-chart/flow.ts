@@ -273,6 +273,7 @@ export class FlowManager {
       parentOf: this.parentOf,
       childrenByParent: this.childrenByParent,
       edgeByChild: this.edgeByChild,
+      nodeIds: this.nodeIds,
     });
   }
 
@@ -293,6 +294,7 @@ export class FlowManager {
       parentOf: this.parentOf,
       childrenByParent: this.childrenByParent,
       edgeByChild: this.edgeByChild,
+      nodeIds: this.nodeIds,
     });
     if (route === null) {
       // Separate trees: pulse both cards, no new line.
@@ -348,7 +350,9 @@ export class FlowManager {
     }
 
     // Expire pulses.
-    this.pulses = this.pulses.filter((p) => now < p.expiresAt);
+    const survivors = this.pulses.filter((p) => now < p.expiresAt);
+    this.pulses.length = 0;
+    this.pulses.push(...survivors);
 
     const lights: FlowLight[] = [];
     for (const light of this.active.values()) {

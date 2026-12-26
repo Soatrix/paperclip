@@ -944,6 +944,6 @@ server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parke
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: stops the run and continues with the comment (earlier queued messages=%s)
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: refuses a second agent interrupt during the cooldown without posting, then allows it
 ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused textarea and its keystrokes until the mounted editor is ready
-ui/src/pages/org-chart/flow.test.ts :: computes down/up/cross-team routes, enqueues and dedupes lights, caps moving/waiting queue
-ui/src/pages/org-chart/FlowLayer.test.tsx :: renders travelling lights and pulses separate trees without a line
+ui/src/pages/org-chart/flow.test.ts :: FlowManager route computation
+ui/src/pages/org-chart/FlowLayer.test.tsx :: renders a ring for a back hint and pulses separate trees without a line
 ```
