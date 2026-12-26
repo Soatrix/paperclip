@@ -33,6 +33,16 @@ describe("authApi.getSession", () => {
     expect(await authApi.getSession()).toEqual({ ...session, boardBootstrap });
   });
 
+  it("keeps sentryDsn on the resolved session so the session schema parses", async () => {
+    const session = { session: { id: "session", userId: "one" },
+      user: { id: "one", email: "one@example.com", name: "One", image: null },
+      sentryDsn: null };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...session, boardBootstrap: {
+      userId: "one", companies: [], boardAccess: { userId: "one", isInstanceAdmin: false, companyIds: [] },
+    } })));
+    await expect(authApi.getSession()).resolves.toMatchObject({ sentryDsn: null });
+  });
+
   it("returns null for an ordinary local 401", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ error: "unauthorized" }), {
