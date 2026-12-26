@@ -30,3 +30,24 @@
   --onboarding-motion-hero-stiffness: 150;
   --onboarding-motion-hero-damping: 16;
 }
+
+/* ── Org chart flow lights (SOA-1588 / SOA-1595) ──
+   Colour 1 (out = handing work out) and colour 2 (back = reporting back) read
+   on light and dark surfaces. The two kinds also differ by shape — solid dot
+   vs ring — so they never rely on colour alone. No red error colour.
+   Duration tokens bound every light to 1-2 seconds whatever its route length. */
+:root {
+  --org-flow-out-color: #2563eb;      /* colour 1: out — solid dot */
+  --org-flow-back-color: #7c3aed;     /* colour 2: back — ring */
+  --org-flow-tint-color: #7c3aed;     /* running agent's up-line tint — colour 2, faint */
+  --org-flow-tint-opacity: 0.30;
+  --org-flow-light-size: 7px;
+  --org-flow-light-ring-width: 2px;
+  --org-flow-light-opacity: 0.9;
+  --org-flow-dim-opacity: 0.40;       /* lights and tints on filtered-out lines */
+  --org-flow-duration-min: 1000ms;
+  --org-flow-duration-max: 2000ms;
+  --org-flow-pulse-duration: 1400ms;  /* separate-tree card border pulse */
+  --org-flow-flash-duration: 900ms;   /* reduced-motion route flash */
+  --org-flow-travel-speed: 0.4;       /* px per ms; duration clamped to the token window */
+}
