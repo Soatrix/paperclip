@@ -1,19 +1,42 @@
 import { readProcessStartedAt } from "./hot-restart.js";
 import { readLeaseReleaseDeferral } from "./environment-lease-release-deferral.js";
 import { runUsedConversationAdapter } from "./conversation-continuation.js";
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { inUuidArray } from "../database-id-filter.js";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+import { currentProcessSpaceHash, UNKNOWN_PROCESS_SPACE } from "./controller-process-identity.js";
+import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED } from "./native-process-start-events.js";
+
+const ABANDONED_RUN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** A cancelled run whose process fields were cleared without a stop receipt can
+ * never gain one, because nothing is left to observe. Retiring its agent would
+ * wait forever, so an old run passes when its process belonged to another boot
+ * or container, or when it never launched one. A run from this process space
+ * still needs its receipt. */
+async function isAbandonedCancelledRun(db: Db, run: typeof heartbeatRuns.$inferSelect, now: Date) {
+  if (!run.finishedAt || now.getTime() - run.finishedAt.getTime() < ABANDONED_RUN_AGE_MS) return false;
+  if (run.processHostHash) {
+    const current = currentProcessSpaceHash();
+    return current !== UNKNOWN_PROCESS_SPACE && ![current, UNKNOWN_PROCESS_SPACE, "remote"].includes(run.processHostHash);
+  }
+  const [launch] = await db.select({ id: heartbeatRunEvents.id }).from(heartbeatRunEvents).where(and(
+    eq(heartbeatRunEvents.companyId, run.companyId), eq(heartbeatRunEvents.runId, run.id),
+    inArray(heartbeatRunEvents.eventType, [PROCESS_START_REQUESTED, PROCESS_IDENTITY_RECORDED]),
+  )).limit(1);
+  return !launch;
+}
 
 /** Cancellation changes admission. Process and lease evidence controls cleanup. */
 export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
   return (await agentExecutionStopBlocker(db, agentIds)) === null;
 }
 
-export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Promise<string | null> {
+export async function agentExecutionStopBlocker(db: Db, agentIds: string[],
+  options: { retiring?: boolean } = {}): Promise<string | null> {
   if (!agentIds.length) return null;
   const runs = await db.select().from(heartbeatRuns).where(inUuidArray(heartbeatRuns.agentId, agentIds));
   const runIdList = runs.map(run => run.id);
@@ -75,6 +98,7 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     }
     if (processAlive || groupAlive) return "run_process_alive";
     if (run.status !== "cancelled" || !run.startedAt) continue;
+    if (options.retiring && !run.processPid && !run.processGroupId && await isAbandonedCancelledRun(db, run, now)) continue;
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";

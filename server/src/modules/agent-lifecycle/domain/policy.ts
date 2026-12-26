@@ -60,8 +60,9 @@ export function isLifecycleWorkPending(state: AgentLifecycleState): boolean {
   return ["preparing", "verifying", "pausing", "resuming", "terminating", "cleaning_up"].includes(state);
 }
 
-export function assertAgentPurgeAllowed(agent: { lifecycleState: string }) {
+export function assertAgentPurgeAllowed(agent: { lifecycleState: string; name?: string; pendingReason?: string | null }) {
   if (!["terminated", "rejected"].includes(agent.lifecycleState)) {
-    throw new AgentLifecycleConflict("Complete termination before deleting the agent");
+    const detail = agent.name ? `: ${agent.name}${agent.pendingReason ? ` is waiting on ${agent.pendingReason}` : ""}` : "";
+    throw new AgentLifecycleConflict(`Complete termination before deleting the agent${detail}`);
   }
 }
