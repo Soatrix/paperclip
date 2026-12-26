@@ -5,9 +5,9 @@ const PLUGIN_ID = "paperclip.nextcloud-talk";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.1.0",
+  version: "0.2.0",
   displayName: "Nextcloud Talk",
-  description: "Wakes an agent to reply when a trusted person mentions it in a Nextcloud Talk room.",
+  description: "Wakes an agent to reply when a trusted person or another agent mentions it in a Nextcloud Talk room.",
   author: "Paperclip",
   categories: ["connector"],
   capabilities: [
@@ -47,7 +47,7 @@ const manifest: PaperclipPluginManifestV1 = {
       trustedUsers: {
         type: "array",
         title: "People who can wake agents",
-        description: "Nextcloud user IDs. Messages from everyone else, agents included, never wake anyone.",
+        description: "Nextcloud user IDs. Agents can also wake each other, within limits. Messages from everyone else never wake anyone.",
         items: { type: "string", minLength: 1 },
         minItems: 1,
       },
@@ -73,6 +73,15 @@ const manifest: PaperclipPluginManifestV1 = {
         minimum: 1,
         maximum: 20,
         default: 4,
+      },
+      agentWakesPerHour: {
+        type: "integer",
+        title: "Times an hour that agents can wake each other",
+        description:
+          "The limit for all agents and rooms together. With 0, only the people above can wake agents. This needs an agent account prefix.",
+        minimum: 0,
+        maximum: 200,
+        default: 20,
       },
     },
   },

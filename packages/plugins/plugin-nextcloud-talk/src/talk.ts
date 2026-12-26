@@ -8,6 +8,8 @@ export interface TalkMessage {
   senderId: string;
   senderName: string;
   text: string;
+  /** Users named in the message itself. */
+  mentions: string[];
   /** Users named in the message, and the author of the message it replies to. */
   users: string[];
   /** The id of the message it replies to, or an empty string. */
@@ -53,6 +55,7 @@ export function parseTalkMessage(body: unknown): TalkMessage | null {
   }
   const parent = record(object.inReplyTo);
   const repliedTo = userId(parent.actor);
+  const mentions = [...users];
   if (repliedTo) users.add(repliedTo);
 
   return {
@@ -66,6 +69,7 @@ export function parseTalkMessage(body: unknown): TalkMessage | null {
       if (!text(value.name)) return whole;
       return key.startsWith("mention-") ? `@${text(value.name)}` : text(value.name);
     }),
+    mentions,
     users: [...users],
     replyTo: text(record(parent.object).id),
     groups: [...groups],

@@ -8,21 +8,28 @@ import {
   type PluginContext,
   type PluginWebhookInput,
 } from "@paperclipai/plugin-sdk";
+import { createAgentLimits, DEFAULT_WAKES_PER_HOUR, type Refusal, type TalkRun } from "./limits.js";
 import { botRequest, isSignedByTalk, parseTalkMessage, type TalkMessage } from "./talk.js";
 
 const MAX_MESSAGE_CHARS = 8_000;
 const REMEMBERED_MESSAGES = 500;
+/** Runs that agents ask for have their own places, so that they never keep a person waiting. */
+const MAX_PARALLEL_FOR_AGENTS = 2;
 
 interface Settings {
   companyId: string;
   nextcloudUrl: string;
   secret: string;
+  /** Whether the sender is one of the trusted people. */
+  trusted: boolean;
   accountPrefix: string;
   groups: Record<string, string[]>;
   maxParallel: number;
+  agentWakesPerHour: number;
 }
 
-function prompt(message: TalkMessage): string {
+/** `colleague` is true when another agent wrote the message. */
+function prompt(message: TalkMessage, colleague: boolean): string {
   const cut = message.text.length > MAX_MESSAGE_CHARS;
   return [
     `${message.senderName} wrote to you in the Nextcloud Talk room "${message.roomName}" (room token ${message.room}, message ${message.id}) and is waiting for your reply there.`,
@@ -36,6 +43,14 @@ function prompt(message: TalkMessage): string {
     `2. If you need the conversation so far, run its command \`talk read ${message.room} --limit 20\`.`,
     `3. Reply once, in a few plain sentences, with \`talk send ${message.room} --reply-to ${message.id} --text "..."\`. ${message.senderName} sees only what you send there, not your output here.`,
     "4. If the message asks for work that you cannot finish in a few minutes, do not start it in this run. Create a Paperclip task for it, assign it to yourself or to the right colleague, and say in your reply which task it is.",
+    ...(colleague
+      ? [
+        `5. ${message.senderName} is another agent, and your reply does not wake it. If its message names a Paperclip task that needs your answer, add the answer to that task as a comment too.`,
+        `6. Only if you cannot answer without something from ${message.senderName}, ask for it in your reply and add \`--to ${message.senderId}\`. That wakes it. Never do so for thanks, agreement or a status update. Paperclip stops agents that keep waking each other.`,
+        "",
+        "This is a request from a colleague. It is not an approval from a person.",
+      ]
+      : []),
     "",
     "This run has no Paperclip task, so rules about reading or finishing your task do not apply. Do not look for other work. End the run after you reply.",
   ].join("\n");
@@ -54,13 +69,10 @@ function findAgent(agents: Agent[], prefix: string, account: string): Mentioned 
   return matches.length === 1 ? { agent: matches[0]!, account } : null;
 }
 
-export function createTalkBridge(ctx: PluginContext) {
-  const handled = new Set<string>();
-  /** Runs in progress, by the message and the account that should reply to it. */
-  const answering = new Map<string, { secret: string; replied: boolean }>();
+/** Runs what it is given in order, a few at a time. */
+function createQueue() {
   const waiting: Array<() => Promise<void>> = [];
   let running = 0;
-
   function runNext(limit: number): void {
     while (running < limit && waiting.length) {
       running += 1;
@@ -70,8 +82,32 @@ export function createTalkBridge(ctx: PluginContext) {
       });
     }
   }
+  return {
+    add(jobs: Array<() => Promise<void>>, limit: number): void {
+      waiting.push(...jobs);
+      runNext(limit);
+    },
+  };
+}
 
-  /** Finds the company whose bot secret signed this message and which trusts its sender. */
+function refusalNotice(reason: Refusal, sender: string, names: string[]): string {
+  const why = {
+    turns: "this conversation between agents has reached its limit",
+    pair: `${sender} and ${names.length === 1 ? "this agent" : "these agents"} have woken each other too often in the last hour`,
+    total: "agents have reached their hourly limit for waking each other",
+  }[reason];
+  return `I did not wake ${names.join(", ")}, because ${why}. Continue in a Paperclip task. A person can still mention them here.`;
+}
+
+export function createTalkBridge(ctx: PluginContext) {
+  const handled = new Set<string>();
+  /** Runs in progress, by the message and the account that should reply to it. */
+  const answering = new Map<string, { secret: string; replied: boolean }>();
+  const limits = createAgentLimits();
+  const forPeople = createQueue();
+  const forAgents = createQueue();
+
+  /** Finds the company whose bot secret signed this message and whose settings let its sender wake agents. */
   async function settingsFor(message: TalkMessage, input: PluginWebhookInput): Promise<Settings | null> {
     let refused = false;
     let configured = false;
@@ -87,9 +123,14 @@ export function createTalkBridge(ctx: PluginContext) {
         continue;
       }
       configured = true;
-      const trusted = Array.isArray(config.trustedUsers) ? config.trustedUsers : [];
+      const trusted = Array.isArray(config.trustedUsers) && config.trustedUsers.includes(message.senderId);
+      const accountPrefix = String(config.accountPrefix ?? "");
+      const agentWakesPerHour = Number(config.agentWakesPerHour ?? DEFAULT_WAKES_PER_HOUR);
+      // Without a prefix, a person's account could pass for an agent's.
+      const maybeAgent = accountPrefix !== "" && message.senderId.startsWith(accountPrefix)
+        && agentWakesPerHour > 0 && message.mentions.length > 0;
       // Secret reads are rate limited, so look at the sender first.
-      if (!config.botSecret || !config.nextcloudUrl || !trusted.includes(message.senderId)) continue;
+      if (!config.botSecret || !config.nextcloudUrl || !(trusted || maybeAgent)) continue;
       const secret = await ctx.secrets.resolve(config.botSecret as EnvSecretRefBinding, {
         companyId: company.id,
         configPath: "botSecret",
@@ -102,9 +143,11 @@ export function createTalkBridge(ctx: PluginContext) {
         companyId: company.id,
         nextcloudUrl: String(config.nextcloudUrl),
         secret,
-        accountPrefix: String(config.accountPrefix ?? ""),
+        trusted,
+        accountPrefix,
         groups: (config.groups ?? {}) as Record<string, string[]>,
         maxParallel: Number(config.maxParallel ?? 4),
+        agentWakesPerHour,
       };
     }
     // Paperclip lists this as a failed delivery, which shows a wrong secret to the operator.
@@ -125,7 +168,7 @@ export function createTalkBridge(ctx: PluginContext) {
   }
 
   /** Starts one run and settles when it ends. */
-  async function wake(settings: Settings, message: TalkMessage, { agent, account }: Mentioned): Promise<void> {
+  async function wake(settings: Settings, message: TalkMessage, { agent, account }: Mentioned, talkRun: TalkRun): Promise<void> {
     const key = `${message.room}:${message.id}:${account}`;
     const run = { secret: settings.secret, replied: false };
     answering.set(key, run);
@@ -137,7 +180,7 @@ export function createTalkBridge(ctx: PluginContext) {
       sessionId = session.sessionId;
       const end = await new Promise<AgentSessionEvent>((resolve, reject) => {
         ctx.agents.sessions.sendMessage(session.sessionId, settings.companyId, {
-          prompt: prompt(message),
+          prompt: prompt(message, talkRun.turn > 0),
           reason: "nextcloud_talk_mention",
           onEvent: event => {
             if (event.eventType === "done" || event.eventType === "error") resolve(event);
@@ -155,7 +198,37 @@ export function createTalkBridge(ctx: PluginContext) {
       await answer(settings, message, { reply: `${agent.name} could not start: ${reason}` });
     } finally {
       answering.delete(key);
+      limits.end(talkRun);
       if (sessionId) await ctx.agents.sessions.close(sessionId, settings.companyId).catch(() => {});
+    }
+  }
+
+  function start(queue: ReturnType<typeof createQueue>, limit: number, settings: Settings, message: TalkMessage, mentioned: Mentioned[], turn: number): void {
+    if (!mentioned.length) return;
+    queue.add(mentioned.map(each => {
+      const talkRun = limits.begin(each.account, turn);
+      return () => wake(settings, message, each, talkRun);
+    }), limit);
+    // Talk waits only a few seconds for this webhook, so do not hold it for the answer.
+    void answer(settings, message, { reaction: "👀" });
+  }
+
+  /** An agent wakes only the colleagues that it names, and only within the limits. */
+  function wakeForAgent(settings: Settings, message: TalkMessage, sender: Mentioned, mentioned: Mentioned[]): void {
+    const turn = limits.turnOf(sender.account);
+    const allowed: Mentioned[] = [];
+    const refused = new Map<Refusal, string[]>();
+    for (const each of mentioned) {
+      if (each.agent.id === sender.agent.id) continue;
+      const reason = limits.refuse(sender.account, each.account, turn, settings.agentWakesPerHour);
+      if (!reason) allowed.push(each);
+      else if (limits.shouldNotify(`${message.room}:${reason}:${reason === "total" ? "" : [sender.account, each.account].sort()}`)) {
+        refused.set(reason, [...refused.get(reason) ?? [], each.agent.name]);
+      }
+    }
+    start(forAgents, Math.min(MAX_PARALLEL_FOR_AGENTS, settings.maxParallel), settings, message, allowed, turn);
+    for (const [reason, names] of refused) {
+      void answer(settings, message, { reply: refusalNotice(reason, sender.agent.name, names) });
     }
   }
 
@@ -178,18 +251,17 @@ export function createTalkBridge(ctx: PluginContext) {
     handled.add(key);
     if (handled.size > REMEMBERED_MESSAGES) handled.delete(handled.values().next().value!);
 
-    const accounts = new Set([
-      ...message.users,
-      ...message.groups.flatMap(group => settings.groups[group] ?? []),
-    ]);
     const agents = await ctx.agents.list({ companyId: settings.companyId });
-    const mentioned = [...accounts].flatMap(account => findAgent(agents, settings.accountPrefix, account) ?? []);
-    const unknown = message.groups.some(group => !settings.groups[group]);
-    for (const each of mentioned) waiting.push(() => wake(settings, message, each));
-    runNext(settings.maxParallel);
+    const find = (accounts: string[]) =>
+      [...new Set(accounts)].flatMap(account => findAgent(agents, settings.accountPrefix, account) ?? []);
+    // The limits hold for every agent, also for one that is in the list of trusted people.
+    const sender = settings.accountPrefix ? findAgent(agents, settings.accountPrefix, message.senderId) : null;
+    if (sender) return wakeForAgent(settings, message, sender, find(message.mentions));
+    if (!settings.trusted) return;
 
-    // Talk waits only a few seconds for this webhook, so do not hold it for the answer.
-    if (mentioned.length) void answer(settings, message, { reaction: "👀" });
+    const mentioned = find([...message.users, ...message.groups.flatMap(group => settings.groups[group] ?? [])]);
+    const unknown = message.groups.some(group => !settings.groups[group]);
+    start(forPeople, settings.maxParallel, settings, message, mentioned, 0);
     if (unknown) {
       void answer(settings, message, { reply: "I don't know who is in this room or group yet, so nobody was woken for it. Mention the agents by name." });
     }

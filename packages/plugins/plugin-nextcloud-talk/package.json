@@ -1,7 +1,7 @@
 {
   "name": "@paperclipai/plugin-nextcloud-talk",
-  "version": "0.1.0",
-  "description": "Wakes an agent when a trusted person mentions it in a Nextcloud Talk room",
+  "version": "0.2.0",
+  "description": "Wakes an agent when a trusted person or another agent mentions it in a Nextcloud Talk room",
   "type": "module",
   "private": true,
   "files": [
