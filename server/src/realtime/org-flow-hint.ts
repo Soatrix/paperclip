@@ -1,6 +1,5 @@
 import { and, eq } from "drizzle-orm";
 import { issues, type Db } from "@paperclipai/db";
-import { type AuthorizationActor } from "../services/authorization.js";
 import { sharedDeliveryRead, type LiveDeliveryReads } from "./live-event-delivery.js";
 
 /**
@@ -8,8 +7,25 @@ import { sharedDeliveryRead, type LiveDeliveryReads } from "./live-event-deliver
  * creating agent's context, based only on assignee/creator fields read from
  * the task row after authorization. Never sends titles, comments, parent ids
  * or raw activity details.
+ *
+ * A hint is emitted only when the event's actor is an agent
+ * (`payload.actorType === "agent"`): changes by people, routines or the
+ * system produce no hint. At most two indexed lookups per delivery; a failed
+ * lookup returns {} without blocking the event.
  */
-const ORG_FLOW_ACTIONS = new Set(["issue.created", "issue.child_created", "issue.updated", "issue.comment_added"]);
+const ORG_FLOW_ACTIONS = new Set([
+  "issue.created",
+  "issue.child_created",
+  "issue.updated",
+  "issue.comment_added",
+  // Board (headless) names for the same lifecycle changes. Their details do
+  // not carry assignees, so the task row is used instead.
+  "board.task.assigned",
+  "board.task.created",
+  "board.task.completed",
+  "board.task.blocked",
+  "board.comment.posted",
+]);
 
 // Statuses an assignee can move their own task to, sending it back to the requester.
 const BACK_STATUSES = new Set(["in_review", "done", "blocked"]);
@@ -48,7 +64,6 @@ function changesPair(record: Record<string, unknown> | null, field: string): { f
 
 export async function orgFlowHint(
   db: Db,
-  actor: AuthorizationActor,
   companyId: string,
   payload: Record<string, unknown>,
   reads?: LiveDeliveryReads,
@@ -57,12 +72,14 @@ export async function orgFlowHint(
   const action = typeof payload.action === "string" ? payload.action : null;
   if (!action || !ORG_FLOW_ACTIONS.has(action)) return {};
 
-  // 2. For updates, require details to show assignee or status really changed.
+  // 2. Agent actors only. The browser-board connection restriction is gone:
+  //    changes by people, routines and the system still produce a hint when
+  //    the event's actor is an agent, and nothing does otherwise.
+  if (typeof payload.actorType !== "string" || payload.actorType !== "agent") return {};
+
+  // 3. For updates, require details to show assignee or status really changed.
   //    Comments are eligible on their own: the hint comes from the commenter role.
   if (action === "issue.updated" && !assigneeOrStatusChanged(payload.details)) return {};
-
-  // 3. Browser-board connections only.
-  if (actor.type !== "board") return {};
 
   // 4. Resolve the issue id from the payload.
   const issueId =
@@ -100,25 +117,25 @@ export async function orgFlowHint(
   // 6. Agent chat excluded.
   if (task.conversationAgentId) return {};
 
-  // 7. Requester (the creating agent; else the parent task's assignee) and the task's assignee.
+  // 7. Requester (the creating agent; else the parent task's assignee) and the
+  //    task's assignee, both from the task row.
   let requesterId: string | null = task.createdByAgentId ?? null;
   let assigneeId: string | null = task.assigneeAgentId ?? null;
 
-  // 8. Parent fallback (lookup 2, indexed): one shared lookup fills both the
-  //    missing requester and/or missing assignee from the parent's assignee.
+  // 8. Parent fallback (lookup 2, indexed): fills only a missing requester
+  //    from the parent task's assignee — never a missing assignee. An
+  //    unassigned task gives no hint.
   const parentId = task.parentId;
-  if (parentId && (requesterId === null || assigneeId === null)) {
+  if (parentId && requesterId === null) {
     try {
       const parentRows = await sharedDeliveryRead(reads, `org-flow-parent:${parentId}`, async () =>
         db.select({ assigneeAgentId: issues.assigneeAgentId })
           .from(issues)
           .where(and(eq(issues.companyId, companyId), eq(issues.id, parentId)))
           .limit(1));
-      const parentAssignee = parentRows[0]?.assigneeAgentId ?? null;
-      if (requesterId === null) requesterId = parentAssignee;
-      if (assigneeId === null) assigneeId = parentAssignee;
+      requesterId = parentRows[0]?.assigneeAgentId ?? null;
     } catch {
-      // leave missing ids as null
+      // leave the requester missing
     }
   }
 
@@ -130,8 +147,9 @@ export async function orgFlowHint(
   let toAgentId: string | null = null;
   let kind: "out" | "back" | null = null;
 
-  if (action === "issue.created" || action === "issue.child_created") {
-    // The task flows from its requester to its assignee.
+  if (action === "issue.created" || action === "issue.child_created" || action === "board.task.created") {
+    // The task flows from its requester to its assignee. No assignee: no hint.
+    if (!assigneeId) return {};
     fromAgentId = requesterId;
     toAgentId = assigneeId;
     kind = assigneeId === createdByAgentId ? "back" : "out";
@@ -144,10 +162,11 @@ export async function orgFlowHint(
     const nextAssignee = changesAssignee.to ?? task.assigneeAgentId ?? null;
 
     if (prevAssignee && nextAssignee && prevAssignee !== nextAssignee) {
-      // Reassignment: out from the previous assignee to the new assignee.
-      fromAgentId = prevAssignee;
+      // Reassignment: out from the agent who made the change to the new assignee,
+      // never from the previous assignee.
+      fromAgentId = performerId;
       toAgentId = nextAssignee;
-      kind = nextAssignee === createdByAgentId ? "back" : "out";
+      kind = "out";
     } else if (
       performerId
       && performerId === task.assigneeAgentId
@@ -156,7 +175,29 @@ export async function orgFlowHint(
       && task.assigneeAgentId !== requesterId
       && BACK_STATUSES.has(task.status ?? "")
     ) {
-      // The assignee moved their own task to a back status: back from the assignee to the requester.
+      // The assignee moved their own task to a back status: back to the requester.
+      fromAgentId = task.assigneeAgentId;
+      toAgentId = requesterId;
+      kind = "back";
+    } else {
+      return {};
+    }
+  } else if (action === "board.task.assigned") {
+    // The task row carries the new assignee; the details do not. Assigning to a
+    // task that had no assignee gives no hint; kind is always out.
+    if (!assigneeId) return {};
+    fromAgentId = performerId;
+    toAgentId = assigneeId;
+    kind = "out";
+  } else if (action === "board.task.completed" || action === "board.task.blocked") {
+    // The assignee sent their own task back to the requester.
+    if (
+      performerId
+      && performerId === task.assigneeAgentId
+      && task.assigneeAgentId
+      && requesterId
+      && task.assigneeAgentId !== requesterId
+    ) {
       fromAgentId = task.assigneeAgentId;
       toAgentId = requesterId;
       kind = "back";
@@ -164,7 +205,7 @@ export async function orgFlowHint(
       return {};
     }
   } else {
-    // issue.comment_added: hint by commenter role.
+    // issue.comment_added / board.comment.posted: hint by commenter role.
     if (performerId && requesterId && performerId === requesterId && assigneeId && performerId !== assigneeId) {
       // The requester commented on their task: out from the requester to the assignee.
       fromAgentId = requesterId;

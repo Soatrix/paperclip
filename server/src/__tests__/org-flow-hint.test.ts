@@ -1,23 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { orgFlowHint } from "../realtime/org-flow-hint.js";
-import { type AuthorizationActor } from "../services/authorization.js";
 import { type Db } from "@paperclipai/db";
 
 const companyId = "company-1";
 const issueId = "11111111-1111-1111-1111-111111111111";
 const parentId = "22222222-2222-2222-2222-222222222222";
-
-const boardActor: AuthorizationActor = {
-  type: "board",
-  userId: "user-1",
-  companyId,
-};
-
-const agentActor: AuthorizationActor = {
-  type: "agent",
-  agentId: "agent-1",
-  companyId,
-};
 
 function makeDb(
   taskRow: Record<string, unknown> | null,
@@ -42,33 +29,90 @@ function makeDb(
   return { select } as unknown as Db;
 }
 
-function issueEvent(action: string, details?: unknown, actorId?: string): Record<string, unknown> {
-  return { action, entityType: "issue", entityId: issueId, actorId, details };
+function issueEvent(action: string, details?: unknown, actorId?: string, actorType: string = "agent"): Record<string, unknown> {
+  return { action, entityType: "issue", entityId: issueId, actorId, actorType, details };
 }
 
 describe("orgFlowHint", () => {
-  it("returns nothing for non-issue actions before any query", async () => {
+  it("returns nothing for non-tracked actions before any query", async () => {
     const db = makeDb(null);
-    const result = await orgFlowHint(db, boardActor, companyId, { action: "issue.deleted", entityType: "issue", entityId: issueId });
+    const result = await orgFlowHint(db, companyId, { action: "issue.deleted", entityType: "issue", entityId: issueId });
     expect(result).toEqual({});
     expect(db.select).not.toHaveBeenCalled();
   });
 
-  it("reassignment vs unrelated edit", async () => {
+  it("returns nothing when the actor is not an agent, before any query", async () => {
+    const db = makeDb(null);
+    for (const actorType of ["user", "system", "plugin", null, undefined]) {
+      const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a", actorType as any));
+      expect(result).toEqual({});
+    }
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it("reassignment flows out from the agent who made the change", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    // agent-c reassigns the task from agent-a to agent-b: out from agent-c, never from agent-a.
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
+      _previous: { assigneeAgentId: "agent-a" },
+      changes: { assigneeAgentId: { from: "agent-a", to: "agent-b" } },
+    }, "agent-c"));
+    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-c", toAgentId: "agent-b" } });
+  });
+
+  it("reassignment is always out, even when assigned back to the creator", async () => {
     const taskRow = {
       id: issueId, companyId, assigneeAgentId: "agent-a", assigneeUserId: null,
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    // Unrelated edit: no assignee/status change in details
-    let result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", { changes: { description: { from: "x", to: "y" } } }));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
+      _previous: { assigneeAgentId: "agent-b" },
+      changes: { assigneeAgentId: { from: "agent-b", to: "agent-a" } },
+    }, "agent-c"));
+    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-c", toAgentId: "agent-a" } });
+  });
+
+  it("returns nothing when a task is assigned to someone but had no previous assignee", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
+      changes: { assigneeAgentId: { from: null, to: "agent-b" } },
+    }, "agent-c"));
     expect(result).toEqual({});
-    // Reassignment: assignee changed in _previous
-    result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
-      _previous: { assigneeAgentId: "agent-a", assigneeUserId: null },
-      changes: { assigneeAgentId: { from: "agent-a", to: "agent-b" } },
-    }));
-    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-b" } });
+  });
+
+  it("board.task.assigned flows out from the assigning agent to the new assignee", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, {
+      action: "board.task.assigned", entityType: "issue", entityId: issueId,
+      actorId: "agent-c", actorType: "agent", details: { boardEventType: "board.task.assigned" },
+    });
+    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-c", toAgentId: "agent-b" } });
+  });
+
+  it("board.task.assigned gives no hint when the task has no assignee", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: null, assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, {
+      action: "board.task.assigned", entityType: "issue", entityId: issueId,
+      actorId: "agent-c", actorType: "agent", details: { boardEventType: "board.task.assigned" },
+    });
+    expect(result).toEqual({});
   });
 
   it("returns nothing when same agent at both ends", async () => {
@@ -77,51 +121,63 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    // Created by same agent who is assigned
-    let result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
+    let result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
     expect(result).toEqual({});
-    // Reassignment to same agent
-    result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
-      _previous: { assigneeAgentId: "agent-a" },
-      changes: { assigneeAgentId: { from: "agent-a", to: "agent-a" } },
-    }));
+    result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
+      _previous: { assigneeAgentId: "agent-b" },
+      changes: { assigneeAgentId: { from: "agent-b", to: "agent-a" } },
+    }, "agent-a"));
     expect(result).toEqual({});
   });
 
-  it("handles person vs system actor", async () => {
-    // System-created task: createdByAgentId set
-    const systemTask = {
+  it("creates flow out from the requester to the assignee", async () => {
+    const taskRow = {
       id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
-    let result = await orgFlowHint(makeDb(systemTask), boardActor, companyId, issueEvent("issue.created"));
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
     expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-b" } });
+  });
 
-    // Person-created task: createdByUserId set, no createdByAgentId, no parent -> no requester agent
-    const personTask = {
-      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
-      createdByAgentId: null, createdByUserId: "user-1", conversationAgentId: null, parentId: null, status: "backlog",
+  it("gives no hint when a new task has no assignee", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: null, assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
-    result = await orgFlowHint(makeDb(personTask), boardActor, companyId, issueEvent("issue.created"));
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
     expect(result).toEqual({});
   });
 
-  it("falls back to parent assignee when task has no assignee", async () => {
+  it("board.task.created uses the task row and gives no hint without an assignee", async () => {
     const taskRow = {
       id: issueId, companyId, assigneeAgentId: null, assigneeUserId: null,
-      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId, status: "backlog",
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, {
+      action: "board.task.created", entityType: "issue", entityId: issueId,
+      actorId: "agent-a", actorType: "agent", details: { boardEventType: "board.task.created" },
+    });
+    expect(result).toEqual({});
+  });
+
+  it("falls back to the parent assignee only for the requester, never the assignee", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: null, assigneeUserId: null,
+      createdByAgentId: null, createdByUserId: "user-1", conversationAgentId: null, parentId, status: "backlog",
     };
     const parentRow = {
       id: parentId, companyId, assigneeAgentId: "agent-parent", assigneeUserId: null,
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow, parentRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
-    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-parent" } });
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
+    expect(result).toEqual({});
   });
 
   it("uses the parent's assignee as requester for a person-created task", async () => {
-    // Person-created task (no creating agent): the requester is the parent task's assignee.
     const taskRow = {
       id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
       createdByAgentId: null, createdByUserId: "user-1", conversationAgentId: null, parentId, status: "backlog",
@@ -131,7 +187,7 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow, parentRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
     expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-parent", toAgentId: "agent-b" } });
   });
 
@@ -141,31 +197,8 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: "chat-agent-1", parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
     expect(result).toEqual({});
-  });
-
-  it("returns nothing for non-board actors (viewer who cannot read)", async () => {
-    const taskRow = {
-      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
-      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
-    };
-    const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, agentActor, companyId, issueEvent("issue.created"));
-    expect(result).toEqual({});
-    expect(db.select).not.toHaveBeenCalled();
-  });
-
-  it("payload contains no extra fields", async () => {
-    const taskRow = {
-      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
-      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
-    };
-    const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
-    expect(Object.keys(result)).toEqual(["orgFlow"]);
-    const flow = result as { orgFlow: { kind: string; fromAgentId: string; toAgentId: string } };
-    expect(Object.keys(flow.orgFlow)).toEqual(["kind", "fromAgentId", "toAgentId"]);
   });
 
   it("returns back when assigned back to creator", async () => {
@@ -174,24 +207,11 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
       _previous: { assigneeAgentId: "agent-b" },
       changes: { assigneeAgentId: { from: "agent-b", to: "agent-a" } },
-    }));
-    expect(result).toEqual({ orgFlow: { kind: "back", fromAgentId: "agent-b", toAgentId: "agent-a" } });
-  });
-
-  it("returns out when reassigned away from creator", async () => {
-    const taskRow = {
-      id: issueId, companyId, assigneeAgentId: "agent-c", assigneeUserId: null,
-      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
-    };
-    const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
-      _previous: { assigneeAgentId: "agent-b" },
-      changes: { assigneeAgentId: { from: "agent-b", to: "agent-c" } },
-    }));
-    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-b", toAgentId: "agent-c" } });
+    }, "agent-c"));
+    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-c", toAgentId: "agent-a" } });
   });
 
   it("moves back to the requester when the assignee sets done", async () => {
@@ -200,7 +220,7 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "done",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
       _previous: { status: "in_progress" },
       changes: { status: { from: "in_progress", to: "done" } },
     }, "agent-b"));
@@ -214,7 +234,7 @@ describe("orgFlowHint", () => {
         createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status,
       };
       const db = makeDb(taskRow);
-      const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
+      const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
         _previous: { status: "in_progress" },
         changes: { status: { from: "in_progress", to: status } },
       }, "agent-b"));
@@ -228,7 +248,7 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
       _previous: { status: "in_progress" },
       changes: { status: { from: "in_progress", to: "backlog" } },
     }, "agent-b"));
@@ -241,11 +261,26 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "done",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
       _previous: { status: "in_progress" },
       changes: { status: { from: "in_progress", to: "done" } },
     }, "agent-c"));
     expect(result).toEqual({});
+  });
+
+  it("board.task.completed and board.task.blocked move back to the requester", async () => {
+    for (const action of ["board.task.completed", "board.task.blocked"]) {
+      const taskRow = {
+        id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
+        createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "done",
+      };
+      const db = makeDb(taskRow);
+      const result = await orgFlowHint(db, companyId, {
+        action, entityType: "issue", entityId: issueId,
+        actorId: "agent-b", actorType: "agent", details: { boardEventType: action },
+      });
+      expect(result).toEqual({ orgFlow: { kind: "back", fromAgentId: "agent-b", toAgentId: "agent-a" } });
+    }
   });
 
   it("returns nothing when the assignee sets done on a task with no requester agent", async () => {
@@ -254,7 +289,7 @@ describe("orgFlowHint", () => {
       createdByAgentId: null, createdByUserId: "user-1", conversationAgentId: null, parentId: null, status: "done",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.updated", {
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
       _previous: { status: "in_progress" },
       changes: { status: { from: "in_progress", to: "done" } },
     }, "agent-b"));
@@ -267,18 +302,31 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }, "agent-a"));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }, "agent-a"));
     expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-b" } });
   });
 
-  it("comment by the assignee flows back to the requester", async () => {
+  it("board.comment.posted follows the same commenter roles", async () => {
     const taskRow = {
       id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }, "agent-b"));
-    expect(result).toEqual({ orgFlow: { kind: "back", fromAgentId: "agent-b", toAgentId: "agent-a" } });
+    const out = await orgFlowHint(db, companyId, {
+      action: "board.comment.posted", entityType: "issue", entityId: issueId,
+      actorId: "agent-a", actorType: "agent", details: { commentId: "comment-1", boardEventType: "board.comment.posted" },
+    });
+    expect(out).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-b" } });
+    const back = await orgFlowHint(db, companyId, {
+      action: "board.comment.posted", entityType: "issue", entityId: issueId,
+      actorId: "agent-b", actorType: "agent", details: { commentId: "comment-2", boardEventType: "board.comment.posted" },
+    });
+    expect(back).toEqual({ orgFlow: { kind: "back", fromAgentId: "agent-b", toAgentId: "agent-a" } });
+    const third = await orgFlowHint(db, companyId, {
+      action: "board.comment.posted", entityType: "issue", entityId: issueId,
+      actorId: "agent-c", actorType: "agent", details: { commentId: "comment-3", boardEventType: "board.comment.posted" },
+    });
+    expect(third).toEqual({});
   });
 
   it("comment by a third agent produces no hint", async () => {
@@ -287,7 +335,7 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }, "agent-c"));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }, "agent-c"));
     expect(result).toEqual({});
   });
 
@@ -297,13 +345,13 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.comment_added", { commentId: "comment-1" }));
     expect(result).toEqual({});
   });
 
   it("lookup failure returns nothing and never blocks the event", async () => {
     const db = makeDb(null, null, true);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.created"));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
     expect(result).toEqual({});
   });
 
@@ -313,7 +361,19 @@ describe("orgFlowHint", () => {
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId, status: "backlog",
     };
     const db = makeDb(taskRow);
-    const result = await orgFlowHint(db, boardActor, companyId, issueEvent("issue.child_created"));
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.child_created", undefined, "agent-a"));
     expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-a", toAgentId: "agent-b" } });
+  });
+
+  it("payload contains no extra fields", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a"));
+    expect(Object.keys(result)).toEqual(["orgFlow"]);
+    const flow = result as { orgFlow: { kind: string; fromAgentId: string; toAgentId: string } };
+    expect(Object.keys(flow.orgFlow)).toEqual(["kind", "fromAgentId", "toAgentId"]);
   });
 });
