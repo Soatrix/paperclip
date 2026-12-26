@@ -138,7 +138,7 @@ describe("authSessionSchema", () => {
     expect(result.success && result.data.user.email).toBe(null);
   });
 
-  it("strips retired sentryDsn and sentryEnvironment fields when present", () => {
+  it("keeps sentryDsn and sentryEnvironment fields when present", () => {
     const result = authSessionSchema.safeParse({
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "a@b.com", name: "Jane", image: null },
@@ -146,7 +146,7 @@ describe("authSessionSchema", () => {
       sentryEnvironment: "staging",
     });
     expect(result.success).toBe(true);
-    expect(result.success && "sentryDsn" in result.data).toBe(false);
-    expect(result.success && "sentryEnvironment" in result.data).toBe(false);
+    expect(result.success && result.data.sentryDsn).toBe("https://public@o0.ingest.sentry.io/1");
+    expect(result.success && result.data.sentryEnvironment).toBe("staging");
   });
 });

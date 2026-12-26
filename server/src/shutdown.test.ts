@@ -53,6 +53,9 @@ describe("finalizeServerShutdown", () => {
     const shutdownErrorReporter = vi.fn(async () => {
       order.push("error-reporter:flush");
     });
+    const shutdownSentry = vi.fn(async () => {
+      order.push("sentry:flush");
+    });
 
     let exited = false;
     const finalize = finalizeServerShutdown({
@@ -62,6 +65,7 @@ describe("finalizeServerShutdown", () => {
       closeDatabase,
       stopEmbeddedPostgres,
       shutdownInstrumentation,
+      shutdownSentry,
       shutdownErrorReporter,
       log: stubLogger(),
     }).then(() => {
@@ -93,6 +97,7 @@ describe("finalizeServerShutdown", () => {
       "postgres:stop",
       "instrumentation:flush",
       "error-reporter:flush",
+      "sentry:flush",
       "exit",
     ]);
   });
@@ -114,6 +119,7 @@ describe("finalizeServerShutdown", () => {
       order.push("instrumentation:flush");
     });
     const shutdownErrorReporter = vi.fn(async () => undefined);
+    const shutdownSentry = vi.fn(async () => undefined);
     const log = stubLogger();
 
     let exited = false;
@@ -122,6 +128,7 @@ describe("finalizeServerShutdown", () => {
       shutdownAppServices,
       stopEmbeddedPostgres,
       shutdownInstrumentation,
+      shutdownSentry,
       shutdownErrorReporter,
       log,
     }).then(() => {
@@ -163,6 +170,7 @@ describe("finalizeServerShutdown", () => {
       closeDatabase,
       stopEmbeddedPostgres,
       shutdownInstrumentation: vi.fn(async () => undefined),
+      shutdownSentry: vi.fn(async () => undefined),
       shutdownErrorReporter: vi.fn(async () => undefined),
       log,
     });
@@ -188,6 +196,9 @@ describe("finalizeServerShutdown", () => {
     const shutdownErrorReporter = vi.fn(async () => {
       order.push("error-reporter:flush");
     });
+    const shutdownSentry = vi.fn(async () => {
+      order.push("sentry:flush");
+    });
 
     const finalize = finalizeServerShutdown({
       signal: "SIGTERM",
@@ -196,6 +207,7 @@ describe("finalizeServerShutdown", () => {
       closeDatabase,
       stopEmbeddedPostgres: null,
       shutdownInstrumentation: vi.fn(async () => undefined),
+      shutdownSentry,
       shutdownErrorReporter,
       log: stubLogger(),
     });
@@ -212,6 +224,7 @@ describe("finalizeServerShutdown", () => {
       "runFailureReports:settled",
       "database:close",
       "error-reporter:flush",
+      "sentry:flush",
     ]);
   });
 
@@ -230,6 +243,7 @@ describe("finalizeServerShutdown", () => {
       closeDatabase,
       stopEmbeddedPostgres: null,
       shutdownInstrumentation: vi.fn(async () => undefined),
+      shutdownSentry: vi.fn(async () => undefined),
       shutdownErrorReporter: vi.fn(async () => undefined),
       log,
     });
@@ -252,6 +266,7 @@ describe("finalizeServerShutdown", () => {
       shutdownAppServices,
       stopEmbeddedPostgres: null,
       shutdownInstrumentation,
+      shutdownSentry: vi.fn(async () => undefined),
       shutdownErrorReporter,
       log,
     });
@@ -277,6 +292,7 @@ describe("finalizeServerShutdown", () => {
         closeDatabase: async () => { order.push("database:close"); },
         stopEmbeddedPostgres: async () => { order.push("postgres:stop"); },
         shutdownInstrumentation: async () => { order.push("instrumentation:flush"); },
+        shutdownSentry: async () => { order.push("sentry:flush"); },
         shutdownErrorReporter: async () => { order.push("error-reporter:flush"); },
         log,
       }).then(() => { order.push("exit"); });
@@ -284,7 +300,7 @@ describe("finalizeServerShutdown", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await finalize;
 
-      expect(order).toEqual(["reports:drain", "database:close", "postgres:stop", "instrumentation:flush", "error-reporter:flush", "exit"]);
+      expect(order).toEqual(["reports:drain", "database:close", "postgres:stop", "instrumentation:flush", "error-reporter:flush", "sentry:flush", "exit"]);
       expect(log.info).toHaveBeenCalledWith(
         expect.objectContaining({ step: "app_services_shutdown", timeoutMs: 1_000 }),
         expect.stringContaining("timed out"),
@@ -308,6 +324,7 @@ describe("finalizeServerShutdown", () => {
         closeDatabase: async () => { order.push("database:close"); },
         stopEmbeddedPostgres: null,
         shutdownInstrumentation: hang,
+        shutdownSentry: async () => { order.push("sentry:flush"); },
         shutdownErrorReporter: async () => { order.push("error-reporter:flush"); },
         log,
       }).then(() => { order.push("exit"); });
@@ -315,7 +332,7 @@ describe("finalizeServerShutdown", () => {
       await vi.advanceTimersByTimeAsync(200);
       await finalize;
 
-      expect(order).toEqual(["appServices", "database:close", "error-reporter:flush", "exit"]);
+      expect(order).toEqual(["appServices", "database:close", "error-reporter:flush", "sentry:flush", "exit"]);
       for (const step of ["run_failure_report_drain", "instrumentation_shutdown"]) {
         expect(log.info).toHaveBeenCalledWith(
           expect.objectContaining({ step, timeoutMs: 100 }),

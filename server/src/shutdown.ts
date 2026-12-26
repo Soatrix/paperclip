@@ -245,6 +245,7 @@ export async function finalizeServerShutdown(input: {
   closeDatabase?: (() => Promise<void>) | null;
   stopEmbeddedPostgres: (() => Promise<void>) | null;
   shutdownInstrumentation: () => Promise<void>;
+  shutdownSentry: () => Promise<void>;
   shutdownErrorReporter: () => Promise<void>;
   log: ShutdownLogger;
   /**
@@ -316,6 +317,10 @@ export async function finalizeServerShutdown(input: {
   // Flush buffered error events before the process goes away; without this
   // await the last events are dropped on exit.
   await input.shutdownErrorReporter();
+
+  // Flush buffered Sentry events before the process goes away; without this
+  // await the last events are dropped on exit.
+  await input.shutdownSentry();
 }
 
 const COORDINATED_SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"] as const;

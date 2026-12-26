@@ -205,6 +205,10 @@ export const authSessionSchema = z.object({
     userId: z.string().min(1),
   }),
   user: currentUserProfileSchema,
+  // The browser reads `sentryDsn` to open its own Sentry gate — see
+  // `ui/src/lib/sentry.ts`. Carries the front-end DSN only, never the backend DSN.
+  sentryDsn: z.string().min(1).nullable(),
+  sentryEnvironment: z.string().nullable().optional(),
   // Assigned onboarding experiment variant ("baseline", "free_inference_1", etc.).
   onboardingVariant: z.string().min(1).optional(),
 });

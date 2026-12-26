@@ -1,3 +1,7 @@
+// test-budget:allow-standalone-db: This test verifies server-side error run link
+// resolution against a fresh embedded Postgres database; it cannot be folded into
+// the owning service suite because it exercises cross-table resolution (companies,
+// agents, issues, heartbeat runs) that the service suite does not cover.
 import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { expect, it } from "vitest";
