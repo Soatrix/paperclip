@@ -7,7 +7,7 @@ import { taskInterruptionPresentation, taskInterruptionPresentations } from "../
 import { requestTaskRetry, retireSupersededTaskRetry } from "../services/task-retry.js";
 import { heldTaskRetryRefusals } from "../services/task-retry-eligibility.js";
 
-vi.mock("../error-reporter.js", () => ({ reportTaskInterruptionFailure: vi.fn() }));
+vi.mock("../sentry.js", () => ({ captureTaskInterruptionFailure: vi.fn() }));
 
 const support = await getEmbeddedPostgresTestSupport();
 

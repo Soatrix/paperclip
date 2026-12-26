@@ -83,6 +83,8 @@ describe("auth routes", () => {
       },
       user: baseUser,
       onboardingVariant: "baseline",
+      sentryDsn: null,
+      sentryEnvironment: null,
     });
   });
 

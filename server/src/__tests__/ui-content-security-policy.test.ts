@@ -75,11 +75,9 @@ describe("board UI Content-Security-Policy", () => {
     ]);
   });
 
-  it("does not automatically widen connect-src from retired SENTRY_DSN_* or PAPERCLIP_BROWSER_TRACES_* env vars", async () => {
+  it("does not automatically widen connect-src from retired PAPERCLIP_BROWSER_TRACES_* env vars", async () => {
     const response = await request(shellApp({
       ...CLOUD_ENV,
-      SENTRY_DSN: "https://public@o1.ingest.example.io/42",
-      SENTRY_DSN_FRONTEND: "https://public@o2.ingest.example.io/42",
       PAPERCLIP_BROWSER_TRACES_ENDPOINT: "https://api.honeycomb.io",
       PAPERCLIP_BROWSER_TRACES_INGEST_KEY: HONEYCOMB_INGEST_KEY,
     })).get("/");
@@ -173,7 +171,6 @@ describe("board UI Content-Security-Policy", () => {
 
       const combined = await request(shellApp({
         PAPERCLIP_UI_CSP_CONNECT_ORIGINS: "https://o1.ingest.example.io https://telemetry.example.com",
-        SENTRY_DSN_FRONTEND: "https://public@o2.ingest.example.io/42",
         PAPERCLIP_UI_CSP_EXTRA_SOURCES: "connect-src https://extra.example.com",
       })).get("/");
       const combinedPolicy = directives(combined.headers["content-security-policy"] as string);
