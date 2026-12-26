@@ -813,6 +813,11 @@ async function emitTaskInterruptionFailures(params: {
     // A server shutdown or restart interrupted this run; the server-restart
     // lane continues it, so it is not a failed attempt to report.
     if (run && isServerReplacementInterruptionRun(run)) return [];
+    // A timed-out run reached its terminal status on its own; it was not
+    // interrupted mid-attempt. reportRunFailure already reports it with its
+    // real error code, so do not report it again as "Couldn't finish this
+    // attempt."
+    if (run?.status === "timed_out") return [];
     const runStatus = HEARTBEAT_RUN_STATUSES.find(status => status === run?.status);
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,
