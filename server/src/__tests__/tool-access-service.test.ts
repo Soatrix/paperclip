@@ -17571,7 +17571,7 @@ describeEmbeddedPostgres("tool access service", () => {
         }),
       );
       const capture = vi
-        .spyOn(errorReporter, "reportServerError")
+        .spyOn(sentry, "captureException")
         .mockImplementation(() => {});
       const app = createRouteApp(db);
       const url = `/api/tool-connections/${connection!.id}/${path}`;
