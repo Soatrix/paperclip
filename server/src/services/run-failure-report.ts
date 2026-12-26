@@ -1,12 +1,7 @@
 import { currentRunFailureText } from "./native-runtime/native-exact-resume-failure.js";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { agents, dotRunnerAssignments, grokBotDispatches, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
-import {
-  readRunFailureReportingMode,
-  reportServerRunFailure,
-  type RunFailureReportingMode,
-  type RunFailureStatus,
-} from "../error-reporter.js";
+import { captureRunFailure, type RunFailureStatus } from "../sentry.js";
 import {
   collectRunFailureDiagnostics,
   collectRunFailureHostTokenSecrets,
@@ -20,6 +15,7 @@ import { logger } from "../middleware/logger.js";
 import { isUnexpectedRunCancellation } from "./run-cancellation.js";
 import { readConnectionFailure, type ConnectionFailure } from "@paperclipai/adapter-utils/connection-failure";
 import { isOwnedAiConnectionSelectionRejection } from "./ai-connection-configuration-failure.js";
+import { readRunFailureReportingMode, type RunFailureReportingMode } from "../sentry-run-failure-policy.js";
 import { RESTRICTED_WORKSPACE_SOURCE_REASON } from "./workspace-source-restriction.js";
 import { PLUGIN_RUNNER_AI_CONNECTION_REQUIRED } from "./plugin-runner-ai-connection.js";
 import { PROJECT_STORAGE_ENVIRONMENT_INCOMPATIBLE } from "./project-storage-environment-reason.js";
@@ -631,7 +627,7 @@ async function captureTerminalRunFailure(
       const { createRunSecretRedactionRegistry } = await import("./run-secret-redaction.js");
       redacted = await createRunSecretRedactionRegistry(db).redactForRun(run.companyId, run.id, snapshot);
     }
-    reportServerRunFailure({
+    captureRunFailure({
       companyId: run.companyId,
       agentId: run.agentId,
       taskId,
@@ -649,7 +645,7 @@ async function captureTerminalRunFailure(
     });
   } catch (err) {
     const errorName = err instanceof Error ? err.name : typeof err;
-    logger.warn({ errorName, runId: run.id }, "failed to report run failure");
+    logger.warn({ errorName, runId: run.id }, "failed to report run failure to Sentry");
   }
 }
 
