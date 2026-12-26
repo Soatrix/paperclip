@@ -44,7 +44,11 @@ describe("orgFlowHint", () => {
   it("returns nothing when the actor is not an agent, before any query", async () => {
     const db = makeDb(null);
     for (const actorType of ["user", "system", "plugin", null, undefined]) {
-      const result = await orgFlowHint(db, companyId, issueEvent("issue.created", undefined, "agent-a", actorType as any));
+      // The helper defaults actorType to "agent", so an explicit undefined must
+      // be removed from the payload to really reach orgFlowHint as undefined.
+      const event = issueEvent("issue.created", undefined, "agent-a", actorType as any);
+      if (actorType === undefined) delete event.actorType;
+      const result = await orgFlowHint(db, companyId, event);
       expect(result).toEqual({});
     }
     expect(db.select).not.toHaveBeenCalled();
