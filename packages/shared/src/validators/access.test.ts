@@ -106,6 +106,7 @@ describe("authSessionSchema", () => {
     const result = authSessionSchema.safeParse({
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "a@b.com", name: "", image: null },
+      sentryDsn: null,
     });
     expect(result.success).toBe(true);
     expect(result.success && result.data.user.name).toBe(null);
@@ -115,6 +116,7 @@ describe("authSessionSchema", () => {
     const result = authSessionSchema.safeParse({
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "a@b.com", name: "Jane", image: null },
+      sentryDsn: null,
     });
     expect(result.success).toBe(true);
     expect(result.success && result.data.user.name).toBe("Jane");
@@ -124,6 +126,7 @@ describe("authSessionSchema", () => {
     const result = authSessionSchema.safeParse({
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "a@b.com", name: null, image: null },
+      sentryDsn: null,
     });
     expect(result.success).toBe(true);
     expect(result.success && result.data.user.name).toBe(null);
@@ -133,6 +136,7 @@ describe("authSessionSchema", () => {
     const result = authSessionSchema.safeParse({
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "", name: "Jane", image: null },
+      sentryDsn: null,
     });
     expect(result.success).toBe(true);
     expect(result.success && result.data.user.email).toBe(null);

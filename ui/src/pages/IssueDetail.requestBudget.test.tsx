@@ -327,6 +327,7 @@ describe("IssueDetail request budget, live-runs dedupe, quiet polling, and insta
         return json({
           session: { id: "s1", userId: "user-1" },
           user: { id: "user-1", email: "user@example.test", name: "User", image: null },
+          sentryDsn: null,
         });
       }
       if (pathname === "/api/cli-auth/me") {
