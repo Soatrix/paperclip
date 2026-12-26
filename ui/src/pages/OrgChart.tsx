@@ -17,6 +17,7 @@ import { ISSUE_SUMMARIES_MAX_IDS } from "@paperclipai/shared";
 import { layoutOrganization, routeReportingEdges, type LayoutNode } from "./org-chart/layout";
 import { collectChartTasks } from "./org-chart/tasks";
 import { createTaskPreview } from "./org-chart/task-preview";
+import { FlowLayer } from "./org-chart/FlowLayer";
 import { agentsApi, type OrgNode } from "../api/agents";
 import { companyAgentsQuery } from "../lib/company-agents-query";
 import { useCompany } from "../context/CompanyContext";
@@ -220,6 +221,38 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
     const value = (name: string) => parseFloat(css.getPropertyValue(`--org-${name}`)) || 0;
     return { leaderWidth: value("leader-width"), leaderHeight: value("leader-height"), managerWidth: value("manager-width"), managerHeight: value("manager-height"), memberWidth: value("member-width"), memberHeight: value("member-height"), gap: value("gap"), levelGap: value("level-gap"), padding: value("padding"), sparsePadding: value("sparse-padding"), fitZoomMax: value("fit-zoom-max"), sparseFitZoomMax: value("sparse-fit-zoom-max"), taskHeight: value("task-height"), taskBandHeight: value("task-band-height"), taskLabelWidth: value("task-label-width"), taskLegendHeight: value("task-legend-height"), toolbarClearance: value("toolbar-clearance") };
   });
+  // Org flow light pulse duration for card-border pulses on separate-tree hints.
+  const pulseDurationMs = useMemo(() => {
+    const css = getComputedStyle(document.documentElement);
+    return parseFloat(css.getPropertyValue("--org-flow-pulse-duration")) || 1400;
+  }, []);
+  const [pulsedAgentIds, setPulsedAgentIds] = useState<Set<string>>(new Set());
+  const pulseTimeouts = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const clearPulse = useCallback((id: string) => {
+    const existing = pulseTimeouts.current.get(id);
+    if (existing) clearTimeout(existing);
+    pulseTimeouts.current.delete(id);
+    setPulsedAgentIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  const handleFlowPulse = useCallback(
+    (ids: string[]) => {
+      setPulsedAgentIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      for (const id of ids) {
+        clearPulse(id);
+        const timeout = setTimeout(() => clearPulse(id), pulseDurationMs);
+        pulseTimeouts.current.set(id, timeout);
+      }
+    },
+    [pulseDurationMs, clearPulse],
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const taskMaskId = useId();
   const [taskScroll, setTaskScroll] = useState(0);
@@ -574,16 +607,19 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
         >
           <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
             {edges.map(({ parent, child, path }) => {
+              const working = agentMap.get(child.id)?.status === "running";
               return (
                 <path
                   key={`${parent.id}-${child.id}`}
                   d={path}
                   fill="none"
-                  className="org-reporting-edge"
+                  className={cn("org-reporting-edge", working ? "org-reporting-edge--working" : undefined)}
                   data-filter-match={matchingAgentIds ? matchingAgentIds.has(parent.id) && matchingAgentIds.has(child.id) : undefined}
+                  data-org-working={working || undefined}
                 />
               );
             })}
+            <FlowLayer edges={edges} matchingAgentIds={matchingAgentIds} onPulse={handleFlowPulse} />
           </g>
         </svg>
 
@@ -613,6 +649,7 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
                 key={node.id}
                 data-org-card
                 data-leader={node.leader}
+                data-org-flow-pulse={pulsedAgentIds.has(node.id) || undefined}
                 data-tier={node.tier}
                 data-depth={node.depth}
                 data-filter-match={matchingAgentIds ? matchingAgentIds.has(node.id) : undefined}

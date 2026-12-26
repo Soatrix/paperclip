@@ -1414,6 +1414,20 @@ Unknown model or effort values leave no fallback text. Card geometry is
 defined in the CSS token layer and shared with hierarchy placement. Pan, zoom,
 and Fit remain available when a large organization needs closer inspection.
 
+Org flow lights trace work as it crosses reporting lines. An `orgFlow` hint on an
+`activity.logged` event (colour 1 = handing work out as a solid dot, colour 2 =
+reporting back as a ring) travels along the right-angle reporting line from the
+acting agent to the receiving agent, reversing up the chart when the flow goes
+to a manager and climbing to the nearest common manager then descending for
+cross-team flows. Agents in separate trees pulse both card borders instead.
+Lights last 1–2 seconds whatever the route, dedupe identical hints within two
+seconds, cap at twelve moving and twenty-four waiting (oldest dropped), dim on
+filtered-out lines, never replay a backlog, pause when the tab is hidden, and
+never run an animation loop while idle. Under `prefers-reduced-motion` the
+route line flashes colour then fades instead. Colours, sizes and durations come
+from the `--org-flow-*` CSS motion tokens; the two kinds differ by shape so
+they never rely on colour alone, and there is no red error colour.
+
 Task layering and its toggle are temporarily hidden on product surfaces, including the demo URL. When enabled for exploration, the chart-specific Tasks toggle overlays currently running task titles and muted
 dashed links to the agents executing them. A shared task appears once with one
 link per working agent. Task data loads only while the layer is enabled and

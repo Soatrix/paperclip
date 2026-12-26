@@ -7209,7 +7209,52 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
 .org-chart-agent-card[data-leader="false"] .org-card-model { grid-column: 1; grid-row: 3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: left; }
 .org-chart-agent-card[data-leader="false"] .org-card-model-mark, .org-chart-agent-card[data-leader="false"] .org-card-model-mark > :is(img, svg) { width: var(--text-xs); height: var(--text-xs); }
 .org-reporting-edge { stroke: var(--org-report-line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.org-reporting-edge--working { stroke: var(--org-flow-tint-color); opacity: var(--org-flow-tint-opacity); }
 .org-task-edge { stroke: var(--org-task-line); stroke-width: 1; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
+
+/* ── Org chart flow lights (SOA-1588 / SOA-1595) ──
+   Solid dot = handing work out (colour 1), ring = reporting back (colour 2).
+   They never rely on colour alone. Dimmed on filtered-out lines. */
+.org-flow-light {
+  fill: var(--org-flow-out-color);
+  opacity: var(--org-flow-light-opacity);
+  vector-effect: non-scaling-stroke;
+  animation: org-flow-pulse var(--org-flow-pulse-duration) ease-in-out infinite;
+}
+.org-flow-light--out { }
+.org-flow-light--back {
+  fill: none;
+  stroke: var(--org-flow-back-color);
+  stroke-width: var(--org-flow-light-ring-width);
+}
+.org-flow-light--dimmed {
+  opacity: calc(var(--org-flow-light-opacity) * var(--org-flow-dim-opacity));
+}
+.org-flow-flash {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  animation: org-flow-flash 900ms ease-out forwards;
+}
+
+/* Card border pulse for agents in separate trees (no shared reporting line). */
+.org-chart-agent-card[data-org-flow-pulse="true"] {
+  outline: 2px solid var(--org-flow-tint-color);
+  outline-offset: 2px;
+  animation: org-flow-card-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes org-flow-pulse {
+  0%, 100% { opacity: var(--org-flow-light-opacity); transform: scale(1); }
+  50% { opacity: calc(var(--org-flow-light-opacity) * 0.5); transform: scale(1.35); }
+}
+@keyframes org-flow-flash {
+  0% { stroke-opacity: 0.9; }
+  100% { stroke-opacity: 0; }
+}
+@keyframes org-flow-card-pulse {
+  0%, 100% { outline-color: var(--org-flow-tint-color); outline-width: 2px; }
+  50% { outline-color: var(--org-flow-back-color); outline-width: 4px; }
+}
 .org-task-label { background: var(--background); }
 .org-task-legend { max-width: 32ch; }
 
