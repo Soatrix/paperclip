@@ -102,6 +102,7 @@ function seedWarmSessionAndBoardAccess(client: QueryClient, userId = "user-1") {
   const session: BoardBootstrapSession = {
     session: { id: "sess-1", userId },
     user: { id: userId, email: "admin@example.test", name: "Admin", image: null },
+    sentryDsn: null,
     boardBootstrap: {
       userId,
       companies: [],
@@ -311,6 +312,7 @@ describe("AuditHub and AuditFeed board-access cache & tab-switch deduplication",
     const session: BoardBootstrapSession = {
       session: { id: "sess-member", userId: "member-1" },
       user: { id: "member-1", email: "member@example.test", name: "Member", image: null },
+      sentryDsn: null,
       boardBootstrap: {
         userId: "member-1",
         companies: [],
