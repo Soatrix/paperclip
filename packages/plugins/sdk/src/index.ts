@@ -398,6 +398,9 @@ export type {
   PrincipalType,
   PluginDatabaseClient,
   HumanCompanyMembershipRole,
+  IssueThreadInteraction,
+  AskUserQuestionsAnswer,
+  AskUserQuestionsQuestion,
   MembershipStatus,
   EnvSecretRefBinding,
 } from "./types.js";

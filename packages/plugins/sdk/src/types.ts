@@ -35,6 +35,7 @@ import type {
   ConnectionsSearchResult,
   Approval,
   SuggestTasksInteraction,
+  AskUserQuestionsAnswer,
   AskUserQuestionsInteraction,
   RequestConfirmationInteraction,
   RequestCheckboxConfirmationInteraction,
@@ -145,6 +146,8 @@ export type {
   ConnectionRequestResult,
   ConnectionsSearchResult,
   SuggestTasksInteraction,
+  AskUserQuestionsAnswer,
+  AskUserQuestionsQuestion,
   AskUserQuestionsInteraction,
   RequestConfirmationInteraction,
   RequestCheckboxConfirmationInteraction,
@@ -1766,8 +1769,9 @@ export interface PluginIssuesClient {
    */
   listInteractions(issueId: string, companyId: string): Promise<IssueThreadInteraction[]>;
   /**
-   * Resolve (accept/reject) a pending issue-thread interaction on behalf of a
-   * paired board user. Requires `issue.interactions.respond`.
+   * Resolve a pending issue-thread interaction on behalf of a paired board user:
+   * answer an `ask_user_questions` interaction, or accept or reject another kind.
+   * Requires `issue.interactions.respond`.
    *
    * `actorUserId` is the human company member the decision is attributed to.
    * The host independently re-verifies that this user is an active human
@@ -1782,7 +1786,9 @@ export interface PluginIssuesClient {
   respondInteraction(
     issueId: string,
     interactionId: string,
-    input: { action: "accept" | "reject"; actorUserId?: string; reason?: string | null },
+    input:
+      | { action: "accept" | "reject"; actorUserId?: string; reason?: string | null }
+      | { action: "answer"; answers: AskUserQuestionsAnswer[]; actorUserId?: string },
     companyId: string,
   ): Promise<{ interaction: IssueThreadInteraction; applied: boolean }>;
   /** List attachment metadata for an issue. Requires `issue.attachments.read`. */

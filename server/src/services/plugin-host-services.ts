@@ -37,7 +37,7 @@ import type {
   PluginExecutionWorkspaceMetadata,
 } from "@paperclipai/plugin-sdk";
 import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary, IssueRelationIssueSummary, PermissionKey, PrincipalType } from "@paperclipai/shared";
-import { normalizeRepositoryIdentity, pluginOperationIssueOriginKind, RUN_STARTUP_STAGES, type RepositoryIdentity, type RunStartupStage } from "@paperclipai/shared";
+import { normalizeRepositoryIdentity, pluginOperationIssueOriginKind, respondIssueThreadInteractionSchema, RUN_STARTUP_STAGES, type RepositoryIdentity, type RunStartupStage } from "@paperclipai/shared";
 import { reportPluginStartupStage } from "./run-startup-stage.js";
 import { companyService } from "./companies.js";
 import { agentService } from "./agents.js";
@@ -2790,6 +2790,16 @@ export function buildHostServices(
               status: result.continuationIssue.status,
             };
           }
+        } else if (params.action === "answer") {
+          // The answer is saved with a delivery record, and the delivery worker
+          // wakes the assignee from that. So this path queues no wake itself.
+          const { answers } = respondIssueThreadInteractionSchema.parse({ answers: params.answers });
+          resolved = (await interactions.answerQuestions(
+            { id: issue.id, companyId, status: issue.status },
+            params.interactionId,
+            { answers },
+            actor,
+          )) as typeof current;
         } else {
           resolved = (await interactions.rejectInteraction(
             { id: issue.id, companyId, status: issue.status },
@@ -2801,9 +2811,11 @@ export function buildHostServices(
 
         await logPluginActivity({
           companyId,
-          action: params.action === "accept"
-            ? "issue.thread_interaction_accepted"
-            : "issue.thread_interaction_rejected",
+          action: {
+            accept: "issue.thread_interaction_accepted",
+            reject: "issue.thread_interaction_rejected",
+            answer: "issue.thread_interaction_answered",
+          }[params.action],
           entityType: "issue",
           entityId: issue.id,
           actor: { actorUserId: params.actorUserId },
@@ -2815,12 +2827,14 @@ export function buildHostServices(
           },
         });
 
-        queuePluginInteractionContinuationWakeup({
-          issue: continuationTarget,
-          interaction: resolved,
-          actorUserId: params.actorUserId,
-          source: `plugin:${pluginKey}:interaction.${params.action}`,
-        });
+        if (params.action !== "answer") {
+          queuePluginInteractionContinuationWakeup({
+            issue: continuationTarget,
+            interaction: resolved,
+            actorUserId: params.actorUserId,
+            source: `plugin:${pluginKey}:interaction.${params.action}`,
+          });
+        }
 
         return { interaction: resolved as any, applied: true };
       },

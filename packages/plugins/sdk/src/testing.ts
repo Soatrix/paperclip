@@ -1920,7 +1920,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         }
         const resolved: IssueThreadInteraction = {
           ...current,
-          status: input.action === "accept" ? "accepted" : "rejected",
+          status: { accept: "accepted", reject: "rejected", answer: "answered" }[input.action],
+          ...(input.action === "answer" ? { result: { version: 1, answers: input.answers } } : {}),
           updatedAt: new Date(),
         } as IssueThreadInteraction;
         const index = list.indexOf(current);

@@ -87,6 +87,7 @@ import { createInterface, type Interface as ReadlineInterface } from "node:readl
 import { fileURLToPath } from "node:url";
 
 import type {
+  AskUserQuestionsAnswer,
   AskUserQuestionsInteraction,
   PaperclipPluginManifestV1,
   RequestCheckboxConfirmationInteraction,
@@ -1188,7 +1189,9 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         async respondInteraction(
           issueId: string,
           interactionId: string,
-          input: { action: "accept" | "reject"; actorUserId?: string; reason?: string | null },
+          input:
+            | { action: "accept" | "reject"; actorUserId?: string; reason?: string | null }
+            | { action: "answer"; answers: AskUserQuestionsAnswer[]; actorUserId?: string },
           companyId: string,
         ) {
           return callHost("issues.respondInteraction", {
@@ -1197,7 +1200,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             companyId,
             action: input.action,
             actorUserId: input.actorUserId,
-            reason: input.reason,
+            ...(input.action === "answer" ? { answers: input.answers } : { reason: input.reason }),
           });
         },
 

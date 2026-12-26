@@ -617,6 +617,34 @@ describe("plugin-worker-manager stderr failure context", () => {
     }
   });
 
+  it("accepts a call without company context after a domain event, but still no unknown invocation id", async () => {
+    const companiesGet = vi.fn(async () => ({ id: "company-2" }) as Company);
+    const handle = createPluginWorkerHandle("test.plugin", {
+      entrypointPath: INVOCATION_SCOPE_WORKER_ENTRYPOINT,
+      manifest: TEST_MANIFEST,
+      config: {},
+      instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" },
+      apiVersion: 1,
+      hostHandlers: { "companies.get": companiesGet },
+    });
+    // Like a webhook, this call belongs to no company.
+    const probe = (mode: string) => handle.call("getData", {
+      key: "probe",
+      params: { mode, requestedCompanyId: "company-2" },
+    } as HostToWorkerMethods["getData"][0]);
+
+    try {
+      await handle.start();
+      handle.notify("onEvent", { event: { eventType: "issue.updated", companyId: "company-1" } });
+
+      await expect(probe("omit")).resolves.toEqual({ id: "company-2" });
+      await expect(probe("unknown")).rejects.toMatchObject({ code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED });
+      expect(companiesGet).toHaveBeenCalledTimes(1);
+    } finally {
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
   it("rejects missing or unknown invocation ids while a company invocation is active", async () => {
     const companiesGet = vi.fn(async () => ({ id: "company-2" }));
     const hostHandlers = createHostClientHandlers({

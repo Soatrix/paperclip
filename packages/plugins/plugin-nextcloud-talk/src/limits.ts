@@ -14,11 +14,14 @@ export const DEFAULT_WAKES_PER_HOUR = 20;
 const HOUR = 60 * 60_000;
 /** A message that an agent sends this soon after its Talk run still counts as part of that run. */
 const TURN_LINGERS = 10 * 60_000;
+/** A follow-up task counts as part of the run that it continues, but not for longer than this. */
+const LONGEST_RUN = 24 * HOUR;
 
 export interface TalkRun {
   account: string;
   /** 0 when a person asked, otherwise the number of agent mentions that led to this run. */
   turn: number;
+  startedAt: number;
   endedAt?: number;
 }
 
@@ -32,11 +35,11 @@ export function createAgentLimits(now: () => number = Date.now) {
   const recent = (times: number[] = []) => times.filter(time => now() - time < HOUR);
 
   return {
-    /** Call this when the run is planned, and `end` when it is over. */
+    /** Call this when the run is planned, and `end` when it and its follow-up task are over. */
     begin(account: string, turn: number): TalkRun {
       // A person has joined in, so what the agent did before no longer counts.
-      if (turn === 0) runs = runs.filter(old => old.account !== account || old.endedAt === undefined);
-      const run: TalkRun = { account, turn };
+      if (turn === 0) runs = runs.filter(old => old.account !== account);
+      const run: TalkRun = { account, turn, startedAt: now() };
       runs.push(run);
       return run;
     },
@@ -50,7 +53,8 @@ export function createAgentLimits(now: () => number = Date.now) {
      * what the message replies to, so an agent cannot start again at 1 with a new message or room.
      */
     turnOf(sender: string): number {
-      runs = runs.filter(run => run.endedAt === undefined || now() - run.endedAt < TURN_LINGERS);
+      runs = runs.filter(run =>
+        run.endedAt === undefined ? now() - run.startedAt < LONGEST_RUN : now() - run.endedAt < TURN_LINGERS);
       return Math.max(0, ...runs.filter(run => run.account === sender).map(run => run.turn)) + 1;
     },
 

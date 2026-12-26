@@ -119,6 +119,7 @@ import type {
   IssueAssigneeAdapterOverrides,
   IssueAttachment,
   IssueThreadInteraction,
+  AskUserQuestionsAnswer,
   CreateIssueThreadInteractionInput,
   Approval,
   PluginManagedAgentResolution,
@@ -2561,7 +2562,10 @@ export interface WorkerToHostMethods {
       issueId: string;
       interactionId: string;
       companyId: string;
-      action: "accept" | "reject";
+      /** `answer` is for `ask_user_questions` interactions, the others are for the rest. */
+      action: "accept" | "reject" | "answer";
+      /** The answers to the questions. Used only with `answer`. */
+      answers?: AskUserQuestionsAnswer[];
       /**
        * Active human company member the decision is attributed to. Required —
        * resolving an interaction is a board-user action; the host re-verifies
