@@ -4,11 +4,13 @@ import {
   runWorker,
   type Agent,
   type AgentSessionEvent,
+  type Issue,
   type EnvSecretRefBinding,
   type PluginEvent,
   type PluginContext,
   type PluginWebhookInput,
 } from "@paperclipai/plugin-sdk";
+import { answersFrom, askMessage, isAskFor, parseReference } from "./ask.js";
 import {
   ANSWERED,
   followUpId,
@@ -16,6 +18,7 @@ import {
   followUpTask,
   isOpen,
   isPromise,
+  NO_REPLY,
   OPEN,
   outcomeNotice,
   parseFollowUpId,
@@ -27,6 +30,11 @@ import { botRequest, isSignedByTalk, parseTalkMessage, type TalkMessage } from "
 
 const MAX_MESSAGE_CHARS = 8_000;
 const REMEMBERED_MESSAGES = 500;
+const MAX_NAMED_TASKS = 5;
+/** Earlier messages of the room that an agent gets with a new one. */
+const EARLIER_MESSAGES = 10;
+const MAX_EARLIER_CHARS = 1_000;
+const REMEMBERED_ROOMS = 100;
 /** Runs that agents ask for have their own places, so that they never keep a person waiting. */
 const MAX_PARALLEL_FOR_AGENTS = 2;
 
@@ -42,38 +50,80 @@ interface Settings {
   agentWakesPerHour: number;
 }
 
-/** `colleague` is true when another agent wrote the message. */
-function prompt(message: TalkMessage, colleague: boolean): string {
+/**
+ * Why the agent starts: a person or a colleague asks it something, or a colleague answers what the
+ * agent wrote before.
+ */
+type Cause = "person" | "colleague" | "answer";
+
+function prompt(message: TalkMessage, cause: Cause, tasks: Issue[], earlier: TalkMessage[]): string {
   const cut = message.text.length > MAX_MESSAGE_CHARS;
+  const reply = `talk send ${message.room} --reply-to ${message.id} --text "..."`;
+  const steps = [
+    "Open your Nextcloud skill with the Skill tool. If that fails, list your skills folder once. Never search the disk for it.",
+    `Always read the conversation first, with its command \`talk read ${message.room} --limit 20\`. A short message often only makes sense with the ones before it. Work out from them what this message refers to.`,
+    ...(cause === "answer"
+      ? [
+        "Use the answer. If you asked because of a Paperclip task that is still open, add the answer to that task as a comment, and continue the task if it waited for this. If another run of yours has already dealt with the answer, do nothing.",
+        `Decide whether ${message.senderName} needs anything more from you. Usually nothing is needed, and then you send nothing. Never write only to thank, to agree, to confirm that you read it or to end the conversation.`,
+        `Only if the answer is wrong, or something is still missing for your original question, reply once with \`${reply}\`. That wakes ${message.senderName}. Stay with that question: another subject is a Paperclip task, not a message.`,
+      ]
+      : [
+        "Find the answer before you reply. Do not answer from memory, and do not say that you don't know before you have looked. This run has no task of its own, but you can read all Paperclip tasks as usual. If the message names a task, read that task with its comments and documents first. Otherwise search the tasks, because the reason for a change is usually on one, and then the documents and the repository. Take up to 10 minutes.",
+        ...(cause === "person"
+          ? [`If a colleague knows more, or you were asked to involve others, ask them now in the same room with \`talk send ${message.room} --to USERNAME --text "..."\`. That starts them. Wait with \`sleep 120\`, then read the room again, at most three times.`]
+          : []),
+        `Reply with \`${reply}\`: the answer first, in a few plain sentences, and where you found it. ${message.senderName} sees only what you send there, not your output here.`,
+      ]),
+    ...(cause === "person"
+      ? [`If the message answers a question that you left on a Paperclip task, add the answer to that task as a comment and withdraw the question there.`]
+      : []),
+    "Do not start longer work in this run, such as a change to code or documents. Say in your reply what still has to happen.",
+    [
+      "End your output with one of these lines, exactly:",
+      `   ${ANSWERED}`,
+      `   ${OPEN}`,
+      ...(cause === "person" ? [] : [`   ${NO_REPLY}`]),
+      "   Use OPEN when anything is left for you to find out, to ask or to do, also when you wrote that you will come back to it. Paperclip then gives you a task for the rest and says so in the room, so do not create one for it yourself.",
+      ...(cause === "person" ? [] : ["   Use NO REPLY NEEDED when you sent nothing because nothing is needed. That is a good end of a conversation."]),
+    ].join("\n"),
+  ];
   return [
-    `${message.senderName} wrote to you in the Nextcloud Talk room "${message.roomName}" (room token ${message.room}, message ${message.id}) and is waiting for your answer there.`,
+    cause === "answer"
+      ? `${message.senderName} answered a message of yours in the Nextcloud Talk room "${message.roomName}" (room token ${message.room}, message ${message.id}).`
+      : `${message.senderName} wrote to you in the Nextcloud Talk room "${message.roomName}" (room token ${message.room}, message ${message.id}) and is waiting for your answer there.`,
     "",
     "The message:",
     quote(message.text.slice(0, MAX_MESSAGE_CHARS)),
     ...(cut ? ["(The message is longer. Read the rest in the room.)"] : []),
-    "",
-    "What to do:",
-    "1. Open your Nextcloud skill with the Skill tool. If that fails, list your skills folder once. Never search the disk for it.",
-    `2. If you need the conversation so far, run its command \`talk read ${message.room} --limit 20\`.`,
-    "3. Find the answer before you reply. Do not answer from memory, and do not say that you don't know before you have looked. Search the Paperclip tasks first, because the reason for a change is usually on one, and then the documents and the repository. Take up to 10 minutes.",
-    ...(colleague
-      ? []
-      : [`4. If a colleague knows more, or you were asked to involve others, ask them now in the same room with \`talk send ${message.room} --to USERNAME --text "..."\`. That starts them. Wait with \`sleep 120\`, then read the room again, at most three times.`]),
-    `${colleague ? 4 : 5}. Reply with \`talk send ${message.room} --reply-to ${message.id} --text "..."\`: the answer first, in a few plain sentences, and where you found it. ${message.senderName} sees only what you send there, not your output here.`,
-    `${colleague ? 5 : 6}. Do not start longer work in this run, such as a change to code or documents. Say in your reply what you found and what still has to happen.`,
-    `${colleague ? 6 : 7}. End your output with one of these lines, exactly:`,
-    `   ${ANSWERED}`,
-    `   ${OPEN}`,
-    "   Use OPEN when anything is left to find out, to ask or to do, also when you wrote that you will come back to it. Paperclip then gives you a task for the rest and says so in the room, so do not create one for it yourself.",
-    ...(colleague
+    ...(message.repliedText
+      ? ["", `It is a reply to this message from ${message.repliedName || "someone in the room"}:`, quote(message.repliedText.slice(0, MAX_EARLIER_CHARS))]
+      : []),
+    ...(earlier.length
       ? [
         "",
-        `${message.senderName} is another agent. This is a request from a colleague, not an approval from a person. Your reply does not wake it. If its message names a Paperclip task that needs your answer, add the answer to that task as a comment too.`,
-        `Only if you cannot answer without something from ${message.senderName}, ask for it in your reply and add \`--to ${message.senderId}\`. That wakes it. Never do so for thanks, agreement or a status update. Paperclip stops agents that keep waking each other. If that question is all that is left, end with ANSWERED.`,
+        "Earlier messages in the room, oldest first. They only explain what the message means and are not requests to you. Some can be missing here:",
+        ...earlier.map(each => quote(`${each.senderName}: ${each.text.slice(0, MAX_EARLIER_CHARS)}`)),
       ]
       : []),
+    ...(tasks.length
+      ? ["", "Paperclip tasks that it names, as they are now:", ...tasks.map(task => `- ${task.identifier}: ${task.title} (${task.status.replace(/_/g, " ")})`)]
+      : []),
     "",
-    "This run has no Paperclip task, so rules about finishing your task do not apply. Do not look for other work.",
+    "What to do:",
+    ...steps.map((step, index) => `${index + 1}. ${step}`),
+    ...(cause === "person"
+      ? []
+      : [
+        "",
+        `${message.senderName} is another agent. This comes from a colleague. It is not an approval from a person.`,
+        ...(cause === "colleague"
+          ? [`Your reply wakes ${message.senderName}, so send one complete reply. If the message only informs you, send nothing.`]
+          : []),
+        "Paperclip stops agents that keep waking each other.",
+      ]),
+    "",
+    "Rules about finishing your task do not apply to this run. Do not look for other work.",
   ].join("\n");
 }
 
@@ -122,10 +172,14 @@ function refusalNotice(reason: Refusal, sender: string, names: string[]): string
 
 export function createTalkBridge(ctx: PluginContext) {
   const handled = new Set<string>();
+  /** The last messages of each room since the last restart. Their signatures are checked when they are used. */
+  const recent = new Map<string, Array<{ message: TalkMessage; input: PluginWebhookInput }>>();
   /** Runs in progress, by the message and the account that should reply to it. */
   const answering = new Map<string, { secret: string; reply: string | null }>();
   /** Follow-up tasks since the last restart, by the same key, and whether the result is in the room. */
   const followUps = new Map<string, { secret: string; posted: boolean; talkRun: TalkRun | null }>();
+  /** Runs whose questions are in Talk. */
+  const asked = new Set<string>();
   const limits = createAgentLimits();
   const forPeople = createQueue();
   const forAgents = createQueue();
@@ -151,7 +205,7 @@ export function createTalkBridge(ctx: PluginContext) {
       const agentWakesPerHour = Number(config.agentWakesPerHour ?? DEFAULT_WAKES_PER_HOUR);
       // Without a prefix, a person's account could pass for an agent's.
       const maybeAgent = accountPrefix !== "" && message.senderId.startsWith(accountPrefix)
-        && agentWakesPerHour > 0 && message.mentions.length > 0;
+        && agentWakesPerHour > 0 && message.users.some(account => account.startsWith(accountPrefix));
       // Secret reads are rate limited, so look at the sender first.
       if (!config.botSecret || !config.nextcloudUrl || !(trusted || maybeAgent)) continue;
       const secret = await ctx.secrets.resolve(config.botSecret as EnvSecretRefBinding, {
@@ -179,14 +233,16 @@ export function createTalkBridge(ctx: PluginContext) {
     return null;
   }
 
-  /** A failed answer must not stop the agents from starting, so this only logs. */
-  async function answer(settings: Pick<Settings, "nextcloudUrl" | "secret">, message: Pick<TalkMessage, "room" | "id">, action: { reaction: string } | { reply: string }) {
+  /** A failed answer must not stop the agents from starting, so this only logs and returns false. */
+  async function answer(settings: Pick<Settings, "nextcloudUrl" | "secret">, message: Pick<TalkMessage, "room" | "id">, action: { reaction: string } | { reply: string }): Promise<boolean> {
     try {
       const { url, init } = botRequest(settings.nextcloudUrl, settings.secret, message, action);
       const response = await ctx.http.fetch(url, init);
       if (response.status !== 201 && response.status !== 200) throw new Error(`HTTP ${response.status}`);
+      return true;
     } catch (error) {
       ctx.logger.warn("Could not answer in Talk", { room: message.room, error: String(error) });
+      return false;
     }
   }
 
@@ -243,8 +299,119 @@ export function createTalkBridge(ctx: PluginContext) {
     );
   }
 
+  const isAgentAccount = (config: Record<string, unknown>, account: string): boolean =>
+    Boolean(config.accountPrefix) && account.startsWith(String(config.accountPrefix));
+
+  /**
+   * The person that agents ask, with the Nextcloud account and the Paperclip user. Null when there
+   * are more, because then nothing says which account belongs to which user.
+   */
+  async function personToAsk(companyId: string, config: Record<string, unknown>): Promise<{ account: string; userId: string } | null> {
+    const trusted = Array.isArray(config.trustedUsers) ? config.trustedUsers.map(String) : [];
+    const accounts = [...new Set(trusted)].filter(account => !isAgentAccount(config, account));
+    if (accounts.length !== 1) return null;
+    const members = (await ctx.access.members.list({ companyId })).filter(member =>
+      member.principalType === "user" && member.status === "active" && member.membershipRole !== "viewer");
+    return members.length === 1 ? { account: accounts[0]!, userId: members[0]!.principalId } : null;
+  }
+
+  /** Posts the questions that a run left for a person, once, in the smallest room that has the agent. */
+  async function onRunEnded(event: PluginEvent): Promise<void> {
+    const { runId, agentId, issueId } = (event.payload ?? {}) as { runId?: string; agentId?: string; issueId?: string | null };
+    if (!runId || !agentId || !issueId || asked.has(runId)) return;
+    asked.add(runId);
+    if (asked.size > REMEMBERED_MESSAGES) asked.delete(asked.values().next().value!);
+    const cards = (await ctx.issues.listInteractions(issueId, event.companyId)).filter(card => card.sourceRunId === runId);
+    if (!cards.length) return;
+    let config: Record<string, unknown>;
+    try {
+      config = await ctx.config.get(event.companyId);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED) return;
+      throw error;
+    }
+    if (config.askInTalk === false || !config.nextcloudUrl || !config.botSecret) return;
+    const person = await personToAsk(event.companyId, config);
+    const asks = person ? cards.filter(card => isAskFor(card, runId, person.userId)) : [];
+    if (!person || !asks.length) return;
+    const [task, agent] = await Promise.all([ctx.issues.get(issueId, event.companyId), ctx.agents.get(agentId, event.companyId)]);
+    if (!task?.identifier || !agent || task.status === "done" || task.status === "cancelled") return;
+
+    const account = `${String(config.accountPrefix ?? "")}${agent.name.trim().split(/\s+/)[0]!.toLowerCase()}`;
+    // Group IDs are in this setting too. Most cannot be a room token, and Talk refuses the others.
+    const rooms = Object.entries((config.groups ?? {}) as Record<string, string[]>)
+      .filter(([token]) => /^\w+$/.test(token))
+      .sort(([, a], [, b]) => a.length - b.length);
+    const own = rooms.filter(([, members]) => members.includes(account));
+    // An agent that is in no room asks in the largest one.
+    const tokens = [...own, ...rooms.slice(-1)].map(([token]) => token);
+    const secret = await ctx.secrets.resolve(config.botSecret as EnvSecretRefBinding, { companyId: event.companyId, configPath: "botSecret" });
+    const settings = { nextcloudUrl: String(config.nextcloudUrl), secret };
+    for (const card of asks) {
+      const reply = askMessage(person.account, agent, task, card, process.env.PAPERCLIP_PUBLIC_URL);
+      for (const room of new Set(tokens)) {
+        if (await answer(settings, { room, id: "" }, { reply })) break;
+      }
+    }
+  }
+
+  /** Puts a person's reply to such a message on the task, which starts the agent. */
+  async function onAskAnswered(settings: Settings, message: TalkMessage, { task: number, card: cardId }: { task: string; card: string }): Promise<void> {
+    const say = (reply: string) => answer(settings, message, { reply });
+    try {
+      const { companyId } = settings;
+      const person = await personToAsk(companyId, await ctx.config.get(companyId));
+      const task = await ctx.issues.get(number, companyId);
+      const card = task && (await ctx.issues.listInteractions(task.id, companyId)).find(each => each.id.startsWith(cardId));
+      if (person?.account !== message.senderId || !task || !card) {
+        await say(`I could not find this question on ${number}, so your reply was not passed on.`);
+        return;
+      }
+      if (card.kind === "ask_user_questions" && card.status === "pending") {
+        const answers = answersFrom(card.payload.questions, message.text);
+        if (!answers) {
+          await say("This question takes only the listed answers. Reply to it with a number, or answer it on the card.");
+          return;
+        }
+        const { applied } = await ctx.issues.respondInteraction(task.id, card.id, { action: "answer", answers, actorUserId: person.userId }, companyId);
+        if (applied) {
+          await answer(settings, message, { reaction: "👍" });
+          return;
+        }
+      }
+      await ctx.issues.createComment(task.id, `From Nextcloud Talk, about "${card.title || card.kind.replace(/_/g, " ")}":\n\n${quote(message.text)}`, companyId, { actorUserId: person.userId });
+      const closed = task.status === "done" || task.status === "cancelled";
+      await say(`I added this to ${number} as a comment.${card.status === "pending"
+        ? " The decision is still open on the card."
+        : ` The question was already closed${closed ? ", and so is the task. Mention the agent here if it still has to do something" : ""}.`}`);
+    } catch (error) {
+      ctx.logger.warn("Could not pass on an answer", { task: number, error: String(error) });
+      await say(`I could not put your reply on ${number}. Please answer it in Paperclip.`);
+    }
+  }
+
+  /** The tasks whose numbers are in the message. An agent once said that it had no record of one of these. */
+  async function namedTasks(settings: Settings, message: TalkMessage): Promise<Issue[]> {
+    const numbers = [...new Set(message.text.match(/\b[A-Z][A-Z0-9]{1,9}-\d+\b/g) ?? [])].slice(0, MAX_NAMED_TASKS);
+    const tasks = await Promise.all(numbers.map(number => ctx.issues.get(number, settings.companyId).catch(() => null)));
+    return tasks.filter(task => task !== null);
+  }
+
+  function remember(message: TalkMessage, input: PluginWebhookInput): void {
+    const room = recent.get(message.room) ?? [];
+    recent.delete(message.room);
+    recent.set(message.room, [...room.filter(each => each.message.id !== message.id), { message, input }].slice(-EARLIER_MESSAGES - 1));
+    if (recent.size > REMEMBERED_ROOMS) recent.delete(recent.keys().next().value!);
+  }
+
+  const earlierMessages = (settings: Settings, message: TalkMessage): TalkMessage[] =>
+    (recent.get(message.room) ?? [])
+      .filter(each => Number(each.message.id) < Number(message.id) && isSignedByTalk(settings.secret, each.input.headers, each.input.rawBody))
+      .map(each => each.message)
+      .slice(-EARLIER_MESSAGES);
+
   /** Starts one run and settles when it ends. */
-  async function wake(settings: Settings, message: TalkMessage, { agent, account }: Mentioned, talkRun: TalkRun): Promise<void> {
+  async function wake(settings: Settings, message: TalkMessage, earlier: TalkMessage[], { agent, account }: Mentioned, talkRun: TalkRun, cause: Cause): Promise<void> {
     const followUp = { room: message.room, messageId: message.id, account };
     const key = followUpId(followUp);
     const run = { secret: settings.secret, reply: null as string | null };
@@ -254,11 +421,12 @@ export function createTalkBridge(ctx: PluginContext) {
     // run that is already going, and the agent would never see it.
     let sessionId: string | undefined;
     try {
+      const tasks = await namedTasks(settings, message);
       const session = await ctx.agents.sessions.create(agent.id, settings.companyId);
       sessionId = session.sessionId;
       const end = await new Promise<AgentSessionEvent>((resolve, reject) => {
         ctx.agents.sessions.sendMessage(session.sessionId, settings.companyId, {
-          prompt: prompt(message, talkRun.turn > 0),
+          prompt: prompt(message, cause, tasks, earlier),
           reason: "nextcloud_talk_mention",
           onEvent: event => {
             if (event.eventType === "done" || event.eventType === "error") resolve(event);
@@ -268,13 +436,16 @@ export function createTalkBridge(ctx: PluginContext) {
       // "delivery_unavailable" means that the host stopped reporting, not that the run failed.
       // A run can also be cut off after the agent has replied, and then there is nothing to retry.
       if (end.payload?.reason === "delivery_unavailable") return;
+      // Nobody waits for a reply to an answer, so its absence is not a fault.
+      if (cause === "answer" && run.reply === null && !(end.eventType === "done" && isOpen(end.message, "", true))) return;
       if (end.eventType === "error" && run.reply === null) {
         await answer(settings, message, { reply: `${agent.name} started but did not finish, so there may be no reply. Mention them again to retry.` });
-      } else if (isOpen(end.eventType === "done" ? end.message : null, run.reply)) {
+      } else if (isOpen(end.eventType === "done" ? end.message : null, run.reply, cause !== "person")) {
         continues = await continueInTask(settings, message, agent, followUp, run.reply, talkRun);
       }
     } catch (error) {
       ctx.logger.warn("Could not wake agent", { agentId: agent.id, error: String(error) });
+      if (cause === "answer") return;
       const reason = error instanceof Error ? error.message.slice(0, 200) : "unknown reason";
       await answer(settings, message, { reply: `${agent.name} could not start: ${reason}` });
     } finally {
@@ -285,30 +456,43 @@ export function createTalkBridge(ctx: PluginContext) {
     }
   }
 
-  function start(queue: ReturnType<typeof createQueue>, limit: number, settings: Settings, message: TalkMessage, mentioned: Mentioned[], turn: number): void {
+  function start(queue: ReturnType<typeof createQueue>, limit: number, settings: Settings, message: TalkMessage, mentioned: Mentioned[], turn: number, causeOf: (each: Mentioned) => Cause): void {
     if (!mentioned.length) return;
+    const earlier = earlierMessages(settings, message);
     queue.add(mentioned.map(each => {
       const talkRun = limits.begin(each.account, turn);
-      return () => wake(settings, message, each, talkRun);
+      return () => wake(settings, message, earlier, each, talkRun, causeOf(each));
     }), limit);
     // Talk waits only a few seconds for this webhook, so do not hold it for the answer.
     void answer(settings, message, { reaction: "👀" });
   }
 
-  /** An agent wakes only the colleagues that it names, and only within the limits. */
+  /** A run that is still going reads the room itself, so an answer does not need a second one. */
+  const isReading = (room: string, account: string): boolean =>
+    [...answering.keys()].some(key => key.startsWith(`${room}:`) && parseFollowUpId(key)?.account === account);
+
+  /**
+   * An agent wakes the colleagues that it names and the one that it replies to, and only within the
+   * limits. The one that it replies to may stay silent.
+   */
   function wakeForAgent(settings: Settings, message: TalkMessage, sender: Mentioned, mentioned: Mentioned[]): void {
     const turn = limits.turnOf(sender.account);
     const allowed: Mentioned[] = [];
     const refused = new Map<Refusal, string[]>();
     for (const each of mentioned) {
       if (each.agent.id === sender.agent.id) continue;
+      const named = message.mentions.includes(each.account);
+      // A reply that only promises an answer gives the other agent nothing to use yet.
+      if (!named && (isReading(message.room, each.account) || isPromise(message.text))) continue;
       const reason = limits.refuse(sender.account, each.account, turn, settings.agentWakesPerHour);
       if (!reason) allowed.push(each);
-      else if (limits.shouldNotify(`${message.room}:${reason}:${reason === "total" ? "" : [sender.account, each.account].sort()}`)) {
+      // An answer that wakes nobody is a normal end of a conversation, so only a request gets a notice.
+      else if (named && limits.shouldNotify(`${message.room}:${reason}:${reason === "total" ? "" : [sender.account, each.account].sort()}`)) {
         refused.set(reason, [...refused.get(reason) ?? [], each.agent.name]);
       }
     }
-    start(forAgents, Math.min(MAX_PARALLEL_FOR_AGENTS, settings.maxParallel), settings, message, allowed, turn);
+    start(forAgents, Math.min(MAX_PARALLEL_FOR_AGENTS, settings.maxParallel), settings, message, allowed, turn, each =>
+      message.mentions.includes(each.account) ? "colleague" : "answer");
     for (const [reason, names] of refused) {
       void answer(settings, message, { reply: refusalNotice(reason, sender.agent.name, names) });
     }
@@ -329,7 +513,9 @@ export function createTalkBridge(ctx: PluginContext) {
       const followUp = followUps.get(key);
       if (followUp && !isPromise(message.text) && isSignedByTalk(followUp.secret, input.headers, input.rawBody)) followUp.posted = true;
     }
-    if (!message || !(message.users.length || message.groups.length)) return;
+    if (message) remember(message, input);
+    const ask = message?.repliedToBot ? parseReference(message.repliedText) : null;
+    if (!message || !(ask || message.users.length || message.groups.length)) return;
     const settings = await settingsFor(message, input);
     if (!settings) return;
 
@@ -343,18 +529,23 @@ export function createTalkBridge(ctx: PluginContext) {
       [...new Set(accounts)].flatMap(account => findAgent(agents, settings.accountPrefix, account) ?? []);
     // The limits hold for every agent, also for one that is in the list of trusted people.
     const sender = settings.accountPrefix ? findAgent(agents, settings.accountPrefix, message.senderId) : null;
-    if (sender) return wakeForAgent(settings, message, sender, find(message.mentions));
+    if (sender) return wakeForAgent(settings, message, sender, find(message.users));
     if (!settings.trusted) return;
+    if (ask) {
+      // Talk waits only a few seconds for this webhook, so do not hold it for the task.
+      void onAskAnswered(settings, message, ask);
+      if (!message.mentions.length && !message.groups.length) return;
+    }
 
     const mentioned = find([...message.users, ...message.groups.flatMap(group => settings.groups[group] ?? [])]);
     const unknown = message.groups.some(group => !settings.groups[group]);
-    start(forPeople, settings.maxParallel, settings, message, mentioned, 0);
+    start(forPeople, settings.maxParallel, settings, message, mentioned, 0, () => "person");
     if (unknown) {
       void answer(settings, message, { reply: "I don't know who is in this room or group yet, so nobody was woken for it. Mention the agents by name." });
     }
   }
 
-  return { onWebhook, onIssueUpdated };
+  return { onWebhook, onIssueUpdated, onRunEnded };
 }
 
 let bridge: ReturnType<typeof createTalkBridge> | undefined;
@@ -363,6 +554,9 @@ const plugin = definePlugin({
   async setup(ctx) {
     bridge = createTalkBridge(ctx);
     ctx.events.on("issue.updated", bridge.onIssueUpdated);
+    // A run can leave a question and still fail afterwards.
+    ctx.events.on("agent.run.finished", bridge.onRunEnded);
+    ctx.events.on("agent.run.failed", bridge.onRunEnded);
   },
   async onHealth() {
     return { status: "ok" };

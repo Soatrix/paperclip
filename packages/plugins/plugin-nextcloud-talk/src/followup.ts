@@ -4,6 +4,7 @@ import type { TalkMessage } from "./talk.js";
 /** The agent's last line says which of these it is, so that nothing depends on a promise in the chat. */
 export const ANSWERED = "TALK-RESULT: ANSWERED";
 export const OPEN = "TALK-RESULT: OPEN";
+export const NO_REPLY = "TALK-RESULT: NO REPLY NEEDED";
 
 const MAX_TITLE_CHARS = 80;
 const MAX_QUOTE_CHARS = 8_000;
@@ -19,10 +20,14 @@ const PROMISE = new RegExp([
 /** Whether a message only announces an answer for later. */
 export const isPromise = (text: string): boolean => PROMISE.test(text);
 
-/** Whether something is left to do after a run that ended normally. */
-export function isOpen(output: string | null, reply: string | null): boolean {
-  const result = output?.match(/TALK-RESULT:\W*(ANSWERED|OPEN)/gi)?.at(-1);
-  return reply === null || (result !== undefined && /OPEN$/i.test(result)) || isPromise(reply);
+/**
+ * Whether something is left to do after a run that ended normally. `mayStaySilent` is true when a
+ * colleague wrote the message, because a conversation between agents has to be able to end.
+ */
+export function isOpen(output: string | null, reply: string | null, mayStaySilent = false): boolean {
+  const result = output?.match(/TALK-RESULT:\W*(ANSWERED|OPEN|NO REPLY)/gi)?.at(-1)?.toUpperCase();
+  if (result?.endsWith("OPEN")) return true;
+  return reply === null ? !(mayStaySilent && result?.endsWith("NO REPLY")) : isPromise(reply);
 }
 
 export const quote = (text: string): string => text.slice(0, MAX_QUOTE_CHARS).replace(/^/gm, "> ");

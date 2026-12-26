@@ -3025,7 +3025,11 @@ export function createPluginWorkerHandle(
       if (proactiveCompanyId && proactiveCompanyScopes.has(proactiveCompanyId)) {
         return { invocationScope: { companyId: proactiveCompanyId } };
       }
-      const hasActiveInvocation = activeInvocations.size > 0 ||
+      // An entry with a timer is for a notification, such as a domain event. It
+      // stays for 15 minutes because nothing says when the worker is done with
+      // it, so it does not show that the worker is inside an invocation now.
+      // Counting it would refuse every webhook that follows an event.
+      const hasActiveInvocation = Array.from(activeInvocations.values()).some((active) => !active.timer) ||
         Array.from(pendingRequests.values()).some((pending) => pending.invocationId);
       return hasActiveInvocation ? { invalidInvocationScope: true } : {};
     }
@@ -3263,6 +3267,8 @@ export function createPluginWorkerHandle(
       PAPERCLIP_PLUGIN_ID: pluginId,
       NODE_ENV: process.env.NODE_ENV ?? "production",
       TZ: process.env.TZ ?? "UTC",
+      // The address that people open, so that a plugin can link to a task.
+      ...(process.env.PAPERCLIP_PUBLIC_URL ? { PAPERCLIP_PUBLIC_URL: process.env.PAPERCLIP_PUBLIC_URL } : {}),
     };
 
     const child = fork(options.entrypointPath, [], {
