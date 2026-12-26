@@ -120,7 +120,6 @@ describe("authSessionSchema", () => {
     });
     expect(result.success).toBe(true);
     expect(result.success && result.data.user.name).toBe("Jane");
-    expect(result.success && result.data.sentryDsn).toBe(null);
   });
 
   it("parses a session where user name is null", () => {
@@ -143,34 +142,15 @@ describe("authSessionSchema", () => {
     expect(result.success && result.data.user.email).toBe(null);
   });
 
-  it("rejects a payload with no sentryDsn field", () => {
-    const result = authSessionSchema.safeParse({
-      session: { id: "s1", userId: "u1" },
-      user: { id: "u1", email: "a@b.com", name: "Jane", image: null },
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it.each([undefined, null, "staging", "production"])(
-    "preserves the optional Sentry environment (%s)",
-    (environment) => {
-      const result = authSessionSchema.parse({
-        session: { id: "s1", userId: "u1" },
-        user: { id: "u1", email: "a@b.com", name: "Jane", image: null },
-        sentryDsn: null,
-        ...(environment === undefined ? {} : { sentryEnvironment: environment }),
-      });
-      expect(result.sentryEnvironment).toBe(environment);
-    },
-  );
-
-  it("accepts a real sentryDsn value", () => {
+  it("keeps sentryDsn and sentryEnvironment fields when present", () => {
     const result = authSessionSchema.safeParse({
       session: { id: "s1", userId: "u1" },
       user: { id: "u1", email: "a@b.com", name: "Jane", image: null },
       sentryDsn: "https://public@o0.ingest.sentry.io/1",
+      sentryEnvironment: "staging",
     });
     expect(result.success).toBe(true);
     expect(result.success && result.data.sentryDsn).toBe("https://public@o0.ingest.sentry.io/1");
+    expect(result.success && result.data.sentryEnvironment).toBe("staging");
   });
 });

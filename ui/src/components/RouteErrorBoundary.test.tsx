@@ -16,8 +16,9 @@ vi.mock("@/lib/router", () => ({
   useNavigate: () => navigateMock,
 }));
 
-vi.mock("@/lib/sentry", () => ({
-  captureBrowserException: (...args: unknown[]) => captureBrowserExceptionMock(...args),
+vi.mock("@/lib/browser-error-reporter", () => ({
+  reportBrowserException: (...args: unknown[]) => captureBrowserExceptionMock(...args),
+  dispatchBrowserErrorEvent: vi.fn(),
 }));
 
 const chunkRecovery = vi.hoisted(() => ({

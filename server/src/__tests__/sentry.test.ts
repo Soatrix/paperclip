@@ -326,6 +326,7 @@ describe("finalizeServerShutdown Sentry teardown", () => {
       stopEmbeddedPostgres: null,
       shutdownInstrumentation,
       shutdownSentry,
+      shutdownErrorReporter: vi.fn(async () => {}),
       log: { info: vi.fn(), error: vi.fn() },
     });
 
