@@ -195,6 +195,9 @@ export function createTalkBridge(ctx: PluginContext) {
     const originId = followUpId(followUp);
     followUps.set(originId, { secret: settings.secret, posted: false, talkRun });
     try {
+      // The tasks themselves are the record of what exists, so this also holds after a restart.
+      const existing = await ctx.issues.list({ companyId: settings.companyId, originKind: `plugin:${ctx.manifest.id}`, originId, limit: 1 });
+      if (existing.length) return false;
       const task = await ctx.issues.create({
         companyId: settings.companyId,
         ...followUpTask(message, reply, talkRun.turn > 0),

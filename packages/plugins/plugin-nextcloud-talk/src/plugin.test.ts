@@ -67,6 +67,8 @@ function setup(config: Record<string, unknown> | null = {}) {
         tasks.push(task);
         return task;
       },
+      list: async (input: Record<string, unknown>) =>
+        tasks.filter(task => task.originKind === input.originKind && task.originId === input.originId),
       get: async (id: string) => tasks.find(task => task.id === id) ?? null,
       requestWakeup: async (id: string) => { wakeups.push(id); return { queued: true, runId: null }; },
       listComments: async () => state.comments,
@@ -323,6 +325,15 @@ describe("an answer that is not finished", () => {
     expect(messages(bridge)).toHaveLength(1);
     await bridge.finish(bridge.tasks[0]!, "cancelled");
     expect(messages(bridge).at(-1)).toBe("Kira (KM) stopped without a result: ABC-1. See the task for details.");
+  });
+
+  it("creates one task for a message, also when it arrives again after a restart", async () => {
+    const bridge = await run("I'll check.", null);
+    bridge.restart();
+    await run("I'll check.", null, bridge);
+    expect(bridge.started).toHaveLength(2);
+    expect(bridge.tasks).toHaveLength(1);
+    expect(bridge.wakeups).toHaveLength(1);
   });
 
   it("ignores tasks that it did not create", async () => {
