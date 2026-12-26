@@ -1,3 +1,4 @@
+import { linkTasks, taskUrl } from "./link.js";
 import type { Agent, AskUserQuestionsAnswer, AskUserQuestionsQuestion, Issue, IssueThreadInteraction } from "@paperclipai/plugin-sdk";
 
 const MAX_FIELD_CHARS = 1_500;
@@ -26,13 +27,13 @@ const reference = (task: Issue, card: IssueThreadInteraction) => `${task.identif
 
 /** The task and the card are in the message itself, so a reply still works after a restart. */
 export function parseReference(text: string): { task: string; card: string } | null {
-  const [, task, card] = text.trimEnd().match(/([A-Z][A-Z0-9]*-\d+) · card ([0-9a-f]{8})$/) ?? [];
+  const [, task, card] = text.trimEnd().match(/([A-Z][A-Z0-9]*-\d+)(?:\]\([^\s)]*\))? · card ([0-9a-f]{8})$/) ?? [];
   return task && card ? { task, card } : null;
 }
 
 export function askMessage(person: string, agent: Pick<Agent, "name">, task: Issue, card: IssueThreadInteraction, paperclipUrl: string | undefined): string {
-  const url = paperclipUrl && `${paperclipUrl.replace(/\/+$/, "")}/${task.identifier!.split("-")[0]}/issues/${task.identifier}#interaction-${card.id}`;
-  const theCard = url ? `[the card](${url})` : "the card in Paperclip";
+  const url = taskUrl(task.identifier!, paperclipUrl);
+  const theCard = url ? `[the card](${url}#interaction-${card.id})` : "the card in Paperclip";
   const lines: string[] = [];
   if (card.kind === "ask_user_questions") {
     const { questions } = card.payload;
@@ -58,7 +59,7 @@ export function askMessage(person: string, agent: Pick<Agent, "name">, task: Iss
       `Please decide on ${theCard}. A reply to this message reaches ${agent.name} as a comment, but it does not decide.`,
     );
   }
-  return `${lines.join("\n").slice(0, MAX_ASK_CHARS)}\n\n${reference(task, card)}`;
+  return linkTasks(`${lines.join("\n").slice(0, MAX_ASK_CHARS)}\n\n${reference(task, card)}`, task.identifier!, paperclipUrl);
 }
 
 /** Null means that the questions take only the listed answers, and the reply is not one of them. */

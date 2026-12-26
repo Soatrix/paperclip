@@ -1,6 +1,6 @@
 {
   "name": "@paperclipai/plugin-nextcloud-talk",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Wakes an agent when a trusted person or another agent writes to it in a Nextcloud Talk room, and asks that person there when an agent needs an answer",
   "type": "module",
   "private": true,

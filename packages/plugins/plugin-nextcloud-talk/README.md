@@ -30,7 +30,7 @@ A run ends after the reply, so a promise such as "I'll come back to you" has no 
 - The agent's reply only promises an answer.
 - The agent sent no reply to a person, or no reply to a colleague without saying that none is needed.
 
-The task holds the message, the room and the reply so far. The plugin names the task in the room. When the task ends and the agent has not posted a result, the plugin posts the agent's last comment in the room. The words that count as a promise are in English.
+The task holds the message, the room and the reply so far. The plugin names the task in the room. When the task ends and the agent has not posted a result, the plugin posts the agent's last comment in the room. When `PAPERCLIP_PUBLIC_URL` is set, the plugin's messages link each task number, because a phone shows a bare one as a telephone number. The words that count as a promise are in English.
 
 ## When an agent needs an answer from a person
 
