@@ -185,6 +185,7 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
             cx={light.x}
             cy={light.y}
             r={r}
+            aria-hidden="true"
           />
         );
       })}
@@ -197,6 +198,7 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
             d={pointsToPath(flash.points)}
             fill="none"
             className="org-flow-flash"
+            aria-hidden="true"
             style={{
               stroke: flowColor(flash.kind),
               strokeOpacity: String(Math.max(0, 1 - progress)),
