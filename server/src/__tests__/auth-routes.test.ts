@@ -111,8 +111,9 @@ describe("auth routes", () => {
     expect(res.status).toBe(200);
     expect(res.body.browserAnalytics).toBeUndefined();
     expect(res.body.browserTracing).toBeUndefined();
-    expect(res.body.sentryDsn).toBeUndefined();
-    expect(res.body.sentryEnvironment).toBeUndefined();
+    // Fork keeps Sentry session fields top-level (see server/src/routes/auth.ts).
+    expect(res.body.sentryDsn).toBe("https://public-frontend@o0.ingest.sentry.io/1");
+    expect(res.body.sentryEnvironment).toBe("staging");
   });
 
   it("preserves the session when optional navigation bootstrap cannot load", async () => {
