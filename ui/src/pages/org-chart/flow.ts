@@ -379,3 +379,58 @@ export class FlowManager {
   get size() { return this.active.size; }
   get waitingSize() { return this.waiting.length; }
 }
+
+export interface DemoHints {
+  /** Down the first reporting line: out, colour 1, solid dot. */
+  direct: OrgFlowHint;
+  /** Up the same line: back, colour 2, ring. */
+  back: OrgFlowHint;
+  /** Up to a nearest common manager above both parents, then down. */
+  crossTeam?: OrgFlowHint;
+  /** Two agents with no common manager: pulse both cards, no line. */
+  separateTrees?: OrgFlowHint;
+}
+
+/** Pick demo hint pairs from real chart edges for the dev demo and the
+ *  Storybook story. Pure so both entry points show the same things: a direct
+ *  line down and up, a cross-team route that climbs above both parents, and
+ *  two agents in separate trees when the chart has them. */
+export function pickDemoHints(edges: ReportingRoute[]): DemoHints | null {
+  if (edges.length === 0) return null;
+  const { parentOf } = buildIndexes(edges);
+  const first = edges[0];
+  const hints: DemoHints = {
+    direct: { kind: "out", fromAgentId: first.parent.id, toAgentId: first.child.id },
+    back: { kind: "back", fromAgentId: first.child.id, toAgentId: first.parent.id },
+  };
+
+  for (let i = 0; i < edges.length && !hints.crossTeam; i++) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const a = edges[i].child.id;
+      const b = edges[j].child.id;
+      if (a === b) continue;
+      const parentA = parentOf.get(a);
+      const parentB = parentOf.get(b);
+      if (parentA === undefined || parentB === undefined || parentA === parentB) continue;
+      const lca = findLCA(a, b, parentOf);
+      // Cross-team means the route climbs above both managers before descending.
+      if (lca === null || lca === parentA || lca === parentB) continue;
+      hints.crossTeam = { kind: "out", fromAgentId: a, toAgentId: b };
+      break;
+    }
+  }
+
+  for (let i = 0; i < edges.length && !hints.separateTrees; i++) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const a = edges[i].child.id;
+      const b = edges[j].child.id;
+      if (a === b) continue;
+      if (findLCA(a, b, parentOf) === null) {
+        hints.separateTrees = { kind: "out", fromAgentId: a, toAgentId: b };
+        break;
+      }
+    }
+  }
+
+  return hints;
+}

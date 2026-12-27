@@ -110,3 +110,83 @@ it("renders a ring for a back hint and pulses separate trees without a line", ()
   expect(onPulse).toHaveBeenCalledWith(["mgr-a", "mgr-b"]);
   unmount();
 });
+
+it("clears lights when the tab is hidden", () => {
+  const { container, unmount } = renderFlowLayer({
+    edges: [route("ceo", "mgr", [p(0, 0), p(100, 0)])],
+  });
+
+  deliver({ kind: "out", fromAgentId: "ceo", toAgentId: "mgr" });
+  flushFrame();
+  expect(container.querySelector("circle.org-flow-light")).not.toBeNull();
+
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(container.querySelector("circle.org-flow-light")).toBeNull();
+    expect(container.querySelector("path.org-flow-flash")).toBeNull();
+  } finally {
+    delete (document as unknown as { hidden?: unknown }).hidden;
+    delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+  }
+  unmount();
+});
+
+it("under reduced motion flashes the route line instead of a travelling light", () => {
+  const onPulse = vi.fn();
+  const { container, unmount } = renderFlowLayer({
+    edges: [route("ceo", "mgr", [p(0, 0), p(100, 0)])],
+    forceReducedMotion: true,
+    onPulse,
+  });
+
+  deliver({ kind: "out", fromAgentId: "ceo", toAgentId: "mgr" });
+  flushFrame();
+
+  // No travelling light; the route line takes the colour and fades instead.
+  expect(container.querySelector("circle.org-flow-light")).toBeNull();
+  const flash = container.querySelector("path.org-flow-flash");
+  expect(flash).not.toBeNull();
+  expect(flash?.getAttribute("d")).toContain("100");
+
+  // Separate trees still pulse both card borders, without a line.
+  deliver({ kind: "back", fromAgentId: "ceo", toAgentId: "stranger" });
+  flushFrame();
+  expect(onPulse).toHaveBeenCalledWith(["ceo", "stranger"]);
+
+  // The flash is gone after --org-flow-flash-duration (900ms).
+  now += 1000;
+  flushFrame();
+  expect(container.querySelector("path.org-flow-flash")).toBeNull();
+  unmount();
+});
+
+it("does not render a light when the event carries no org flow hint", () => {
+  const onPulse = vi.fn();
+  const { container, unmount } = renderFlowLayer({
+    edges: [route("ceo", "mgr", [p(0, 0), p(100, 0)])],
+    onPulse,
+  });
+  const handler = mockUseCompanyLiveEvent.mock.calls[0]![0] as (event: unknown) => void;
+
+  // Other activity on the shared socket never produces a light.
+  act(() => {
+    handler({ type: "activity.logged", payload: { other: true } });
+  });
+  act(() => {
+    handler({ type: "heartbeat.run.progress", payload: {} });
+  });
+  // A hint missing an endpoint is ignored too.
+  act(() => {
+    handler({ type: "activity.logged", payload: { orgFlow: { kind: "out", fromAgentId: "ceo" } } });
+  });
+  flushFrame();
+
+  expect(container.querySelector("circle.org-flow-light")).toBeNull();
+  expect(container.querySelector("path.org-flow-flash")).toBeNull();
+  expect(onPulse).not.toHaveBeenCalled();
+  unmount();
+});

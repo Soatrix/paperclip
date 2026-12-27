@@ -1423,7 +1423,9 @@ cross-team flows. Agents in separate trees pulse both card borders instead.
 Lights last 1–2 seconds whatever the route, dedupe identical hints within two
 seconds, cap at twelve moving and twenty-four waiting (oldest dropped), dim on
 filtered-out lines, never replay a backlog, pause when the tab is hidden, and
-never run an animation loop while idle. Under `prefers-reduced-motion` the
+never run an animation loop while idle. A small on-chart legend names both
+colours and the running tint as real text, with the dot and ring shapes shown
+beside their labels. Under `prefers-reduced-motion` the
 route line flashes colour then fades instead. Colours, sizes and durations come
 from the `--org-flow-*` CSS motion tokens; the two kinds differ by shape so
 they never rely on colour alone, and there is no red error colour.

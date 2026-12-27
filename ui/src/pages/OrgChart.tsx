@@ -17,7 +17,7 @@ import { ISSUE_SUMMARIES_MAX_IDS } from "@paperclipai/shared";
 import { layoutOrganization, routeReportingEdges, type LayoutNode } from "./org-chart/layout";
 import { collectChartTasks } from "./org-chart/tasks";
 import { createTaskPreview } from "./org-chart/task-preview";
-import { FlowLayer } from "./org-chart/FlowLayer";
+import { FlowLayer, FlowLegend } from "./org-chart/FlowLayer";
 import { agentsApi, type OrgNode } from "../api/agents";
 import { companyAgentsQuery } from "../lib/company-agents-query";
 import { useCompany } from "../context/CompanyContext";
@@ -142,6 +142,11 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
   const navigate = useNavigate();
   const location = useLocation();
   const simulateTasks = import.meta.env.DEV && new URLSearchParams(location.search).get("orgTasks") === "demo";
+  // Dev-only demo beside ?orgTasks=demo: ?orgFlow=demo scripts the flow lights
+  // on the real chart; ?orgFlow=demo-reduced shows the reduced-motion variant.
+  const simulateFlowParam = import.meta.env.DEV && new URLSearchParams(location.search).get("orgFlow");
+  const simulateFlow = simulateFlowParam === "demo" || simulateFlowParam === "demo-reduced";
+  const simulateFlowReduced = simulateFlowParam === "demo-reduced";
   // Import is floored server-side on cloud-managed instances (403 cloud_managed), so the
   // button is hidden rather than dead-ending. Export stays available. Both
   // buttons also respect the operator-hidden settings registry.
@@ -619,9 +624,18 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
                 />
               );
             })}
-            <FlowLayer edges={edges} matchingAgentIds={matchingAgentIds} onPulse={handleFlowPulse} />
+            <FlowLayer
+              edges={edges}
+              matchingAgentIds={matchingAgentIds}
+              onPulse={handleFlowPulse}
+              demo={simulateFlow}
+              forceReducedMotion={simulateFlowReduced}
+            />
           </g>
         </svg>
+
+        {/* Flow legend: real text naming both colours and the running tint. */}
+        <FlowLegend className="absolute bottom-2 left-2 z-10" />
 
         {/* Card layer */}
         <div

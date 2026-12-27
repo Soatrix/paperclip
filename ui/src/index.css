@@ -7236,6 +7236,50 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
   animation: org-flow-flash 900ms ease-out forwards;
 }
 
+/* On-chart legend: real text naming both colours and the running tint; the
+   shapes mirror the travelling lights (solid dot = out, ring = back) so the
+   kinds never rely on colour alone. Never intercepts clicks. */
+.org-flow-legend {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 3);
+  width: max-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--background) 88%, transparent);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  user-select: none;
+}
+.org-flow-legend__item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.org-flow-legend__shape { display: inline-block; flex: none; }
+.org-flow-legend__shape--out {
+  width: var(--org-flow-light-size);
+  height: var(--org-flow-light-size);
+  border-radius: 9999px;
+  background: var(--org-flow-out-color);
+}
+.org-flow-legend__shape--back {
+  box-sizing: content-box;
+  width: var(--org-flow-light-size);
+  height: var(--org-flow-light-size);
+  border-radius: 9999px;
+  border: var(--org-flow-light-ring-width) solid var(--org-flow-back-color);
+  background: transparent;
+}
+.org-flow-legend__shape--tint {
+  width: 18px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--org-flow-tint-color);
+  opacity: min(1, calc(var(--org-flow-tint-opacity) * 2.5));
+}
+
 /* Card border pulse for agents in separate trees (no shared reporting line). */
 .org-chart-agent-card[data-org-flow-pulse="true"] {
   outline: 2px solid var(--org-flow-tint-color);

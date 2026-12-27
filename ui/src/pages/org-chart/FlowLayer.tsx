@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { useCompanyLiveEvent } from "@/context/LiveUpdatesProvider";
 import { usePageVisibility } from "@/lib/page-visibility";
 import type { ReportingRoute } from "./layout";
-import { FlowManager, type OrgFlowHint, type FlowLight } from "./flow";
+import { FlowManager, pickDemoHints, type OrgFlowHint, type FlowLight } from "./flow";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 const FLASH_DURATION_MS = 900; // mirrors --org-flow-flash-duration
@@ -36,6 +36,10 @@ export interface FlowLayerProps {
   matchingAgentIds?: ReadonlySet<string>;
   /** Fired when a hint lands on agents in separate trees (pulse both card borders, no line). */
   onPulse?: (agentIds: string[]) => void;
+  /** Dev demo / Storybook: run a scripted sequence of hints through the real handler. */
+  demo?: boolean;
+  /** Dev demo / Storybook: force the reduced-motion rendering regardless of the OS setting. */
+  forceReducedMotion?: boolean;
 }
 
 /** Draws travelling flow lights on the org chart's reporting lines.
@@ -45,9 +49,10 @@ export interface FlowLayerProps {
  * in ./flow; this layer owns the animation frame loop, visibility pausing,
  * reduced-motion flashes and rendering.
  */
-export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) {
+export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReducedMotion }: FlowLayerProps) {
   const reducedMotion =
-    typeof window !== "undefined" && window.matchMedia && window.matchMedia(REDUCED_MOTION).matches;
+    forceReducedMotion ||
+    (typeof window !== "undefined" && window.matchMedia && window.matchMedia(REDUCED_MOTION).matches);
   const { visible } = usePageVisibility();
   const onPulseRef = useRef(onPulse);
   onPulseRef.current = onPulse;
@@ -166,6 +171,36 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
   // tear-check re-render that would otherwise double-register the handler.
   useCompanyLiveEvent(handleEvent);
 
+  // Dev demo / Storybook: script a repeating sequence through the real event
+  // handler so the demo exercises exactly what production exercises. Hints are
+  // picked from the live chart edges: direct down, back up, cross-team through
+  // the nearest common manager, separate-tree card pulses.
+  useEffect(() => {
+    if (!demo) return;
+    const demoHints = pickDemoHints(edges);
+    if (!demoHints) return;
+    const timers: number[] = [];
+    const fire = (hint: OrgFlowHint, delay: number) => {
+      timers.push(
+        window.setTimeout(() => {
+          handleEvent({ type: "activity.logged", payload: { orgFlow: hint } } as unknown as LiveEvent);
+        }, delay),
+      );
+    };
+    const runSequence = () => {
+      fire(demoHints.direct, 0);
+      fire(demoHints.back, 2200);
+      if (demoHints.crossTeam) fire(demoHints.crossTeam, 4400);
+      if (demoHints.separateTrees) fire(demoHints.separateTrees, 6600);
+    };
+    runSequence();
+    const interval = window.setInterval(runSequence, 9500);
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
+  }, [demo, edges, handleEvent]);
+
   const now = performance.now();
   const lights = lightsRef.current;
 
@@ -211,5 +246,26 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse }: FlowLayerProps) 
         );
       })}
     </>
+  );
+}
+
+/** Small on-chart legend: real text naming both colours and the running tint,
+ *  with the dot/ring shapes shown beside their labels (never colour alone). */
+export function FlowLegend({ className }: { className?: string }) {
+  return (
+    <div className={cn("org-flow-legend pointer-events-none select-none", className)}>
+      <span className="org-flow-legend__item">
+        <span className="org-flow-legend__shape org-flow-legend__shape--out" aria-hidden="true" />
+        Handing work out — blue
+      </span>
+      <span className="org-flow-legend__item">
+        <span className="org-flow-legend__shape org-flow-legend__shape--back" aria-hidden="true" />
+        Reporting back — violet
+      </span>
+      <span className="org-flow-legend__item">
+        <span className="org-flow-legend__shape org-flow-legend__shape--tint" aria-hidden="true" />
+        Working — violet tint
+      </span>
+    </div>
   );
 }
