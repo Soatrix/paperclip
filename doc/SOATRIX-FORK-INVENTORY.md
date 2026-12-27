@@ -327,39 +327,7 @@ check land, and `ui/src/components/MarkdownBody.tsx` keeps the fork's
 changes land. The batch's other files carry no fork divergence and match
 upstream's tree exactly. Fork master's own #110 `LazyMarkdownEditor` test
 fix does not overlap the batch.
-The next merge integrates upstream through `96ae46aa` (2026-12-24, 4
-commits: #27146 supports large mobile video uploads on task creation,
-#27154 replaces the Other Models tile with a top-left Back button in
-`AiProviderConnectHostDialog`, #27150 raises the default attachment limit
-from 10 MB to 1 GB with a bounded disk spool, and #27161 accepts streamed
-`putFile` bodies in the dot-runner MCP file-transfer mocks). The batch adds
-no migrations, no retired-workflow changes and no lock-content changes, and
-its only `tests/runner-e2e/source-sdk-public-inputs.json` edit is the
-upstream hash pair for `packages/plugins/sdk/src/testing.ts` and
-`packages/plugins/sdk/src/types.ts`, which sits in a disjoint block from the
-fork's own hash updates for `packages/shared/src/constants.ts`, `index.ts`
-and `issue-write-denial.ts`, so both sides' lines land. Nine files were
-changed by both sides since the previous baseline; all nine auto-merged and
-an independent three-way re-merge of each reproduces the merge result
-exactly: `server/src/routes/issues.ts` keeps the fork's
-agent-comment-interrupt surface while upstream's attachment spooling and
-video-type changes land; `server/src/services/company-portability.ts` keeps
-the fork's agent-file-store and company-import-origin work while upstream's
-`MAX_BUFFERED_ATTACHMENT_BYTES` streaming lands;
-`server/src/services/native-runtime/paperclip-runner-tool-authority.ts`
-keeps the fork's `comment_on_task` `interrupt` passthrough and the narrowed
-`heartbeatRuns` selects while upstream's `MAX_ATTACHMENT_BYTES` →
-`MAX_BUFFERED_ATTACHMENT_BYTES` schema swap lands;
-`server/src/__tests__/public-mcp.test.ts` keeps the fork's tests beside
-upstream's spooled 413 assertion; `server/src/__tests__/dot-runner.test.ts`
-keeps the fork's nightly daemon note while upstream's streamed-body mocks
-land; `server/src/__tests__/company-portability.test.ts` keeps the fork's
-company-import-origin assertions beside upstream's uncapped-export test
-rework; `docs/api/issues.md` keeps the fork's agent-interrupt section while
-upstream's attachment documentation lands; and
-`tests/e2e/agent-chat-projects.spec.ts` keeps the fork's system-notice
-assertions while upstream's attachment-limit route mock lands. The batch's
-other files carry no fork divergence and match upstream's tree exactly.
+This merge integrates upstream through `12c19ade53` (59 commits from `96ae46aa`, a real merge), bringing fork master to upstream HEAD. The batch adds the fork-renumbered migration `0586_quarantined_artifacts_issues_to_private.sql` (upstream `0582`, kept out of `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS`) and its `client.ts` `PUBLISHED_MIGRATION_HASHES` key; no retired-workflow or lock-content changes. Fork behavior is preserved where it diverges from upstream: the Docker `cloud-server-deps` Sentry optional-peer stage, `doc/observability.md` Sentry monitoring (upstream replaced it with vendor-neutral hooks the fork does not adopt), `comment_on_task` `interrupt:true` with optional `baseRevisionId` on `write_task_document`, and the `.github/workflows/sentry-contract.yml` workflow plus `server/src/__tests__/cloud-image-sentry.test.ts` file that upstream deleted but the fork retains; the fork also keeps the Sentry source modules and their wiring — `server/src/sentry.ts`, `sentry-dsn.ts`, `sentry-links.ts`, `sentry-run-failure-policy.ts`, `ui/src/lib/sentry.ts`, `ui/src/components/SentryGate.tsx`, wired into `server/src/index.ts`, the error handler, auth session, heartbeat, run-failure reporting and UI error boundaries, plus their tests — so server and browser error reporting to GlitchTip is preserved.
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through

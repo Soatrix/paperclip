@@ -104,6 +104,7 @@ import { controllerInstanceLeaseEnabled, registerControllerInstanceDb, registerC
 import { registerPeerEndpoint, resolveControllerInternalUrl } from "./services/peer-ipc.js";
 import { registerPeerRunControlHandler } from "./services/heartbeat/run-control.js";
 import { sentryReady, shutdownSentry, captureException } from "./sentry.js";
+import { shutdownServerErrorReporter } from "./error-reporter.js";
 import { setSentryRunLinkResolver } from "./sentry-links.js";
 import { createSentryRunLinkResolver } from "./services/sentry-run-links.js";
 import { waitForPendingRunFailureReports } from "./services/run-failure-report.js";
@@ -2585,6 +2586,7 @@ async function startServerWithDatabaseTeardown(
       },
       stopEmbeddedPostgres,
       shutdownInstrumentation,
+      shutdownErrorReporter: shutdownServerErrorReporter,
       shutdownSentry,
       log: logger,
       postDrain,
