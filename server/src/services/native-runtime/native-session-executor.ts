@@ -540,9 +540,13 @@ class NativeResultPendingFinalizationError extends Error {
 }
 
 export class NativeCancellationPendingRecoveryError extends Error {
-  constructor() {
+  /** The Stop aborted this process's startup before it published a provider
+   * handle, with no reattached provider; no provider work can follow it. */
+  readonly beforeProviderTurn: boolean;
+  constructor(options?: { beforeProviderTurn?: boolean }) {
     super("native_cancellation_pending_recovery");
     this.name = "NativeCancellationPendingRecoveryError";
+    this.beforeProviderTurn = options?.beforeProviderTurn === true;
   }
 }
 
@@ -719,6 +723,21 @@ function detachActiveNativeSessionForRestart(active: ActiveNativeSession) {
   active.restartDetach ??= active.session.detachControllerForRestart!();
   return active.restartDetach;
 }
+
+/** The run's finalization coordinator still names this controller process. */
+async function nativeRunCoordinatorIsThisProcess(db: Db, input: { runId: string; companyId: string }) {
+  const [coordinator] = await db.select({
+    controllerBootId: nativeRunFinalizations.controllerBootId,
+    controllerPid: nativeRunFinalizations.controllerPid,
+  }).from(nativeRunFinalizations)
+    .where(and(eq(nativeRunFinalizations.runId, input.runId), eq(nativeRunFinalizations.companyId, input.companyId)))
+    .limit(1);
+  return Boolean(coordinator && isCurrentNativeControllerProcess(coordinator));
+}
+
+/** How long a Stop that reached native startup waits for that startup to
+ * settle before it leaves its durable intent pending for recovery. */
+export const nativeStopStartupWait = { timeoutMs: 30_000 };
 
 async function waitForNativeSessionStartup(
   runId: string,
@@ -9911,6 +9930,29 @@ function archivedRunnerStatePathForIdentity(
   return posix.join(sessionRoot, "authority-epochs", `epoch-${archiveKey}`, "runner-state.json");
 }
 
+async function retainedRunnerStateUnavailableError(error: unknown, input: {
+  runner: CommandManagedRuntimeRunner;
+  stateDirectory: string;
+  archived: "unaddressable" | "unavailable";
+  movedAllocation: boolean;
+  leaseStatus: string;
+}): Promise<unknown> {
+  if (!(error instanceof Error) || !error.message.startsWith("runner_remote_state_unavailable:")) return error;
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const probe = await input.runner.execute({
+    command: "sh",
+    args: ["-c", `for p in ${quote(input.stateDirectory)} ${quote(posix.dirname(input.stateDirectory))}; do if test -d "$p"; then printf 1; else printf 0; fi; done`],
+    bypassSession: true,
+    timeoutMs: 10_000,
+  }).catch(() => null);
+  const bits = probe && probe.exitCode === 0 && !probe.timedOut ? probe.stdout.trim() : "";
+  const presence = (bit: string | undefined) => bit === "1" ? "present" : bit === "0" ? "absent" : "unknown";
+  return new Error(
+    `${error.message} source=retained_suspended_checkpoint archived=${input.archived} movedAllocation=${input.movedAllocation} leaseStatus=${input.leaseStatus} stateDirectory=${presence(bits[0])} sessionRoot=${presence(bits[1])}`,
+    { cause: error },
+  );
+}
+
 /** The controller checkpoint and Runner lifecycle have separate authorities.
  * Rehydrate a missing suspension receipt before choosing live warm adoption.
  * Exported for the provider-boundary regression only. */
@@ -9951,15 +9993,19 @@ export async function restoreRemoteSuspendedRunnerCheckpoint(input: {
     const retained = await assertNativeRetainedSandboxBinding(input.db, { ...input.execution.binding, runId: prior.runId, target });
     movedAllocation = retained.remoteCwd !== target.remoteCwd;
     const stateDirectory = remoteRunnerStateDirectory(retained.remoteCwd, nativeSessionKey(input.execution));
+    const runner = target.runner;
     try {
-      state = await readRemoteRunnerState({ runner: target.runner, stateDirectory });
+      state = await readRemoteRunnerState({ runner, stateDirectory });
     } catch (error) {
+      const unavailable = (archived: "unaddressable" | "unavailable") => retainedRunnerStateUnavailableError(error, {
+        runner, stateDirectory, archived, movedAllocation, leaseStatus: retained.leaseStatus,
+      });
       const archivedStatePath = archivedRunnerStatePathForIdentity(posix.dirname(stateDirectory), prior);
-      if (!archivedStatePath) throw error;
+      if (!archivedStatePath) throw await unavailable("unaddressable");
       state = await readRemoteRunnerState({
-        runner: target.runner,
+        runner,
         stateDirectory: posix.dirname(archivedStatePath),
-      }).catch(() => { throw error; });
+      }).catch(async () => { throw await unavailable("unavailable"); });
     }
   }
   await reconcileControllerJournalWithRunner({ ...controllerProjectionInput(input, { runId: prior.runId, issueId: input.execution.binding.issueId }), runnerState: state });
@@ -11391,7 +11437,7 @@ function needsCoreGitHubAccess(input: Pick<Parameters<typeof executePaperclipNat
   return Boolean(input.managedGitHub && !(target?.kind === "remote" && target.transport === "sandbox" && target.runnerTask));
 }
 
-function nativeProcessReuseKey(input: Parameters<typeof executePaperclipNativeSession>[0]): string | undefined {
+export function nativeProcessReuseKey(input: Parameters<typeof executePaperclipNativeSession>[0]): string | undefined {
   const environment = input.runnerEnvironment;
   if (!input.managedGitHub && environment?.PAPERCLIP_GITHUB_BROKER_TOKEN) return undefined;
   const schema = "paperclip.native-process-reuse.v2";
@@ -11408,6 +11454,9 @@ function nativeProcessReuseKey(input: Parameters<typeof executePaperclipNativeSe
       "PAPERCLIP_AI_PROVIDER_OPENROUTER",
       "PAPERCLIP_AI_PROXY_BASE_URL",
       "PAPERCLIP_OPENROUTER_PROXY_URL",
+      ...(input.execution.provider.kind === "opencode"
+        ? (["PAPERCLIP_AI_PROVIDER_CONTEXT_WINDOW", "PAPERCLIP_AI_PROVIDER_OUTPUT_LIMIT"] as const)
+        : []),
     ] as const
   ).flatMap(key => environment?.[key]?.trim() ? [[key, environment[key]!.trim()]] : []);
   const routingEnvironment = routingCandidates.length > 0 ? Object.fromEntries(routingCandidates) : undefined;
@@ -13135,6 +13184,10 @@ export function cancelNativeSession(
     /** Internal: this process's fresh executor for the run exited before
      * dispatch, so no owner exists whose acknowledgement this Stop could await. */
     localExecutorExitedBeforeDispatch?: boolean;
+    /** Internal: this process's executor for the run exited after the Stop
+     * aborted its startup before any provider turn. The wait for another
+     * owner is skipped only while the run's coordinator names this process. */
+    localExecutorExitedBeforeProviderTurn?: boolean;
   },
 ): Promise<{
   dispatched: boolean;
@@ -13155,6 +13208,10 @@ export async function cancelNativeSession(
     /** Internal: this process's fresh executor for the run exited before
      * dispatch, so no owner exists whose acknowledgement this Stop could await. */
     localExecutorExitedBeforeDispatch?: boolean;
+    /** Internal: this process's executor for the run exited after the Stop
+     * aborted its startup before any provider turn. The wait for another
+     * owner is skipped only while the run's coordinator names this process. */
+    localExecutorExitedBeforeProviderTurn?: boolean;
   },
 ): Promise<
   | boolean
@@ -13181,7 +13238,7 @@ async function performNativeCancellation(
   runId: string,
   reason: string,
   options?: { db: Db; scope?: "turn" | "run" | "issue"; replacementAccepted?: boolean; cancellationRequestId?: string;
-    beforeProviderTurn?: boolean; localExecutorExitedBeforeDispatch?: boolean },
+    beforeProviderTurn?: boolean; localExecutorExitedBeforeDispatch?: boolean; localExecutorExitedBeforeProviderTurn?: boolean },
 ) {
   const runStop = (options?.scope ?? "run") === "run";
   let decision: NativeStatusDecision | null = null;
@@ -13480,9 +13537,13 @@ async function performNativeCancellation(
     priorCoordinatorDecisionIdAtIntent = intent.priorCoordinatorDecisionId;
     // The unsettled owner is another server, or this one after a restart
     // detach. A fresh executor that exited here before dispatch cannot
-    // acknowledge itself, and no provider work exists to stop.
+    // acknowledge itself, and no provider work exists to stop. Neither can
+    // this process's executor whose startup the Stop aborted before any
+    // provider turn, while the run's coordinator still names this process.
     if (!options.localExecutorExitedBeforeDispatch && !activeNativeSessions.has(runId) && !nativeSessionStartups.has(runId)
-      && await nativeCancellationHasUnsettledOwner(options.db, runId)) {
+      && await nativeCancellationHasUnsettledOwner(options.db, runId)
+      && !(options.localExecutorExitedBeforeProviderTurn
+        && await nativeRunCoordinatorIsThisProcess(options.db, { runId, companyId: cancellationContext.companyId }))) {
       const acknowledged = await waitForNativeCancellation(options.db, {
         companyId: cancellationContext.companyId, runId, intentId: intent.intentId,
       });
@@ -13506,7 +13567,8 @@ async function performNativeCancellation(
   // Proof for the acknowledgement: this Stop reached startup before it
   // published a provider handle. Publication then fences that handle, so no
   // provider turn can follow. A reattached provider may already have worked.
-  const beforeProviderTurn = runStop && (options?.beforeProviderTurn === true || Boolean(startup
+  const beforeProviderTurn = runStop && (options?.beforeProviderTurn === true
+    || options?.localExecutorExitedBeforeProviderTurn === true || Boolean(startup
     && startup.sessionPublished !== true && startup.providerWorkMayPrecede !== true));
   if (startup) {
     startup.stopRequested = true;
@@ -13516,7 +13578,8 @@ async function performNativeCancellation(
   }
   try {
     const active = activeNativeSessions.get(runId) ??
-      (startup ? await waitForNativeSessionStartup(runId, () => new NativeCancellationPendingRecoveryError()) : null);
+      (startup ? await waitForNativeSessionStartup(runId, () => new NativeCancellationPendingRecoveryError(),
+        nativeStopStartupWait.timeoutMs) : null);
     let dispatched = false;
     if (active) {
       dispatched = true;
@@ -14096,9 +14159,17 @@ export async function executePaperclipNativeSession(input: {
       await deferNativeControllerRecovery(input.db, { ...input.execution.binding,
         leaseOwner: input.leaseOwner, retryAt: error.retryAt, waitingForOwner: error.owner });
     }
+    // The same proof as the Stop's acknowledgement: it reached this startup
+    // before any provider handle was published, and no provider was reattached.
+    const stoppedBeforeProviderTurn = startup.stopRequested === true && startup.sessionPublished !== true
+      && startup.providerWorkMayPrecede !== true;
     if (!(error instanceof NativeRunnerOwnershipUnverifiedError) && !(error instanceof NativeStartupCleanupPendingError) && startup.stopRequested && startup.executionContext?.signal.reason instanceof Error &&
         startup.executionContext.signal.reason.message === "native_session_cancelled") {
-      throw new NativeCancellationPendingRecoveryError();
+      throw new NativeCancellationPendingRecoveryError({ beforeProviderTurn: stoppedBeforeProviderTurn });
+    }
+    // The Stop's startup abort reason itself can end startup first.
+    if (error instanceof NativeCancellationPendingRecoveryError && stoppedBeforeProviderTurn && !error.beforeProviderTurn) {
+      throw new NativeCancellationPendingRecoveryError({ beforeProviderTurn: true });
     }
     const remoteRunnerRecovery = readRemoteRunnerRecoveryError(error);
     if (remoteRunnerRecovery) {
