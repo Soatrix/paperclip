@@ -466,7 +466,12 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           eq(issueRecoveryActions.companyId, companyId),
           inArray(issueRecoveryActions.sourceIssueId, ids),
           effectiveReconciliationHoldPredicate(),
-          sql`not (${issueRecoveryActions.evidence}->'freshContinuationCheck'->>'reason' = 'fresh_continuation_limit_reached')`,
+          // `IS DISTINCT FROM` treats a missing `freshContinuationCheck` as not
+          // equal, so only a hold whose person-owned check actually hit the
+          // unattended-work limit is excluded. A resolved no-replay hold with no
+          // such check (e.g. legacy_execution_requires_reconciliation, replay
+          // blocked) stays a person's wait instead of an `unknown_block` repair.
+          sql`${issueRecoveryActions.evidence}->'freshContinuationCheck'->>'reason' IS DISTINCT FROM 'fresh_continuation_limit_reached'`,
         )),
     ]);
 
@@ -791,7 +796,7 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
         -- resolved with replay=blocked and a person-owned fresh-continuation
         -- check; this sweep owns turning it into the active hold a person
         -- waits on, so it must not hide the task from the suspect list.
-        and not (issue_recovery_actions.evidence->'freshContinuationCheck'->>'reason' = 'fresh_continuation_limit_reached'))
+        and issue_recovery_actions.evidence->'freshContinuationCheck'->>'reason' IS DISTINCT FROM 'fresh_continuation_limit_reached')
         or exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
         and issue_recovery_actions.source_issue_id = ${issues.id}
         and issue_recovery_actions.status in ('active', 'escalated')))`,
