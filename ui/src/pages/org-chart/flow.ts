@@ -21,6 +21,7 @@ export interface FlowLight {
 /** A card border pulse for agents whose trees have no common manager. */
 export interface FlowPulse {
   agentId: string;
+  kind: "out" | "back";
 }
 
 interface Point { x: number; y: number; }
@@ -299,8 +300,8 @@ export class FlowManager {
     if (route === null) {
       // Separate trees: pulse both cards, no new line.
       const expiresAt = now + this.pulseDurationMs;
-      this.pulses.push({ agentId: from, expiresAt });
-      this.pulses.push({ agentId: to, expiresAt });
+      this.pulses.push({ agentId: from, expiresAt, kind });
+      this.pulses.push({ agentId: to, expiresAt, kind });
       return;
     }
 
@@ -362,7 +363,7 @@ export class FlowManager {
     }
     return {
       lights,
-      pulses: this.pulses.map((p) => ({ agentId: p.agentId })),
+      pulses: this.pulses.map((p) => ({ agentId: p.agentId, kind: p.kind })),
     };
   }
 

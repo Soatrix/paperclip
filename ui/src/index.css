@@ -7490,6 +7490,8 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
   opacity: var(--org-flow-light-opacity);
   vector-effect: non-scaling-stroke;
   animation: org-flow-pulse var(--org-flow-pulse-duration) ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
 }
 .org-flow-light--out { }
 .org-flow-light--back {
@@ -7499,11 +7501,26 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
 }
 .org-flow-light--dimmed {
   opacity: calc(var(--org-flow-light-opacity) * var(--org-flow-dim-opacity));
+  animation: none;
 }
 .org-flow-flash {
   fill: none;
   vector-effect: non-scaling-stroke;
   animation: org-flow-flash 900ms ease-out forwards;
+}
+
+/* Card border pulse: colour per flow kind (blue = out / handing out, violet = back / reporting back). */
+[data-org-flow-pulse] {
+  outline-style: solid;
+  outline-width: 2px;
+  outline-offset: 2px;
+  transition: outline-color 0.15s ease;
+}
+[data-org-flow-pulse][data-org-flow-pulse-kind="out"] {
+  outline-color: var(--org-flow-out-color);
+}
+[data-org-flow-pulse][data-org-flow-pulse-kind="back"] {
+  outline-color: var(--org-flow-back-color);
 }
 
 /* On-chart legend: real text naming both colours and the running tint; the

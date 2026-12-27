@@ -86,6 +86,24 @@ describe("FlowManager route computation", () => {
     expect(pulses.map(p => p.agentId).sort()).toEqual(["mgr-a", "mgr-b"]);
     expect(flow.size).toBe(0);
   });
+
+  it("produces identical routes for edges with same content but new identity", () => {
+    const { flow: flow1, clock: clock1 } = makeFlow([ceoMgr], 0);
+    flow1.offer({ kind: "out", fromAgentId: "ceo", toAgentId: "mgr" }, clock1());
+    const lights1 = flow1.tick(clock1()).lights;
+    expect(lights1).toHaveLength(1);
+
+    // Same edges, new array and object identity (simulating a refetch).
+    const ceoMgrCopy = route("ceo", "mgr", [...ceoMgr.points]);
+    const { flow: flow2, clock: clock2 } = makeFlow([ceoMgrCopy], 0);
+    flow2.offer({ kind: "out", fromAgentId: "ceo", toAgentId: "mgr" }, clock2());
+    const lights2 = flow2.tick(clock2()).lights;
+
+    expect(lights2).toHaveLength(1);
+    expect(lights2[0].x).toBeCloseTo(lights1[0].x);
+    expect(lights2[0].y).toBeCloseTo(lights1[0].y);
+    expect(lights2[0].kind).toBe(lights1[0].kind);
+  });
 });
 
 describe("FlowManager validation", () => {

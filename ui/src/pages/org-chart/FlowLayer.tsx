@@ -35,11 +35,14 @@ export interface FlowLayerProps {
   /** When set, lights travelling on lines that don't connect two matching agents are dimmed. */
   matchingAgentIds?: ReadonlySet<string>;
   /** Fired when a hint lands on agents in separate trees (pulse both card borders, no line). */
-  onPulse?: (agentIds: string[]) => void;
+  onPulse?: (agentIds: string[], kind: "out" | "back") => void;
   /** Dev demo / Storybook: run a scripted sequence of hints through the real handler. */
   demo?: boolean;
   /** Dev demo / Storybook: force the reduced-motion rendering regardless of the OS setting. */
   forceReducedMotion?: boolean;
+  /** Zoom factor of the SVG group. Lights are drawn in screen space (r / zoom) so they stay
+   *  the same on-screen size at any zoom, and transform-box/fill-box keeps them on the line. */
+  zoom?: number;
 }
 
 /** Draws travelling flow lights on the org chart's reporting lines.
@@ -49,7 +52,7 @@ export interface FlowLayerProps {
  * in ./flow; this layer owns the animation frame loop, visibility pausing,
  * reduced-motion flashes and rendering.
  */
-export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReducedMotion }: FlowLayerProps) {
+export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReducedMotion, zoom = 1 }: FlowLayerProps) {
   const reducedMotion =
     forceReducedMotion ||
     (typeof window !== "undefined" && window.matchMedia && window.matchMedia(REDUCED_MOTION).matches);
@@ -61,10 +64,15 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReduced
   const lightRingWidth = readSizeToken("--org-flow-light-ring-width", 2);
 
   const flowRef = useRef<FlowManager>(new FlowManager({ edges, now: () => performance.now() }));
+  const prevEdgesRef = useRef<string | null>(null);
+  const edgesSerial = JSON.stringify(edges);
   useEffect(() => {
     // Relayout resets in-flight lights; the chart geometry changed underneath them.
+    // Rebuild only when edge content actually changed, not on identity changes from a refetch.
+    if (prevEdgesRef.current === edgesSerial) return;
+    prevEdgesRef.current = edgesSerial;
     flowRef.current = new FlowManager({ edges, now: () => performance.now() });
-  }, [edges]);
+  }, [edges, edgesSerial]);
 
   const frameRef = useRef<number | null>(null);
   const lightsRef = useRef<FlowLight[]>([]);
@@ -83,11 +91,19 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReduced
       const { lights, pulses } = flowRef.current.tick(t);
       lightsRef.current = lights;
 
-      const pulseSet = new Set(pulses.map((p) => p.agentId));
-      const newlyPulsed = pulses.filter((p) => !prevPulseRef.current.has(p.agentId));
+      const pulseSet = new Set(pulses.map((p) => `${p.kind}:${p.agentId}`));
+      const newlyPulsed = pulses.filter((p) => !prevPulseRef.current.has(`${p.kind}:${p.agentId}`));
       prevPulseRef.current = pulseSet;
-      if (newlyPulsed.length && onPulseRef.current) {
-        onPulseRef.current(newlyPulsed.map((p) => p.agentId));
+      const byKind = new Map<"out" | "back", string[]>();
+      for (const p of newlyPulsed) {
+        const ids = byKind.get(p.kind) ?? [];
+        ids.push(p.agentId);
+        byKind.set(p.kind, ids);
+      }
+      if (onPulseRef.current) {
+        for (const [kind, ids] of byKind) {
+          onPulseRef.current(ids, kind);
+        }
       }
 
       flashesRef.current = flashesRef.current.filter((f) => t - f.startedAt < FLASH_DURATION_MS);
@@ -228,7 +244,7 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReduced
             )}
             cx={light.x}
             cy={light.y}
-            r={r}
+            r={r / zoom}
             aria-hidden="true"
           />
         );

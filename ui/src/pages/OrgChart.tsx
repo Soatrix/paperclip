@@ -227,27 +227,31 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
     const css = getComputedStyle(document.documentElement);
     return parseFloat(css.getPropertyValue("--org-flow-pulse-duration")) || 1400;
   }, []);
-  const [pulsedAgentIds, setPulsedAgentIds] = useState<Set<string>>(new Set());
+  const [pulsedAgentIds, setPulsedAgentIds] = useState<Map<string, "out" | "back">>(new Map());
   const pulseTimeouts = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const clearPulse = useCallback((id: string) => {
     const existing = pulseTimeouts.current.get(id);
     if (existing) clearTimeout(existing);
     pulseTimeouts.current.delete(id);
     setPulsedAgentIds((prev) => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       next.delete(id);
       return next;
     });
   }, []);
   const handleFlowPulse = useCallback(
-    (ids: string[]) => {
+    (ids: string[], kind: "out" | "back") => {
+      // Fix 3: clear any existing pulse state for these ids before re-pulsing,
+      // so a clear timeout from a previous pulse can't delete the new one.
+      for (const id of ids) {
+        clearPulse(id);
+      }
       setPulsedAgentIds((prev) => {
-        const next = new Set(prev);
-        for (const id of ids) next.add(id);
+        const next = new Map(prev);
+        for (const id of ids) next.set(id, kind);
         return next;
       });
       for (const id of ids) {
-        clearPulse(id);
         const timeout = setTimeout(() => clearPulse(id), pulseDurationMs);
         pulseTimeouts.current.set(id, timeout);
       }
@@ -624,6 +628,7 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
               edges={edges}
               matchingAgentIds={matchingAgentIds}
               onPulse={handleFlowPulse}
+              zoom={zoom}
               demo={simulateFlow}
               forceReducedMotion={simulateFlowReduced}
             />
@@ -659,7 +664,8 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
                 key={node.id}
                 data-org-card
                 data-leader={node.leader}
-                data-org-flow-pulse={pulsedAgentIds.has(node.id) || undefined}
+                data-org-flow-pulse={pulsedAgentIds.has(node.id) ? "" : undefined}
+                data-org-flow-pulse-kind={pulsedAgentIds.get(node.id) || undefined}
                 data-tier={node.tier}
                 data-depth={node.depth}
                 data-filter-match={matchingAgentIds ? matchingAgentIds.has(node.id) : undefined}

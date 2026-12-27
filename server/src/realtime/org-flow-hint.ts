@@ -161,9 +161,9 @@ export async function orgFlowHint(
     const prevAssignee = recordString(previous, "assigneeAgentId") ?? changesAssignee.from;
     const nextAssignee = changesAssignee.to ?? task.assigneeAgentId ?? null;
 
-    if (prevAssignee && nextAssignee && prevAssignee !== nextAssignee) {
-      // Reassignment: out from the agent who made the change to the new assignee,
-      // never from the previous assignee.
+    if (nextAssignee && nextAssignee !== prevAssignee) {
+      // Assignment (incl. first-time, null -> assigned): out from the agent who
+      // made the change to the new assignee, never from the previous assignee.
       fromAgentId = performerId;
       toAgentId = nextAssignee;
       kind = "out";
