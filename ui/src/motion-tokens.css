@@ -51,3 +51,16 @@
   --org-flow-flash-duration: 900ms;   /* reduced-motion route flash */
   --org-flow-travel-speed: 0.4;       /* px per ms; duration clamped to the token window */
 }
+
+/* ── Org chart flow lights: dark theme ──
+   On dark surfaces the working-line tint (violet at 30% opacity, used for
+   `.org-reporting-edge--working` and the card pulse) composites darker than
+   the ordinary reporting line (`--org-report-line`), so it fades away on the
+   live chart. Brighten the flow tokens for dark mode: they stay subtle tints
+   (still composited at --org-flow-tint-opacity) but are clearly brighter than
+   `--org-report-line` on dark, while remaining clear on light (unchanged). */
+.dark {
+  --org-flow-tint-color: #e0d7fe;   /* pale violet working-line tint, readable on dark */
+  --org-flow-out-color: #60a5fa;    /* blue-400: out lights visible on dark surfaces */
+  --org-flow-back-color: #d8b4fe;   /* violet-300: back lights and card pulse visible on dark */
+}
