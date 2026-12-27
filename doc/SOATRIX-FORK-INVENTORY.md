@@ -569,21 +569,31 @@ writing one here.
 ### Realtime / live events
 - Live `activity.logged` events carry an optional org flow hint
   (`server/src/realtime/org-flow-hint.ts`): `{ orgFlow: { kind, fromAgentId,
-  toAgentId } }` with kind `out` when a task moves from its creating agent to
-  another agent, `back` when it is assigned back to its creator or an assignee
-  moves their own task to `in_review`, `done` or `blocked`, and `{}`
-  when there is no flow to report. Computed only after task authorization, from
+  toAgentId } }`, or `{}` when there is no flow to report. A hint is emitted
+  only when the event's actor is an agent (`payload.actorType === "agent"`):
+  changes by people, routines or the system produce no hint. Recognised
+  actions are `issue.created`, `issue.child_created`, `issue.updated`,
+  `issue.comment_added` and the board (headless) names `board.task.assigned`,
+  `board.task.created`, `board.task.completed`, `board.task.blocked`,
+  `board.comment.posted`; the board details do not carry assignees, so every
+  end reads the task row. Kind `out` when a task flows out of its creating — agent's context (creation flows from the requester — the creating agent, else
+  the parent task's assignee — to the assignee; reassignment flows out from the
+  agent who made the change to the new assignee), `back` when it flows back
+  into it (the assignee is the creating agent on creation, or the assignee
+  moves their own task to `in_review`, `done` or `blocked`), and `{}`
+  when there is no flow to report (same agent at both ends, missing ids,
+  unassigned task, agent chat). Computed only after task authorization, from
   the task row's assignee/creator/parent/conversationAgentId plus the event
-  performer (actorId) and _previous/changes only as a change gate; agent chat
-  (conversationAgentId), person/system-created tasks without a creating agent,
-  same-agent ends, and unrelated edits yield no hint. Comments hint by
-  commenter role: `out` from the requester to the assignee, `back` from the
-  assignee to the requester, and nothing for a third-party commenter. Read at
-  most two indexed lookups per delivery via sharedDeliveryRead; a failed lookup
-  returns `{}` and never blocks or drops the event. Wired into both
-  `activity.logged` branches of `server/src/realtime/live-events-ws.ts`
-  (local_implicit and signed-in). No new event type, endpoint, migration or
-  polling. Tests: `server/src/__tests__/org-flow-hint.test.ts`.
+  performer (actorId); the parent fallback fills only a missing requester,
+  never a missing assignee; `_previous`/`changes` are read only as a change
+  gate for `issue.updated`. Comments hint by commenter role: `out` from the
+  requester to the assignee, `back` from the assignee to the requester, and
+  nothing for a third-party commenter. Read at most two indexed lookups per
+  delivery via sharedDeliveryRead; a failed lookup returns `{}` and never
+  blocks or drops the event. Wired into both `activity.logged` branches of
+  `server/src/realtime/live-events-ws.ts` (local_implicit and signed-in). No
+  new event type, endpoint, migration or polling. Tests:
+  `server/src/__tests__/org-flow-hint.test.ts`.
 
 ### Org chart flow lights (UI)
 - The org chart draws the hint on its reporting lines
