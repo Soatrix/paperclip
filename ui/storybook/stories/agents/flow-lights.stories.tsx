@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { LiveEvent } from "@paperclipai/shared";
 import {
-  LiveEventSubscriptionContext,
+  __liveUpdatesTestUtils,
   type CompanyLiveEventHandler,
 } from "@/context/LiveUpdatesProvider";
 import { FlowLayer, FlowLegend } from "@/pages/org-chart/FlowLayer";
 import { pickDemoHints, type OrgFlowHint } from "@/pages/org-chart/flow";
 import type { ReportingRoute } from "@/pages/org-chart/layout";
+
+// The subscription context is not exported directly; the test-utils object is
+// the module's supported way to reach it (same as the provider's own tests).
+const { LiveEventSubscriptionContext } = __liveUpdatesTestUtils;
 
 const point = (x: number, y: number) => ({ x, y });
 const edge = (parentId: string, childId: string, points: { x: number; y: number }[]): ReportingRoute => ({
