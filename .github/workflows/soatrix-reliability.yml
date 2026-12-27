@@ -364,16 +364,20 @@ jobs:
           # Require positive execution evidence for every such helper.
           helpers = {
               "failed_provider_startup_new_process_subprocess",
+              "provider_materializes_routed_codex_config_subprocess",
               "provider_receives_isolated_codex_auth_home_subprocess",
           } if suite == "codex_provider" else set()
           skipped = re.findall(r"^test (\S+) \.\.\. ignored(?:,.*)?$", output, re.M)
           if set(skipped) != helpers or len(skipped) != len(helpers):
               raise SystemExit(f"{suite}: unexpected ignored tests: {skipped}")
-          if len(results) != 1 + len(helpers):
+          # Soatrix: a parent test may spawn a subprocess helper more than once (the routed-codex
+          # config helper runs several times per suite), so require at least one positive child
+          # execution per helper instead of exactly one.
+          if len(results) < 1 + len(helpers):
               raise SystemExit(f"{suite}: incomplete parent or subprocess results")
           for helper in helpers:
-              if len(re.findall(rf"^test {re.escape(helper)} \.\.\. ok$", output, re.M)) != 1:
-                  raise SystemExit(f"{suite}: missing unique child pass for {helper}")
+              if not re.findall(rf"^test {re.escape(helper)} \.\.\. ok$", output, re.M):
+                  raise SystemExit(f"{suite}: missing child pass for {helper}")
           if any(row[:4] != ("1", "0", "0", "0") for row in results[:-1]):
               raise SystemExit(f"{suite}: incomplete subprocess execution")
           passed, failed, ignored, measured, filtered = map(int, results[-1])
