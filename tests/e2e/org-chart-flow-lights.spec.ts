@@ -83,7 +83,13 @@ test("org chart flow lights travel on reporting lines and stay screen-sized at l
     // no light would ever appear. Injected page-ward it is byte-for-byte the
     // kind of frame the server broadcasts after a real assignment, so the
     // light travels through the exact production path FlowLayer consumes.
-    let pageSocket: WebSocketRoute | null = null;
+    // The `as` on the initializer is deliberate. With `let x: T | null = null`,
+    // TypeScript's control-flow analysis does not see the assignment made inside
+    // the route callback, so it keeps the initializer's `null` narrowing; the
+    // guard below would then narrow `x` to `never` and `x.send` fails to
+    // typecheck (TS2339). Asserting the initializer to the full union keeps the
+    // use-site type correct.
+    let pageSocket = null as WebSocketRoute | null;
     await page.routeWebSocket("**/api/companies/*/events/ws", socket => {
       pageSocket = socket;
       socket.connectToServer();
