@@ -177,7 +177,7 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReduced
         // still pulse both card borders, just without a line.
         const route = flowRef.current.routeFor(orgFlow.fromAgentId, orgFlow.toAgentId);
         if (!route) {
-          if (onPulseRef.current) onPulseRef.current([orgFlow.fromAgentId, orgFlow.toAgentId]);
+          if (onPulseRef.current) onPulseRef.current([orgFlow.fromAgentId, orgFlow.toAgentId], orgFlow.kind);
           return;
         }
         flashesRef.current = [

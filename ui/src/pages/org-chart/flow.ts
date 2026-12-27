@@ -234,7 +234,7 @@ export class FlowManager {
   /** from|to|kind -> last offer time, for the 2s dedupe window. */
   private readonly dedupe = new Map<string, number>();
   /** Separate-tree pulses awaiting expiry. */
-  private readonly pulses: { agentId: string; expiresAt: number }[] = [];
+  private readonly pulses: { agentId: string; expiresAt: number; kind: "out" | "back" }[] = [];
 
   private id = 0;
 

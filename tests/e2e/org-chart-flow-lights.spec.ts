@@ -21,7 +21,7 @@ test("org chart flow lights stay on reporting lines and remain visible at low zo
     // flow hints are gated behind import.meta.env.DEV so they only run in local
     // development. In e2e we verify the chart geometry at low zoom, which is
     // where the dot-size and line-hugging fixes matter most.
-    await page.goto(`/agents/all`, { waitUntil: "networkidle" });
+    await page.goto(`/agents/all`);
 
     // Zoom out to ~0.3 using the zoom-out control (each click multiplies by 0.8).
     const zoomOut = page.getByRole("button", { name: "Zoom out" });
@@ -41,7 +41,7 @@ test("org chart flow lights stay on reporting lines and remain visible at low zo
     // If the flow demo is available (DEV mode), verify lights stay on the line
     // and remain screen-sized at low zoom. Otherwise the unit tests cover this.
     const demoUrl = `/agents/all?orgFlow=demo`;
-    await page.goto(demoUrl, { waitUntil: "networkidle" });
+    await page.goto(demoUrl);
     await page.waitForTimeout(1000);
 
     const lights = page.locator("circle.org-flow-light");
