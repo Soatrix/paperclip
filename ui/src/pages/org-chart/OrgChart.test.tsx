@@ -144,8 +144,19 @@ function pulsedCards(container: HTMLElement) {
 }
 
 it("pulses both cards of separate-tree agents on an out hint, then clears", () => {
-  const orgTree = [node("mgr-a", "Mgr A"), node("mgr-b", "Mgr B")];
-  const { container, handler, unmount } = renderOrgChart(orgTree, [agent("mgr-a", "Mgr A"), agent("mgr-b", "Mgr B")]);
+  // Each manager leads their own subtree (so they appear in the chart's
+  // edges and are recognised by FlowManager) but the two trees share no
+  // common ancestor, so a hint between them pulses both card borders.
+  const orgTree = [
+    node("mgr-a", "Mgr A", [node("child-a", "Child A")]),
+    node("mgr-b", "Mgr B", [node("child-b", "Child B")]),
+  ];
+  const { container, handler, unmount } = renderOrgChart(orgTree, [
+    agent("mgr-a", "Mgr A"),
+    agent("child-a", "Child A"),
+    agent("mgr-b", "Mgr B"),
+    agent("child-b", "Child B"),
+  ]);
 
   // No route exists between the two trees, so the hint pulses both card borders.
   deliver(handler, { kind: "out", fromAgentId: "mgr-a", toAgentId: "mgr-b" });
@@ -165,8 +176,16 @@ it("pulses both cards of separate-tree agents on an out hint, then clears", () =
 });
 
 it("pulses with the back kind on a back hint", () => {
-  const orgTree = [node("mgr-a", "Mgr A"), node("mgr-b", "Mgr B")];
-  const { container, handler, unmount } = renderOrgChart(orgTree, [agent("mgr-a", "Mgr A"), agent("mgr-b", "Mgr B")]);
+  const orgTree = [
+    node("mgr-a", "Mgr A", [node("child-a", "Child A")]),
+    node("mgr-b", "Mgr B", [node("child-b", "Child B")]),
+  ];
+  const { container, handler, unmount } = renderOrgChart(orgTree, [
+    agent("mgr-a", "Mgr A"),
+    agent("child-a", "Child A"),
+    agent("mgr-b", "Mgr B"),
+    agent("child-b", "Child B"),
+  ]);
 
   deliver(handler, { kind: "back", fromAgentId: "mgr-a", toAgentId: "mgr-b" });
 
