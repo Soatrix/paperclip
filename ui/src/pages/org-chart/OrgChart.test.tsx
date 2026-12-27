@@ -95,7 +95,7 @@ const breadcrumbValue: any = {
 };
 
 const agent = (id: string, name: string): Agent =>
-  ({ id, name, role: "member", status: "idle" } as unknown as Agent);
+  ({ id, name, role: "member", status: "idle", adapterType: "claude_local", adapterConfig: {} } as unknown as Agent);
 
 const node = (id: string, name: string, reports: OrgNode[] = []): OrgNode => ({
   id,
