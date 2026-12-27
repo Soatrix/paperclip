@@ -98,8 +98,13 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReduced
         flashesRef.current.length > 0 ||
         pulseSet.size > 0;
 
+      // Repaint even on the final tick: when the last light or flash expires
+      // here, the refs are already empty but the DOM still shows the previous
+      // frame. Without this render the expired element stays on screen until
+      // the next event; this render removes it and the loop then stops.
+      setVersion((v) => v + 1);
+
       if (hasWork) {
-        setVersion((v) => v + 1);
         frameRef.current = requestAnimationFrame(step);
       } else {
         frameRef.current = null;
