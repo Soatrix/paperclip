@@ -1,66 +1,144 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type WebSocketRoute } from "@playwright/test";
 
-test("org chart flow lights stay on reporting lines and remain visible at low zoom", async ({ page, request }) => {
-  // Seed a company with an org hierarchy so the chart has reporting lines.
-  const company = await (
-    await request.post("/api/companies", { data: { name: "Flow lights e2e" } })
-  ).json();
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/** Read the chart's current zoom from the reporting-edges group transform. */
+async function readZoom(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const edge = document.querySelector<SVGPathElement>("path.org-reporting-edge");
+    const g = edge?.closest("g");
+    const m = g?.getAttribute("transform")?.match(/scale\(\s*([\d.]+)\s*\)/);
+    return m ? +m[1] : 1;
+  });
+}
+
+/** Sample the in-flight flow light: screen size and screen distance to the nearest reporting line. */
+async function sampleLight(page: Page) {
+  return page.evaluate(() => {
+    const light = document.querySelector<SVGCircleElement>("circle.org-flow-light");
+    if (!light) return null;
+    const cx = Number(light.getAttribute("cx"));
+    const cy = Number(light.getAttribute("cy"));
+    const box = light.getBoundingClientRect();
+
+    // Parent <g transform="translate(x,y) scale(z)"> maps data space to screen space.
+    let tx = 0;
+    let ty = 0;
+    let z = 1;
+    const g = light.parentElement as SVGGraphicsElement | null;
+    if (g) {
+      const m = g.getAttribute("transform")?.match(/translate\(\s*([\d.-]+)\s*,\s*([\d.-]+)\s*\)\s*scale\(\s*([\d.]+)\s*\)/);
+      if (m) {
+        tx = +m[1];
+        ty = +m[2];
+        z = +m[3];
+      }
+    }
+    const lx = cx * z + tx;
+    const ly = cy * z + ty;
+
+    let best = Infinity;
+    for (const path of document.querySelectorAll<SVGPathElement>("path.org-reporting-edge")) {
+      const d = path.getAttribute("d") || "";
+      const pts: number[] = [];
+      for (const part of d.matchAll(/([ML])\s*([\d.-]+)\s+([\d.-]+)/g)) {
+        pts.push(+part[2], +part[3]);
+      }
+      for (let i = 2; i + 1 < pts.length; i += 2) {
+        best = Math.min(best, distToSegment(lx, ly,
+          pts[i - 2] * z + tx, pts[i - 1] * z + ty,
+          pts[i] * z + tx, pts[i + 1] * z + ty));
+      }
+    }
+    return { width: box.width, height: box.height, distanceToLine: best };
+  });
+}
+
+test("org chart flow lights travel on reporting lines and stay screen-sized at low zoom", async ({ page, request }) => {
+  // Seed a two-level org: a manager with a single engineer reporting to them.
+  const company = await (await request.post("/api/companies", { data: { name: "Flow lights e2e" } })).json();
   try {
-    const mgr = await (
-      await request.post(`/api/companies/${company.id}/agents`, {
-        data: { name: "Manager", adapterType: "process" },
-      })
-    ).json();
-    const eng = await (
-      await request.post(`/api/companies/${company.id}/agents`, {
-        data: { name: "Engineer", adapterType: "process" },
-      })
-    ).json();
+    const mgr = await (await request.post(`/api/companies/${company.id}/agents`, {
+      data: { name: "Manager", adapterType: "process" },
+    })).json();
+    const eng = await (await request.post(`/api/companies/${company.id}/agents`, {
+      data: { name: "Engineer", adapterType: "process", reportsTo: mgr.id },
+    })).json();
 
-    // The OrgChart (with FlowLayer) is rendered on the agents page; the demo
-    // flow hints are gated behind import.meta.env.DEV so they only run in local
-    // development. In e2e we verify the chart geometry at low zoom, which is
-    // where the dot-size and line-hugging fixes matter most.
-    await page.goto(`/agents/all`);
+    // Pass the shared live-events socket through to the real server so we can
+    // inject one activity.logged event carrying an orgFlow hint. This produces a
+    // real light even in the production build, where ?orgFlow=demo is disabled.
+    let serverSocket: WebSocketRoute | null = null;
+    await page.routeWebSocket("**/api/companies/*/events/ws", async client => {
+      serverSocket = client.connectToServer();
+    });
 
-    // Zoom out to ~0.3 using the zoom-out control (each click multiplies by 0.8).
+    // The agents page opens in list view; the org chart and its zoom controls
+    // only appear once "Org chart view" is on. Use the company's own prefixed
+    // route so the selected company matches the live socket's company.
+    await page.goto(`/${company.issuePrefix}/agents/all`);
+    await page.getByRole("button", { name: "Org chart view" }).click();
+    await expect(page.locator("path.org-reporting-edge").first()).toBeVisible();
+
+    // Zoom out 3x (~0.8 each) and confirm zoom really ends in low-zoom territory.
     const zoomOut = page.getByRole("button", { name: "Zoom out" });
     await zoomOut.click();
     await zoomOut.click();
     await zoomOut.click();
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
+    const zoom = await readZoom(page);
+    expect(zoom).toBeGreaterThanOrEqual(0.2);
+    expect(zoom).toBeLessThanOrEqual(0.6);
 
-    // Reporting lines should be visible and not collapsed.
-    const lines = page.locator(".org-reporting-edge");
-    await expect(lines.first()).toBeVisible();
+    // Inject the live event through the real socket so a light appears.
+    if (!serverSocket) throw new Error("live-events socket never connected");
+    await serverSocket.send(
+      JSON.stringify({
+        id: 1,
+        companyId: company.id,
+        type: "activity.logged",
+        createdAt: new Date().toISOString(),
+        payload: {
+          orgFlow: { kind: "out", fromAgentId: mgr.id, toAgentId: eng.id },
+          actorType: "agent",
+          actorId: mgr.id,
+          entityType: "issue",
+          entityId: "e2e-flow-light",
+          action: "issue.updated",
+          details: { changes: { assigneeAgentId: { from: null, to: eng.id } } },
+        },
+      }),
+    );
 
-    // Cards should still be laid out (not overlapping off-screen) at low zoom.
-    const cards = page.locator("[data-org-card]");
-    await expect(cards.first()).toBeVisible();
-
-    // If the flow demo is available (DEV mode), verify lights stay on the line
-    // and remain screen-sized at low zoom. Otherwise the unit tests cover this.
-    const demoUrl = `/agents/all?orgFlow=demo`;
-    await page.goto(demoUrl);
-    await page.waitForTimeout(1000);
-
+    // A light must appear. On the production build the demo (?orgFlow=demo) is
+    // disabled, so without this injected hint no light ever shows. This is the
+    // assertion that fails on the pre-fix code.
     const lights = page.locator("circle.org-flow-light");
-    const count = await lights.count();
-    if (count > 0) {
-      // Sample each light: centre must stay within 2px of a reporting line,
-      // and the dot must not shrink below ~10px on screen at low zoom.
-      for (let i = 0; i < count; i++) {
-        const light = lights.nth(i);
-        const box = await light.boundingBox();
-        expect(box).not.toBeNull();
-        expect(box!.width).toBeGreaterThanOrEqual(10);
-        expect(box!.height).toBeGreaterThanOrEqual(10);
+    await expect(lights.first()).toBeVisible({ timeout: 10_000 });
+
+    // Follow the light over its whole trip (~2s): every sampled frame must stay
+    // on the reporting line (<= 2px screen) and stay screen-sized (>= 10px).
+    const deadline = Date.now() + 4_000;
+    let seen = false;
+    while (Date.now() < deadline) {
+      const sample = await sampleLight(page);
+      if (sample) {
+        seen = true;
+        expect(sample.width).toBeGreaterThanOrEqual(10);
+        expect(sample.height).toBeGreaterThanOrEqual(10);
+        expect(sample.distanceToLine).toBeLessThanOrEqual(2);
       }
-    } else {
-      // No lights in non-DEV e2e; the demo is dev-only. Verify the chart still
-      // renders without errors at low zoom.
-      await expect(lines.first()).toBeVisible();
+      await page.waitForTimeout(40);
     }
+    expect(seen).toBe(true);
   } finally {
     await request.delete(`/api/companies/${company.id}`);
   }
