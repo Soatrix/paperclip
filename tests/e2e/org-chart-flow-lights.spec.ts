@@ -66,6 +66,7 @@ test("org chart flow lights travel on reporting lines and stay screen-sized at l
   // Seed a two-level org: a manager with a single engineer reporting to them.
   const company = await (await request.post("/api/companies", { data: { name: "Flow lights e2e" } })).json();
   try {
+    const prefix = company.issuePrefix ?? company.prefix ?? company.urlKey;
     const mgr = await (await request.post(`/api/companies/${company.id}/agents`, {
       data: { name: "Manager", adapterType: "process" },
     })).json();
@@ -73,18 +74,25 @@ test("org chart flow lights travel on reporting lines and stay screen-sized at l
       data: { name: "Engineer", adapterType: "process", reportsTo: mgr.id },
     })).json();
 
-    // Pass the shared live-events socket through to the real server so we can
-    // inject one activity.logged event carrying an orgFlow hint. This produces a
-    // real light even in the production build, where ?orgFlow=demo is disabled.
-    let serverSocket: WebSocketRoute | null = null;
-    await page.routeWebSocket("**/api/companies/*/events/ws", async client => {
-      serverSocket = client.connectToServer();
+    // Pass the shared live-events socket through to the real server (messages
+    // forward automatically in both directions), and keep the page-side route
+    // handle so the test can inject one activity.logged frame carrying an
+    // orgFlow hint. The frame MUST be injected into the page's stream: the
+    // server only accepts live.hello/live.interests control frames from
+    // clients, so an activity.logged sent server-ward is silently dropped and
+    // no light would ever appear. Injected page-ward it is byte-for-byte the
+    // kind of frame the server broadcasts after a real assignment, so the
+    // light travels through the exact production path FlowLayer consumes.
+    let pageSocket: WebSocketRoute | null = null;
+    await page.routeWebSocket("**/api/companies/*/events/ws", socket => {
+      pageSocket = socket;
+      socket.connectToServer();
     });
 
     // The agents page opens in list view; the org chart and its zoom controls
     // only appear once "Org chart view" is on. Use the company's own prefixed
     // route so the selected company matches the live socket's company.
-    await page.goto(`/${company.issuePrefix}/agents/all`);
+    await page.goto(`/${prefix}/agents/all`);
     await page.getByRole("button", { name: "Org chart view" }).click();
     await expect(page.locator("path.org-reporting-edge").first()).toBeVisible();
 
@@ -98,22 +106,25 @@ test("org chart flow lights travel on reporting lines and stay screen-sized at l
     expect(zoom).toBeGreaterThanOrEqual(0.2);
     expect(zoom).toBeLessThanOrEqual(0.6);
 
-    // Inject the live event through the real socket so a light appears.
-    if (!serverSocket) throw new Error("live-events socket never connected");
-    await serverSocket.send(
+    // Inject the live frame into the page's socket stream so a light appears.
+    if (!pageSocket) throw new Error("live-events socket never connected");
+    pageSocket.send(
       JSON.stringify({
         id: 1,
         companyId: company.id,
         type: "activity.logged",
         createdAt: new Date().toISOString(),
+        toastEligible: false,
+        // Mirrors the server's broadcast projection of a real issue.updated
+        // assignment: action/entityType/entityId plus the orgFlow hint. The
+        // server never forwards actor or details fields to clients, so the
+        // client must not need them.
         payload: {
-          orgFlow: { kind: "out", fromAgentId: mgr.id, toAgentId: eng.id },
-          actorType: "agent",
-          actorId: mgr.id,
+          action: "issue.updated",
           entityType: "issue",
           entityId: "e2e-flow-light",
-          action: "issue.updated",
-          details: { changes: { assigneeAgentId: { from: null, to: eng.id } } },
+          taskIdentityChanged: true,
+          orgFlow: { kind: "out", fromAgentId: mgr.id, toAgentId: eng.id },
         },
       }),
     );
