@@ -145,6 +145,8 @@ import {
 import { createRunPreparationTiming } from "../execution-preparation-timing.js";
 import { endRunStartup, noteRunStartupSessionResumed } from "../run-startup-stage.js";
 import { CONFIGURED_ENVIRONMENT_KEYS, configuredEnvironment, PROVIDER_CREDENTIAL_ENVIRONMENT_KEYS } from "../../vendor/paperclip-runner/index.js";
+import { pluginTaskConfiguredEnvironment } from "./plugin-configured-environment.js";
+export { pluginTaskConfiguredEnvironment } from "./plugin-configured-environment.js";
 import { parseProviderPerformanceSpans } from "../../vendor/paperclip-runner/index.js";
 import { apiKeyBillingType } from "@paperclipai/adapter-utils/api-billing-type";
 import { agents } from "@paperclipai/db";
@@ -8151,13 +8153,13 @@ async function migrateRunnerdStateRoot(input: {
       // session it opened before any turn can be proven gone here.
       const localProcesses = !input.runnerExecutionTarget || input.runnerExecutionTarget.kind === "local";
       const target = input.runnerExecutionTarget;
-      const remoteSandbox = target?.kind === "remote" && target.transport === "sandbox" && !target.runnerTask;
+      const remoteSandbox = target?.kind === "remote" && target.transport === "sandbox";
       // A remote controller record restored from Postgres is complete once its
       // lease expired. A runner that opened its session but got no turn there
       // holds no provider work (RC-29d).
       if (runnerdStateProvesIncompleteBootstrap(scoped, { localProcesses })
         || (remoteSandbox && runnerdStateProvesNoRemoteProviderTurn(scoped))) {
-        if (remoteSandbox) {
+        if (remoteSandbox && !target.runnerTask) {
           takeRemoteBootstrapRestartProof(input.execution.binding.runId);
           recordRemoteBootstrapRestartProof(input.execution.binding.runId,
             await stopStaleRemoteRunnerBeforeBootstrap({ ...input, identity }));
@@ -8756,7 +8758,7 @@ export async function restoreRemoteBootstrapCheckpointForRecovery(input: {
 }): Promise<void> {
   const target = input.runnerExecutionTarget;
   if (input.restartRecovery?.kind !== "bootstrap_incomplete" || target?.kind !== "remote"
-    || target.transport !== "sandbox" || target.runnerTask || !isSafeNativeStateDirectory(input.root)) return;
+    || target.transport !== "sandbox" || !isSafeNativeStateDirectory(input.root)) return;
   // Preparation can create the session root before the executor opens any
   // controller state. An empty root holds no evidence; remove it so the fresh
   // bootstrap does not read it as an unreadable identity.
@@ -11322,19 +11324,30 @@ function needsCoreGitHubAccess(input: Pick<Parameters<typeof executePaperclipNat
   return Boolean(input.managedGitHub && !(target?.kind === "remote" && target.transport === "sandbox" && target.runnerTask));
 }
 
-function pluginTaskConfiguredEnvironment(environment: NodeJS.ProcessEnv | undefined): Record<string, string> {
-  return Object.fromEntries(Object.entries(configuredEnvironment(environment)).flatMap(([key, value]) =>
-    key !== CONFIGURED_ENVIRONMENT_KEYS && typeof value === "string" ? [[key, value]] : []));
-}
-
 function nativeProcessReuseKey(input: Parameters<typeof executePaperclipNativeSession>[0]): string | undefined {
   const environment = input.runnerEnvironment;
   if (!input.managedGitHub && environment?.PAPERCLIP_GITHUB_BROKER_TOKEN) return undefined;
   const schema = "paperclip.native-process-reuse.v2";
-  const providerCredentials = PROVIDER_CREDENTIAL_ENVIRONMENT_KEYS.flatMap(key => environment?.[key] ? [[key, environment[key]]] : []);
+  const providerCredentials = [
+    ...PROVIDER_CREDENTIAL_ENVIRONMENT_KEYS,
+    "PAPERCLIP_AI_PROVIDER_KEY",
+    "PAPERCLIP_AI_PROXY_TOKEN",
+    "PAPERCLIP_OPENROUTER_PROXY_TOKEN",
+  ].flatMap(key => environment?.[key] ? [[key, environment[key]]] : []);
+  const routingCandidates = (
+    [
+      "PAPERCLIP_AI_PROVIDER_URL",
+      "PAPERCLIP_AI_PROVIDER_AUTH",
+      "PAPERCLIP_AI_PROVIDER_OPENROUTER",
+      "PAPERCLIP_AI_PROXY_BASE_URL",
+      "PAPERCLIP_OPENROUTER_PROXY_URL",
+    ] as const
+  ).flatMap(key => environment?.[key]?.trim() ? [[key, environment[key]!.trim()]] : []);
+  const routingEnvironment = routingCandidates.length > 0 ? Object.fromEntries(routingCandidates) : undefined;
   return nativeSha256({
     schema,
     environment: configuredEnvironment(environment),
+    ...(routingEnvironment ? { routingEnvironment } : {}),
     providerCredentials: createHmac("sha256", `${schema}:${nativeSessionScopeKey(input.execution)}`)
       .update(canonicalNativeJson(providerCredentials)).digest("hex"),
     managedAiCredentialIdentity: input.managedAiCredentialIdentity ?? null,
@@ -16190,7 +16203,12 @@ async function executePaperclipNativeSessionAttempt(
         entry.closeOnReleaseReason !== undefined ||
         (entry.pluginTaskId !== undefined && pluginTaskDescription?.configuredEnvironmentVersion === 1
           && pluginTaskSessionOwners.get(entry.session)?.configuredEnvironmentDelivered() === false
-          && Object.keys(pluginTaskConfiguredEnvironment(input.runnerEnvironment)).length > 0);
+          && Object.keys(
+            pluginTaskConfiguredEnvironment(
+              input.runnerEnvironment,
+              input.execution.provider.kind === "acpx" ? input.execution.provider.agent : input.execution.provider.kind,
+            ),
+          ).length > 0);
       let liveAppsIncompatible = false;
       if (!syncPreDescribeIncompatible && !syncPostDescribeIncompatible && usesLiveApps(input.execution)) {
         if (toolCatalogStartup.mode === "deferred" || !previousWarmApps?.reservedDefinitions) {
@@ -16605,7 +16623,10 @@ async function executePaperclipNativeSessionAttempt(
               hasWriteback: Boolean(input.managedAiCredentialWriteback),
               hasGoogleWriteback: Boolean(input.managedAiCredentialWriteback?.google),
               projectIds: remoteTarget.runnerTaskProjectIds ?? [],
-              configuredEnvironment: pluginTaskConfiguredEnvironment(input.runnerEnvironment),
+              configuredEnvironment: pluginTaskConfiguredEnvironment(
+                input.runnerEnvironment,
+                input.execution.provider.kind === "acpx" ? input.execution.provider.agent : input.execution.provider.kind,
+              ),
               geminiApiKeyPresent:
                 input.execution.provider.kind === "acpx" && input.execution.provider.agent === "antigravity"
                   ? Boolean(input.runnerEnvironment?.GEMINI_API_KEY?.trim())
@@ -18076,27 +18097,6 @@ async function executePaperclipNativeSessionAttempt(
         pluginTaskError,
         bootstrap,
       });
-      // An unexpected runner exit after a provider session is established cannot
-      // be resumed via same-run exact_checkpoint_resume when either:
-      // 1. The failure itself is non-recoverable (`scheduled-resume-continuation`
-      //    refuses `recoverable: false`), OR
-      // 2. The target is a remote plugin sandbox (`scheduled-resume-continuation`
-      //    refuses `remote_target`, and same-run resume releases the dead task
-      //    and provisions a fresh lease without a retained suspended checkpoint,
-      //    causing `checkpoint_status_unconfirmed`).
-      // Fail closed as ambiguous_state at Attempt 1 instead of scheduling a
-      // doomed Attempt 2.
-      const isPluginSandboxTarget =
-        input.runnerExecutionTarget?.kind === "remote" &&
-        input.runnerExecutionTarget.transport === "sandbox" &&
-        Boolean(input.runnerExecutionTarget.runnerTask);
-      const unresumableRunnerExitCheckpoint =
-        rawRecoveryEvidence.recoveryMode === "exact_checkpoint_resume" &&
-        initialSourceFailureCode === "native_runner_process_exited" &&
-        ((error instanceof NativeProviderTerminalFailure && !error.recoverable) || isPluginSandboxTarget);
-      const recoveryEvidence = unresumableRunnerExitCheckpoint
-        ? { ...rawRecoveryEvidence, recoveryMode: "ambiguous_state" as const }
-        : rawRecoveryEvidence;
       const adoptedRunnerUnanswered = input.runnerExecutionTarget?.kind === "remote"
         && input.restartRecovery?.kind === "reattach_remote_runner"
         && input.restartRecovery.remote.kind !== "plugin_task" && nativeRecoveryCommandUnanswered(error);
@@ -18109,6 +18109,42 @@ async function executePaperclipNativeSessionAttempt(
         attempt, now, adoptedRunnerUnanswered,
         replacing: input.restartRecovery?.kind === "reattach_remote_runner" && input.restartRecovery.replaceUnansweredRunner === true,
       });
+      // A mid-turn or reattachment failure after a provider session is established
+      // cannot be resumed via same-run exact_checkpoint_resume when either:
+      // 1. A runner exit failure itself is non-recoverable
+      //    (`scheduled-resume-continuation` refuses `recoverable: false`), OR
+      // 2. The target is a remote plugin sandbox (`scheduled-resume-continuation`
+      //    refuses `remote_target`, `reattach_remote_runner` excludes
+      //    `plugin_task` from unanswered-runner replacement, and a same-run
+      //    retry provisions a fresh lease without a retained suspended
+      //    checkpoint, causing `checkpoint_status_unconfirmed`). Keep transient
+      //    plugin-task resume authorization waits (e.g. `predecessor_not_stopped`)
+      //    and governed-wait settlement retries retryable, and preserve specific
+      //    permanent failure classifications.
+      // Fail closed as ambiguous_state instead of scheduling a doomed retry.
+      const isPluginSandboxTarget =
+        input.runnerExecutionTarget?.kind === "remote" &&
+        input.runnerExecutionTarget.transport === "sandbox" &&
+        Boolean(input.runnerExecutionTarget.runnerTask);
+      const transientPluginResumeWait =
+        classifyPluginTaskResumeRefusal(error) === "transient" &&
+        !isConfirmedStoppedUnavailablePluginCheckpoint(error);
+      const retryableDispositionCode =
+        nativeSessionFailureDisposition(1, now, initialSourceFailureCode, {
+          freshBootstrap: bootstrap !== undefined,
+        }).phase === "retryable_failure";
+      const unresumableExactCheckpoint =
+        rawRecoveryEvidence.recoveryMode === "exact_checkpoint_resume" &&
+        ((initialSourceFailureCode === "native_runner_process_exited" &&
+          error instanceof NativeProviderTerminalFailure &&
+          !error.recoverable) ||
+          (isPluginSandboxTarget &&
+            retryableDispositionCode &&
+            initialSourceFailureCode !== "native_governed_wait_settlement_pending" &&
+            !transientPluginResumeWait));
+      const recoveryEvidence = unresumableExactCheckpoint
+        ? { ...rawRecoveryEvidence, recoveryMode: "ambiguous_state" as const }
+        : rawRecoveryEvidence;
       const finalizationMissingTerminal =
         error instanceof NativeFinalizationMissingError &&
         initialSourceFailureCode === "native_session_interrupted" &&
@@ -22699,7 +22735,14 @@ async function createRunnerdBackendWithinSessionClaim(
           credentials.accountIdentity!, input.managedAiCredentialWriteback!,
           credentials.credential?.type === "auth-file" ? credentials.credential.provider : undefined));
     }
-    const taskConfiguredEnvironment = pluginTaskConfiguredEnvironment(input.runnerEnvironment);
+    const taskConfiguredEnvironment = pluginTaskConfiguredEnvironment(input.runnerEnvironment, harness);
+    if (
+      harness === "codex"
+      && Boolean(input.runnerEnvironment?.PAPERCLIP_AI_PROVIDER_URL?.trim())
+      && description.configuredEnvironmentVersion !== 1
+    ) {
+      throw new Error("Update the environment plugin to support configured environment v1 for routed Codex connections.");
+    }
     if (description.configuredEnvironmentVersion !== 1 && Object.keys(taskConfiguredEnvironment).length > 0) {
       await input.onLog?.("stderr", `[paperclip] The environment plugin does not support configured environment variables. These variables were not set: ${
         Object.keys(taskConfiguredEnvironment).sort().join(", ")}. Update the plugin to deliver them.\n`);

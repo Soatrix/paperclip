@@ -15193,6 +15193,111 @@ describe("native warm session supervision", () => {
       expect(state.execute).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      {
+        label: "unchanged-routed-codex",
+        provider: "codex" as const,
+        firstEnv: {
+          PAPERCLIP_AI_PROVIDER_URL: "https://tenant.example/api/mcp/foundry-inference/p1/openai/v1",
+          PAPERCLIP_AI_PROVIDER_KEY: "proxy-jwt-1",
+        },
+        nextEnv: {
+          PAPERCLIP_AI_PROVIDER_URL: "https://tenant.example/api/mcp/foundry-inference/p1/openai/v1",
+          PAPERCLIP_AI_PROVIDER_KEY: "proxy-jwt-1",
+        },
+        changed: false,
+      },
+      {
+        label: "rotated-provider-url",
+        provider: "codex" as const,
+        firstEnv: {
+          PAPERCLIP_AI_PROVIDER_URL: "https://tenant.example/api/mcp/foundry-inference/p1/openai/v1",
+          PAPERCLIP_AI_PROVIDER_KEY: "proxy-jwt-1",
+        },
+        nextEnv: {
+          PAPERCLIP_AI_PROVIDER_URL: "https://tenant.example/api/mcp/foundry-inference/p2/openai/v1",
+          PAPERCLIP_AI_PROVIDER_KEY: "proxy-jwt-1",
+        },
+        changed: true,
+      },
+      {
+        label: "rotated-provider-key",
+        provider: "codex" as const,
+        firstEnv: {
+          PAPERCLIP_AI_PROVIDER_URL: "https://tenant.example/api/mcp/foundry-inference/p1/openai/v1",
+          PAPERCLIP_AI_PROVIDER_KEY: "proxy-jwt-1",
+        },
+        nextEnv: {
+          PAPERCLIP_AI_PROVIDER_URL: "https://tenant.example/api/mcp/foundry-inference/p1/openai/v1",
+          PAPERCLIP_AI_PROVIDER_KEY: "proxy-jwt-2",
+        },
+        changed: true,
+      },
+      {
+        label: "rotated-opencode-proxy-token",
+        provider: "opencode" as const,
+        firstEnv: {
+          PAPERCLIP_AI_PROXY_BASE_URL: "https://tenant.example/api/internal/cloud-inference/v1",
+          PAPERCLIP_AI_PROXY_TOKEN: "pctrial_1",
+        },
+        nextEnv: {
+          PAPERCLIP_AI_PROXY_BASE_URL: "https://tenant.example/api/internal/cloud-inference/v1",
+          PAPERCLIP_AI_PROXY_TOKEN: "pctrial_2",
+        },
+        changed: true,
+      },
+      {
+        label: "rotated-opencode-proxy-url",
+        provider: "opencode" as const,
+        firstEnv: {
+          PAPERCLIP_AI_PROXY_BASE_URL: "https://tenant-a.example/api/internal/cloud-inference/v1",
+          PAPERCLIP_AI_PROXY_TOKEN: "pctrial_1",
+        },
+        nextEnv: {
+          PAPERCLIP_AI_PROXY_BASE_URL: "https://tenant-b.example/api/internal/cloud-inference/v1",
+          PAPERCLIP_AI_PROXY_TOKEN: "pctrial_1",
+        },
+        changed: true,
+      },
+    ])("retires a warm process when routed provider URL or token rotates ($label)", async ({ label, provider, firstEnv, nextEnv, changed }) => {
+      const { base } = fixture(`routed-warm-${label}`);
+      const first = provider === "opencode"
+        ? ({
+            ...base,
+            provider: { kind: "opencode", model: "paperclip/gpt-5.4", permissionMode: "deny" },
+            session: { ...base.session, driverKind: "opencode_server" },
+          } as NativeExecutionInput)
+        : base;
+      const next = { ...first, binding: { ...first.binding, runId: `routed-warm-${label}-next` } };
+      const close = vi.fn(async () => undefined);
+      const shared = { close };
+      state.execute.mockReset().mockImplementationOnce(async options => {
+        options.onSession?.(shared);
+        return result;
+      }).mockImplementationOnce(async options => {
+        expect(options.input.session.normalizedSessionId).toBe(first.session.normalizedSessionId);
+        expect(options.existingSession).toBe(changed ? undefined : shared);
+        if (changed) expect(close).toHaveBeenCalledWith({ reason: "warm native session configuration changed" });
+        else expect(close).not.toHaveBeenCalled();
+        return result;
+      });
+      await executePaperclipNativeSession({
+        db: leaseDb(first),
+        execution: first,
+        runnerInstanceId: "runner",
+        managedAiCredentialIdentity: "stable-grant-identity",
+        runnerEnvironment: firstEnv,
+      });
+      await executePaperclipNativeSession({
+        db: leaseDb(next),
+        execution: next,
+        runnerInstanceId: "runner",
+        managedAiCredentialIdentity: "stable-grant-identity",
+        runnerEnvironment: nextEnv,
+      });
+      expect(state.execute).toHaveBeenCalledTimes(2);
+    });
+
     it.each([true, false])("compares live app revisions before selecting the retained process (changed=%s)", async changed => {
       vi.stubEnv("PAPERCLIP_RUNNER_STATE_DIR", join(isolatedHome, "sessions"));
       onTestFinished(() => { vi.unstubAllEnvs(); });
@@ -19427,6 +19532,202 @@ describe("native session bounded recovery", () => {
       service.mockRestore();
     }
   });
+
+  it.each([
+    {
+      label: "mid-turn session.snapshot timeout on remote plugin sandbox target",
+      targetMode: "plugin_sandbox" as const,
+      reattach: false,
+      failure: new Error("provider_transport_failed: PRP command session.snapshot timed out"),
+      expectedFailureCode: "provider_transport_failed",
+      expectExactResumeAllowed: false,
+    },
+    {
+      label: "restart recovery session.snapshot timeout on remote plugin sandbox target",
+      targetMode: "plugin_sandbox" as const,
+      reattach: true,
+      failure: new Error(
+        "native_session_recovery_failed: HarnessCapabilityUnavailableError: read is unavailable: Error: provider_transport_failed: PRP command session.snapshot timed out (runner connected; pending ahead 0; last runner event seq 947 56s ago)",
+      ),
+      expectedFailureCode: "provider_transport_failed",
+      expectExactResumeAllowed: false,
+    },
+    {
+      label: "mid-turn provider_request_timeout on remote plugin sandbox target",
+      targetMode: "plugin_sandbox" as const,
+      reattach: false,
+      failure: new Error("provider_request_timeout: turn/start timed out"),
+      expectedFailureCode: "provider_request_timeout",
+      expectExactResumeAllowed: false,
+    },
+    {
+      label: "mid-turn session.snapshot timeout on local target",
+      targetMode: "local" as const,
+      reattach: false,
+      failure: new Error("provider_transport_failed: PRP command session.snapshot timed out"),
+      expectedFailureCode: "provider_transport_failed",
+      expectExactResumeAllowed: true,
+    },
+    {
+      label: "restart recovery session.snapshot timeout on non-plugin remote sandbox target",
+      targetMode: "remote_sandbox" as const,
+      reattach: true,
+      failure: new Error(
+        "native_session_recovery_failed: HarnessCapabilityUnavailableError: read is unavailable: Error: provider_transport_failed: PRP command session.snapshot timed out (runner connected; pending ahead 0; last runner event seq 412 84s ago)",
+      ),
+      expectedFailureCode: "provider_transport_failed",
+      expectExactResumeAllowed: true,
+      expectAdoptedRunnerUnanswered: true,
+    },
+  ])(
+    "handles mid-turn non-exit transport/protocol failures cleanly (%s)",
+    async ({
+      targetMode,
+      reattach,
+      failure,
+      expectedFailureCode,
+      expectExactResumeAllowed,
+      expectAdoptedRunnerUnanswered,
+    }) => {
+      const updates: Array<{ table: unknown; values: Record<string, unknown> }> = [];
+      state.execute.mockReset().mockRejectedValueOnce(failure);
+      state.upsertRecoveryAction.mockReset().mockResolvedValue({});
+      const priorEvent = {
+        schema: "paperclip.prp.v1",
+        eventType: "turn.started",
+        runId: execution.binding.runId,
+        normalizedSessionId: execution.session.normalizedSessionId ?? `session-${execution.binding.runId}`,
+        sourceSeq: 1,
+        turnId: "turn-1",
+        payload: { origin: "provider" },
+      } as unknown as PrpEvent;
+      const { currentNativeControllerIdentity } = await import("./native-restart-recovery.js");
+      const controller = await currentNativeControllerIdentity();
+      const db = leaseDb(
+        execution,
+        reattach
+          ? {
+              leaseOwner: "controller",
+              leaseExpiresAt: new Date(Date.now() + 60_000),
+              controllerBootId: controller.bootId,
+              controllerPid: controller.pid,
+              controllerGeneration: 2,
+              attempt: 1,
+              recoveryState: "awaiting_runner_reattach",
+              recoveryHistory: [
+                { disposition: "reattach_remote_runner", controllerGeneration: 2, providerAttempt: 1 },
+              ],
+            }
+          : {},
+        {},
+        updates,
+        { sessionCheckpoint: { providerSessionId: "provider-existing", cursor: "13" } },
+        "running",
+        [priorEvent],
+      );
+      const updateIssue = vi.fn(async () => null);
+      const service = vi
+        .spyOn(issueServiceModule, "issueService")
+        .mockReturnValue({ update: updateIssue } as unknown as ReturnType<typeof issueServiceModule.issueService>);
+      try {
+        await expect(
+          executePaperclipNativeSession({
+            db,
+            execution,
+            runnerInstanceId: "runner",
+            ...(reattach ? { leaseOwner: "controller" } : {}),
+            ...(targetMode === "plugin_sandbox"
+              ? {
+                  runnerExecutionTarget: {
+                    kind: "remote",
+                    transport: "sandbox",
+                    remoteCwd: ".",
+                    leaseId: "lease-1",
+                    runnerTask: async () => ({ kind: "status", taskId: "task-1", phase: "running", executionStopped: false }),
+                    sandboxLeaseAcquisition: { outcome: "created", providerLeaseId: "task-1" },
+                  } as never,
+                }
+              : targetMode === "remote_sandbox"
+                ? {
+                    runnerExecutionTarget: {
+                      kind: "remote",
+                      transport: "sandbox",
+                      remoteCwd: "/workspace",
+                      leaseId: "lease-1",
+                      sandboxLeaseAcquisition: { outcome: "resumed", providerLeaseId: "sandbox-1" },
+                    } as never,
+                  }
+                : {}),
+            ...(reattach
+              ? {
+                  restartRecovery: {
+                    kind: "reattach_remote_runner" as const,
+                    runId: execution.binding.runId,
+                    leaseOwner: "controller",
+                    controllerGeneration: 2,
+                    providerAttempt: 1,
+                    restartKind: "hard" as const,
+                    recoveryRequestId: null,
+                    remote:
+                      targetMode === "plugin_sandbox"
+                        ? { kind: "plugin_task" as const, leaseId: "lease-1" }
+                        : { providerLeaseId: "sandbox-1", remoteCwd: "/workspace" },
+                  },
+                }
+              : {}),
+          }),
+        ).rejects.toThrow();
+
+        if (expectExactResumeAllowed) {
+          const retryUpdate = updates.find(
+            (entry) => entry.table === nativeRunFinalizations && entry.values.phase === "retryable_failure",
+          )?.values;
+          expect(retryUpdate).toMatchObject({
+            phase: "retryable_failure",
+            failureCode: "native_session_interrupted",
+            failureDetail: {
+              recoveryMode: "exact_checkpoint_resume",
+              recoverable: true,
+              originalFailureCode: expectedFailureCode,
+              ...(expectAdoptedRunnerUnanswered ? { adoptedRunnerUnanswered: true } : {}),
+            },
+          });
+          expect(
+            updates.some((entry) => entry.table === nativeRunFinalizations && entry.values.phase === "terminal_failure"),
+          ).toBe(false);
+        } else {
+          const finalizationUpdate = updates.find(
+            (entry) => entry.table === nativeRunFinalizations && entry.values.phase === "terminal_failure",
+          )?.values;
+          expect(finalizationUpdate).toMatchObject({
+            phase: "terminal_failure",
+            failureCode: expectedFailureCode,
+            nextAttemptAt: null,
+            failureDetail: {
+              recoveryMode: "ambiguous_state",
+              recoverable: false,
+              originalFailureCode: expectedFailureCode,
+              providerSessionEstablished: true,
+              checkpointExists: true,
+            },
+          });
+          expect(finalizationUpdate?.failureDetail).not.toMatchObject({ adoptedRunnerUnanswered: true });
+          expect(
+            updates.some((entry) => entry.table === nativeRunFinalizations && entry.values.phase === "retryable_failure"),
+          ).toBe(false);
+          const runFailureUpdate = updates.find(
+            (entry) => entry.table === heartbeatRuns && entry.values.status === "failed",
+          )?.values;
+          expect(runFailureUpdate).toMatchObject({
+            status: "failed",
+            errorCode: expectedFailureCode,
+          });
+        }
+      } finally {
+        service.mockRestore();
+      }
+    },
+  );
 
   it("stops same-run retries when the execution provider proves task admission was rejected", () => {
     for (const prefix of ["", "runner_ingress_unavailable: runnerd exited unexpectedly with code 1: "]) {
