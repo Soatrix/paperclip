@@ -1,15 +1,5 @@
 import { expect, test, type APIRequestContext, type Page, type WebSocketRoute } from "@playwright/test";
 
-function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len2 = dx * dx + dy * dy;
-  if (len2 === 0) return Math.hypot(px - x1, py - y1);
-  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-}
-
 /** Read the chart's current zoom from the reporting-edges group transform. */
 async function readZoom(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -23,6 +13,18 @@ async function readZoom(page: Page): Promise<number> {
 /** Sample the in-flight flow light: screen size and screen distance to the nearest reporting line. */
 async function sampleLight(page: Page) {
   return page.evaluate(() => {
+    // Defined inside the browser callback on purpose: Playwright serializes
+    // this closure into the page, so Node-scope helpers are not visible in it
+    // (they throw ReferenceError there). Keep browser-side helpers in here.
+    function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len2 = dx * dx + dy * dy;
+      if (len2 === 0) return Math.hypot(px - x1, py - y1);
+      let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+      t = Math.max(0, Math.min(1, t));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    }
     const light = document.querySelector<SVGCircleElement>("circle.org-flow-light");
     if (!light) return null;
     const cx = Number(light.getAttribute("cx"));
