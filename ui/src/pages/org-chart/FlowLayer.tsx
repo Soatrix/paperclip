@@ -65,10 +65,18 @@ export function FlowLayer({ edges, matchingAgentIds, onPulse, demo, forceReduced
 
   const flowRef = useRef<FlowManager>(new FlowManager({ edges, now: () => performance.now() }));
   const prevEdgesRef = useRef<string | null>(null);
-  const edgesSerial = JSON.stringify(edges);
+  // Compare only the lines' geometry and endpoint ids, not the LayoutNode
+  // content. LayoutNode carries `status`, which changes on every agent.status
+  // event without moving a line; an org refetch must not wipe in-flight lights
+  // just because an agent started or stopped.
+  const edgesSerial = JSON.stringify(edges, (key, value) => {
+    if ((key === "parent" || key === "child") && value?.id) return value.id;
+    return value;
+  });
   useEffect(() => {
     // Relayout resets in-flight lights; the chart geometry changed underneath them.
-    // Rebuild only when edge content actually changed, not on identity changes from a refetch.
+    // Rebuild only when the lines actually changed, not on identity changes from
+    // a refetch (and not on status-only changes to the nodes).
     if (prevEdgesRef.current === edgesSerial) return;
     prevEdgesRef.current = edgesSerial;
     flowRef.current = new FlowManager({ edges, now: () => performance.now() });
