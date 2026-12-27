@@ -330,6 +330,9 @@ fix does not overlap the batch.
 This merge integrates upstream through `12c19ade53` (59 commits from `96ae46aa`, a real merge), bringing fork master to upstream HEAD. The batch adds the fork-renumbered migration `0586_quarantined_artifacts_issues_to_private.sql` (upstream `0582`, kept out of `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS`) and its `client.ts` `PUBLISHED_MIGRATION_HASHES` key; no retired-workflow or lock-content changes. Fork behavior is preserved where it diverges from upstream: the Docker `cloud-server-deps` Sentry optional-peer stage, `doc/observability.md` Sentry monitoring (upstream replaced it with vendor-neutral hooks the fork does not adopt), `comment_on_task` `interrupt:true` with optional `baseRevisionId` on `write_task_document`, and the `.github/workflows/sentry-contract.yml` workflow plus `server/src/__tests__/cloud-image-sentry.test.ts` file that upstream deleted but the fork retains; the fork also keeps the Sentry source modules and their wiring — `server/src/sentry.ts`, `sentry-dsn.ts`, `sentry-links.ts`, `sentry-run-failure-policy.ts`, `ui/src/lib/sentry.ts`, `ui/src/components/SentryGate.tsx`, wired into `server/src/index.ts`, the error handler, auth session, heartbeat, run-failure reporting and UI error boundaries, plus their tests — so server and browser error reporting to GlitchTip is preserved.
 This merge integrates upstream through `145a2fb29e` (50 commits from `12c19ade53`, two real merges: the task-named `df3e16b470` batch of 46 plus 2 commits that landed while the first merge was in flight, through `9f395389e5`, and 2 more that landed while it was in flight, through `145a2fb29e`), bringing fork master to upstream HEAD. Upstream's `no key update` lock-mode change in `paperclip-runner-tool-authority.ts` is merged with the fork's narrowed `heartbeatRuns` selects (fork projection, upstream lock mode); its driver/transport changes in the same batch touch no capability-catalog or migration files. The batch adds three upstream migrations — `0584_confused_jack_flag` / `0585_neat_cannonball` / `0586_yielding_sway` — renumbered to fork `0588`–`0590` (fork numbers are append-only; fork 0584-0587 hold upstream's 0580-0583): `0588` joins `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS` in `client.ts` (it builds `CREATE INDEX CONCURRENTLY`), `0589`/`0590` stay out, and their snapshots land as `meta/0588_snapshot.json`–`meta/0590_snapshot.json` patched with the fork's soft-delete columns (`archived_at`/`deleted_at` on `agents`, `companies`, `documents`, `goals`, `issues`, `routines`) copied verbatim from the fork's `0587` snapshot, so `migration-snapshot-drift.test.ts` still compares the merged schema. Upstream retired its `cloud-server-deps` Docker stage, `CLOUD_BUNDLED_SERVER_DEPS` plumbing and the docker-cache-export-policy/docker-build-stamp assertions that pin it; the fork keeps the stage as the isolated Sentry install for the hosted image (the behavior PR #120 preserved), so those hunks keep the fork side. The capability family is regenerated from the merged catalog: `generated/capability/semantic-tool-contracts.json` now carries upstream's new `create_routine_template` action (81 entries) beside the fork's optional `baseRevisionId` on `write_task_document`, the seeded eval fixture's `catalogSha256` is recomputed from the merged catalog, and `protocol/manifest.json` is rebuilt (only the seeded-fixture hash differs from upstream). Upstream's lockfile-only dependency bumps in `scripts/typecheck-sandbox-providers` (modal 0.12.1, novita-sandbox 2.1.7, cbor-x 1.6.12, tar normalized to a single 8.1.10) are not adopted — the fork's reviewed lock stands, and the fork already pins `tar` 8.1.10 for the createos plugin. `tests/runner-e2e/source-sdk-public-inputs.json` is regenerated for the merge head.
 This merge integrates upstream through `14c659c832` (2 commits from `145a2fb29e`, folded into open PR #128 while its first CI run was red) and repairs that first run's two root causes. The `145a2fb29e` resolution had left every lock-content file at fork bytes while the nested `scripts/typecheck-sandbox-providers/pnpm-lock.yaml` auto-merged into a third state matching neither side; the policy job rejected it ("do not commit … pnpm-lock.yaml") and every frozen install failed with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` (the merged `pnpm-workspace.yaml`/`patches/` state is upstream's, which the fork's pre-`#27257` lock does not describe). The repair takes upstream's exact bytes for every changed lock-content file — `pnpm-lock.yaml`, the nested provider lock, and the `tests/runner-e2e/report-lock.json`/`.patch` proof — which `lockfile-trust.mjs` admits through its upstream-merge rule (every changed lock-content blob equals the merged upstream commit `14c659c832`), and the SDK registry's `lockSha256`/`pnpm-lock.yaml` pins move to the new report-lock output via `tests/runner-e2e/source-sdk-public-inputs.mjs --write`. The provider bumps the previous passage declined are adopted with the lock they belong to; the fork's provider manifests are untouched, so the reviewed-lock concern does not apply. The same first run also failed typecheck and the UI build with `TS2307: Cannot find module './plugin-module-origins'`: upstream's orphan retirement (`c28eaa4a4a`) deleted `ui/src/lib/plugin-module-origins.ts`/`.test.ts` — dead upstream because upstream had already retired `ui/src/lib/sentry.ts` before the previous baseline — while the fork's own `ui/src/lib/sentry.ts`/`sentry.test.ts` still import them; both files are restored from fork master (unmodified since the fork added them), and a sweep of every path that commit deleted finds no other fork references. The `14c659c832` merge conflicts once, in `server/src/services/task-interruption-presentation.ts`: upstream's `AI_PROVIDER_BUDGET_EXHAUSTED_ERROR_CODE` import and its budget-exhausted projection land beside the fork's `captureTaskInterruptionFailure` routing, with a Soatrix comment marking the fork's reporter substitution.
+
+This PR's post-QA repair on the open integration PR (Soatrix/paperclip#128): the upstream merge (12c19ade53 → 14c659c832) had dropped the fork's org-chart flow-lights feature, which upstream's tree does not contain. FlowLayer.tsx, flow.ts, FlowLayer.test.tsx, flow.test.ts, flow-lights.stories.tsx and motion-tokens.css are restored byte-identical to fork master (2c0874c5d4, PR #127 "Draw org chart flow lights on reporting lines"), and OrgChart.tsx, server/src/realtime/org-flow-hint.ts, server/src/realtime/live-events-ws.ts and ui/src/lib/page-visibility.ts now match fork master exactly, so this integration deletes or modifies nothing from fork master. The fork-specific recovery fix is kept: server/src/services/recovery/assigned-work-sweep.ts excludes `fresh_continuation_limit_reached` marker holds from the no-replay reconciliation-hold scan (loadFacts and listSuspects, `IS DISTINCT FROM`) so only holds whose person-owned fresh-continuation check hit the unattended-work limit are excluded; every other resolved no-replay reconciliation hold stays a person's wait (protects assigned-work-invariant.test.ts / unattended-work-stress.test.ts). Upstream does not touch this file in-range. Baseline remains 14c659c832 (upstream HEAD integrated by this PR); upstream commits after it belong to the next chain.
+
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
@@ -581,6 +584,33 @@ writing one here.
   `activity.logged` branches of `server/src/realtime/live-events-ws.ts`
   (local_implicit and signed-in). No new event type, endpoint, migration or
   polling. Tests: `server/src/__tests__/org-flow-hint.test.ts`.
+
+### Org chart flow lights (UI)
+- The org chart draws the hint on its reporting lines
+  (`ui/src/pages/org-chart/flow.ts`, `ui/src/pages/org-chart/FlowLayer.tsx`,
+  mounted only inside the edges `<g>` of `ui/src/pages/OrgChart.tsx`, so the
+  production chart is untouched): `out` is colour 1 as a solid dot, `back`
+  colour 2 as a ring, travelling 1–2 s along the right-angle line (reversed
+  when going up), climbing to the nearest common manager and back down for
+  cross-team routes, and pulsing both cards' borders for agents in separate
+  trees (no new line). A running agent tints its line up to its manager with a
+  faint colour 2. Limits: at most 12 lights moving and 24 waiting (oldest
+  dropped), same from/to/kind deduped within 2 s, no backlog replay, no
+  animation loop while idle, everything cleared when the tab is hidden.
+  Reduced motion flashes the route line colour then fades instead of
+  travelling lights. Lights on filtered-out lines are dimmed; the drawing
+  layer is aria-hidden and never intercepts clicks; an on-chart legend
+  (`FlowLegend`) names both colours and the running tint as real text with
+  the dot/ring shapes shown. Colours, sizes and durations come from the
+  `--org-flow-*` motion tokens (`ui/src/motion-tokens.css`); no red error
+  colour. Dev-only demo beside the `?orgTasks=demo` pattern: `?orgFlow=demo`
+  scripts the sequence on the real chart and `?orgFlow=demo-reduced` forces
+  the reduced-motion variant (`pickDemoHints` in flow.ts chooses the pairs
+  from the live chart edges);
+  `ui/storybook/stories/agents/flow-lights.stories.tsx` shows the same (both
+  colours, cross-team route, separate trees, reduced motion). Tests:
+  `ui/src/pages/org-chart/flow.test.ts`,
+  `ui/src/pages/org-chart/FlowLayer.test.tsx`.
 ### Tool gateway
 - Test-fixture MCP tools (`mcp-remote-fixture`, `mcp-stdio-fixture`) are hidden
   from agents unless explicitly enabled with `PAPERCLIP_ENABLE_TOOL_FIXTURES=true`
@@ -804,6 +834,8 @@ tests/runner-e2e/workflow-security.test.ts
 tests/runner-e2e/workflow-target.test.ts
 server/src/services/gateway-pricing.test.ts
 scripts/nextcloud/nextcloud.test.mjs
+ui/src/pages/org-chart/FlowLayer.test.tsx
+ui/src/pages/org-chart/flow.test.ts
 ```
 
 ## Guarded fork tests
@@ -912,4 +944,6 @@ server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parke
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: stops the run and continues with the comment (earlier queued messages=%s)
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: refuses a second agent interrupt during the cooldown without posting, then allows it
 ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused textarea and its keystrokes until the mounted editor is ready
+ui/src/pages/org-chart/flow.test.ts :: FlowManager route computation
+ui/src/pages/org-chart/FlowLayer.test.tsx :: renders a ring for a back hint and pulses separate trees without a line
 ```
