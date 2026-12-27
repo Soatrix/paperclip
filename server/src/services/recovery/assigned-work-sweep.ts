@@ -455,12 +455,23 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
       // Resolved reconciliation holds that still block dispatch: the same
       // predicate the execution gate checks before admitting a queued run.
       // While one matches, a continuation wake can only be refused again.
+      // Except a hold whose fresh-continuation check is person-owned at the
+      // unattended-work limit (nextCheckAt null): upstream's settlement
+      // leaves it resolved with replay=blocked, and this sweep is what turns
+      // that limit decision into the active hold a person waits on, so it
+      // must stay visible here instead of being classed as a person's wait.
       database.select({ issueId: issueRecoveryActions.sourceIssueId })
         .from(issueRecoveryActions)
         .where(and(
           eq(issueRecoveryActions.companyId, companyId),
           inArray(issueRecoveryActions.sourceIssueId, ids),
           effectiveReconciliationHoldPredicate(),
+          // `IS DISTINCT FROM` treats a missing `freshContinuationCheck` as not
+          // equal, so only a hold whose person-owned check actually hit the
+          // unattended-work limit is excluded. A resolved no-replay hold with no
+          // such check (e.g. legacy_execution_requires_reconciliation, replay
+          // blocked) stays a person's wait instead of an `unknown_block` repair.
+          sql`${issueRecoveryActions.evidence}->'freshContinuationCheck'->>'reason' IS DISTINCT FROM 'fresh_continuation_limit_reached'`,
         )),
     ]);
 
@@ -780,7 +791,12 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
       sql`(not exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
         and issue_recovery_actions.source_issue_id = ${issues.id}
         and issue_recovery_actions.status = 'resolved'
-        and ${effectiveReconciliationHoldPredicate()})
+        and ${effectiveReconciliationHoldPredicate()}
+        -- Upstream's unattended-work-limit settlement leaves such a hold
+        -- resolved with replay=blocked and a person-owned fresh-continuation
+        -- check; this sweep owns turning it into the active hold a person
+        -- waits on, so it must not hide the task from the suspect list.
+        and issue_recovery_actions.evidence->'freshContinuationCheck'->>'reason' IS DISTINCT FROM 'fresh_continuation_limit_reached')
         or exists (select 1 from issue_recovery_actions where issue_recovery_actions.company_id = ${issues.companyId}
         and issue_recovery_actions.source_issue_id = ${issues.id}
         and issue_recovery_actions.status in ('active', 'escalated')))`,
