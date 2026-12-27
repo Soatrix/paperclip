@@ -564,21 +564,62 @@ writing one here.
 ### Realtime / live events
 - Live `activity.logged` events carry an optional org flow hint
   (`server/src/realtime/org-flow-hint.ts`): `{ orgFlow: { kind, fromAgentId,
-  toAgentId } }` with kind `out` when a task moves from its creating agent to
-  another agent, `back` when it is assigned back to its creator or an assignee
-  moves their own task to `in_review`, `done` or `blocked`, and `{}`
-  when there is no flow to report. Computed only after task authorization, from
-  the task row's assignee/creator/parent/conversationAgentId plus the event
-  performer (actorId) and _previous/changes only as a change gate; agent chat
-  (conversationAgentId), person/system-created tasks without a creating agent,
-  same-agent ends, and unrelated edits yield no hint. Comments hint by
-  commenter role: `out` from the requester to the assignee, `back` from the
-  assignee to the requester, and nothing for a third-party commenter. Read at
-  most two indexed lookups per delivery via sharedDeliveryRead; a failed lookup
-  returns `{}` and never blocks or drops the event. Wired into both
-  `activity.logged` branches of `server/src/realtime/live-events-ws.ts`
-  (local_implicit and signed-in). No new event type, endpoint, migration or
-  polling. Tests: `server/src/__tests__/org-flow-hint.test.ts`.
+  toAgentId } }`, or `{}` when there is no flow to report. A hint is emitted
+  only when the event's actor is an agent (`payload.actorType === "agent"`):
+  changes by people, routines and the system produce no hint. Recognised
+  actions are `issue.created`, `issue.child_created`, `issue.updated`,
+  `issue.comment_added` and the board (headless) names `board.task.assigned`,
+  `board.task.created`, `board.task.completed`, `board.task.blocked`,
+  `board.comment.posted`; the board details do not carry assignees, so every
+  end reads the task row. Creation flows from the requester (the creating
+  agent, else the parent task's assignee) to the assignee — a task with no
+  assignee gives no hint — `back` when the assignee is the creating agent.
+  Reassignment (`issue.updated`, gated on the details showing assignee or
+  status really changed) always flows `out` from the agent who made the change
+  (the event's actorId) to the new assignee, never from the previous assignee,
+  including when the new assignee is the creator. `board.task.assigned` is
+  accepted: assigning a task that had no assignee gives no hint, otherwise
+  `out` from the actor to the task row's assignee. The assignee moving their
+  own task to `in_review`, `done` or `blocked` (`issue.updated`,
+  `board.task.completed`, `board.task.blocked`) flows `back` to the requester.
+  Comments hint by commenter role: `out` from the requester to the assignee,
+  `back` from the assignee to the requester, and nothing for a third-party
+  commenter. Agent chat (conversationAgentId), same-agent ends, missing ids
+  and unrelated edits yield no hint; the parent fallback fills only a missing
+  requester, never a missing assignee. Computed only after task
+  authorization. Read at most two indexed lookups per delivery via
+  sharedDeliveryRead; a failed lookup returns `{}` and never blocks or drops
+  the event. Wired into both `activity.logged` branches of
+  `server/src/realtime/live-events-ws.ts` (local_implicit and signed-in). No
+  new event type, endpoint, migration or polling. Tests:
+  `server/src/__tests__/org-flow-hint.test.ts`.
+
+### Org chart flow lights (UI)
+- The org chart draws the hint on its reporting lines
+  (`ui/src/pages/org-chart/flow.ts`, `ui/src/pages/org-chart/FlowLayer.tsx`,
+  mounted only inside the edges `<g>` of `ui/src/pages/OrgChart.tsx`, so the
+  production chart is untouched): `out` is colour 1 as a solid dot, `back`
+  colour 2 as a ring, travelling 1–2 s along the right-angle line (reversed
+  when going up), climbing to the nearest common manager and back down for
+  cross-team routes, and pulsing both cards' borders for agents in separate
+  trees (no new line). A running agent tints its line up to its manager with a
+  faint colour 2. Limits: at most 12 lights moving and 24 waiting (oldest
+  dropped), same from/to/kind deduped within 2 s, no backlog replay, no
+  animation loop while idle, everything cleared when the tab is hidden.
+  Reduced motion flashes the route line colour then fades instead of
+  travelling lights. Lights on filtered-out lines are dimmed; the drawing
+  layer is aria-hidden and never intercepts clicks; an on-chart legend
+  (`FlowLegend`) names both colours and the running tint as real text with
+  the dot/ring shapes shown. Colours, sizes and durations come from the
+  `--org-flow-*` motion tokens (`ui/src/motion-tokens.css`); no red error
+  colour. Dev-only demo beside the `?orgTasks=demo` pattern: `?orgFlow=demo`
+  scripts the sequence on the real chart and `?orgFlow=demo-reduced` forces
+  the reduced-motion variant (`pickDemoHints` in flow.ts chooses the pairs
+  from the live chart edges);
+  `ui/storybook/stories/agents/flow-lights.stories.tsx` shows the same (both
+  colours, cross-team route, separate trees, reduced motion). Tests:
+  `ui/src/pages/org-chart/flow.test.ts`,
+  `ui/src/pages/org-chart/FlowLayer.test.tsx`.
 ### Tool gateway
 - Test-fixture MCP tools (`mcp-remote-fixture`, `mcp-stdio-fixture`) are hidden
   from agents unless explicitly enabled with `PAPERCLIP_ENABLE_TOOL_FIXTURES=true`
@@ -802,6 +843,8 @@ tests/runner-e2e/workflow-security.test.ts
 tests/runner-e2e/workflow-target.test.ts
 server/src/services/gateway-pricing.test.ts
 scripts/nextcloud/nextcloud.test.mjs
+ui/src/pages/org-chart/FlowLayer.test.tsx
+ui/src/pages/org-chart/flow.test.ts
 ```
 
 ## Guarded fork tests
@@ -910,4 +953,6 @@ server/src/modules/run-dispatch/domain/policy.test.ts :: does not cancel a parke
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: stops the run and continues with the comment (earlier queued messages=%s)
 server/src/__tests__/agent-comment-interrupt-routes.test.ts :: refuses a second agent interrupt during the cooldown without posting, then allows it
 ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused textarea and its keystrokes until the mounted editor is ready
+ui/src/pages/org-chart/flow.test.ts :: FlowManager route computation
+ui/src/pages/org-chart/FlowLayer.test.tsx :: renders a ring for a back hint and pulses separate trees without a line
 ```

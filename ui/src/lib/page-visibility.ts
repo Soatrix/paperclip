@@ -79,8 +79,14 @@ function detach() {
 export function subscribePageVisibility(listener: () => void): () => void {
   listeners.add(listener);
   attach();
-  // Re-sync in case state changed between last recompute and subscription.
-  cached = getPageVisibility();
+  // Re-sync in case state changed between last recompute and subscription. Only
+  // replace `cached` when the state actually changed: `getPageVisibility()`
+  // returns a fresh object even when nothing changed, so unconditionally
+  // reassigning here hands `useSyncExternalStore` a different snapshot
+  // reference after subscribing, which triggers a tear-check re-render on
+  // mount. Keeping the reference stable avoids that extra render.
+  const next = getPageVisibility();
+  if (!sameState(next, cached)) cached = next;
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) detach();
