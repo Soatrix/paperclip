@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
-import * as React from "react";
-import { act, createRoot } from "react-dom/client";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { Agent, OrgNode } from "@/api/agents";
-import { CompanyContext } from "@/context/CompanyContext";
-import { BreadcrumbContext } from "@/context/BreadcrumbContext";
+import type { Agent } from "@paperclipai/shared";
+import type { OrgNode } from "@/api/agents";
 import { ToastProvider } from "@/context/ToastContext";
 import { useCompanyLiveEvent } from "@/context/LiveUpdatesProvider";
-import { OrgChart } from "./OrgChart";
+import { OrgChart } from "../OrgChart";
 
 // FlowLayer subscribes to the shared socket through this hook; mock it so the
 // test can deliver a realistic activity.logged event into the real FlowLayer
@@ -17,10 +16,19 @@ vi.mock("@/context/LiveUpdatesProvider", () => ({
   useCompanyLiveEvent: vi.fn(),
 }));
 
+// OrgChart reads company/breadcrumb state through hooks; mock them so the test
+// renders the chart without providers that would fetch company list data.
+vi.mock("@/context/CompanyContext", () => ({
+  useCompany: vi.fn(() => companyValue as never),
+}));
+vi.mock("@/context/BreadcrumbContext", () => ({
+  useBreadcrumbs: vi.fn(() => breadcrumbValue as never),
+}));
+
 // The chart navigates on card clicks; stub the router so the test only
 // exercises the chart and its pulse wiring.
 vi.mock("@/lib/router", () => ({
-  Link: ({ to, children }: { to: string; children?: React.ReactNode }) => (
+  Link: ({ to, children }: { to: string; children?: ReactNode }) => (
     <a href={to}>{children}</a>
   ),
   Navigate: () => null,
@@ -43,6 +51,7 @@ const rafs: Array<(t: number) => void> = [];
 
 beforeEach(() => {
   rafs.length = 0;
+  vi.useFakeTimers();
   vi.stubGlobal("requestAnimationFrame", (cb: (t: number) => void) => {
     rafs.push(cb);
     return 0 as unknown as number;
@@ -51,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   mockUseCompanyLiveEvent.mockClear();
 });
@@ -103,15 +113,11 @@ function renderOrgChart(orgTree: OrgNode[], agents: Agent[]) {
   const root = createRoot(container);
   act(() => {
     root.render(
-      <CompanyContext.Provider value={companyValue}>
-        <BreadcrumbContext.Provider value={breadcrumbValue}>
-          <ToastProvider>
-            <QueryClientProvider client={queryClient}>
-              <OrgChart orgTree={orgTree} agents={agents} embedded controlsContainer={controlsContainer} />
-            </QueryClientProvider>
-          </ToastProvider>
-        </BreadcrumbContext.Provider>
-      </CompanyContext.Provider>
+      <ToastProvider>
+        <QueryClientProvider client={queryClient}>
+          <OrgChart orgTree={orgTree} agents={agents} embedded controlsContainer={controlsContainer} />
+        </QueryClientProvider>
+      </ToastProvider>
     );
   });
   // Flush the animation frames FlowLayer schedules on mount so the first
@@ -150,8 +156,9 @@ it("pulses both cards of separate-tree agents on an out hint, then clears", () =
 
   // --org-flow-pulse-duration (1400ms, the fallback when the CSS token is not
   // loaded in the test environment) after the pulse the class clears from both cards.
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+  // Advance fake timers instead of waiting on the real clock (policy limit: 1000 ms).
+  act(() => {
+    vi.advanceTimersByTime(1500);
   });
   expect(pulsedCards(container)).toHaveLength(0);
   unmount();
