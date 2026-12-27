@@ -158,14 +158,14 @@ export async function orgFlowHint(
     const previous = asRecord(details?._previous);
     const changes = asRecord(details?.changes);
     const changesAssignee = changes ? changesPair(changes, "assigneeAgentId") : { from: null, to: null };
-    const prevAssignee = recordString(previous, "assigneeAgentId") ?? changesAssignee.from;
-    const nextAssignee = changesAssignee.to ?? task.assigneeAgentId ?? null;
-
-    if (prevAssignee && nextAssignee && prevAssignee !== nextAssignee) {
-      // Reassignment: out from the agent who made the change to the new assignee,
-      // never from the previous assignee.
+    // An assignment counts only when the event's own details show the assignee
+    // changing (including null -> assigned). A status-only update on an already
+    // assigned task must never count as an assignment; do not fall back to the
+    // task row's current assignee.
+    const assigneeChanged = changesAssignee.to !== null && changesAssignee.to !== changesAssignee.from;
+    if (performerId && assigneeChanged) {
       fromAgentId = performerId;
-      toAgentId = nextAssignee;
+      toAgentId = changesAssignee.to;
       kind = "out";
     } else if (
       performerId

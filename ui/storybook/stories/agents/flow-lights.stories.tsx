@@ -93,7 +93,7 @@ function DemoLiveEvents({ hints, loopMs, children }: DemoLiveEventsProps) {
 }
 
 function FlowLightsChart({ forceReducedMotion = false }: { forceReducedMotion?: boolean }) {
-  const [pulsedAgentIds, setPulsedAgentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [pulsedAgentIds, setPulsedAgentIds] = useState<Map<string, "out" | "back">>(new Map());
   const pulseTimeoutsRef = useRef<number[]>([]);
   useEffect(() => {
     const timeouts = pulseTimeoutsRef.current;
@@ -101,16 +101,16 @@ function FlowLightsChart({ forceReducedMotion = false }: { forceReducedMotion?: 
       for (const timeout of timeouts) window.clearTimeout(timeout);
     };
   }, []);
-  const handlePulse = useCallback((agentIds: string[]) => {
+  const handlePulse = useCallback((agentIds: string[], kind: "out" | "back") => {
     setPulsedAgentIds((previous) => {
-      const next = new Set(previous);
-      for (const id of agentIds) next.add(id);
+      const next = new Map(previous);
+      for (const id of agentIds) next.set(id, kind);
       return next;
     });
     for (const id of agentIds) {
       pulseTimeoutsRef.current.push(window.setTimeout(() => {
         setPulsedAgentIds((previous) => {
-          const next = new Set(previous);
+          const next = new Map(previous);
           next.delete(id);
           return next;
         });
@@ -151,7 +151,8 @@ function FlowLightsChart({ forceReducedMotion = false }: { forceReducedMotion?: 
           <div
             key={node.id}
             className="org-chart-agent-card absolute flex items-center justify-center rounded-lg border border-border bg-background text-sm"
-            data-org-flow-pulse={pulsedAgentIds.has(node.id) || undefined}
+            data-org-flow-pulse={pulsedAgentIds.has(node.id) ? "" : undefined}
+            data-org-flow-pulse-kind={pulsedAgentIds.get(node.id) || undefined}
             style={{ left: node.x, top: node.y, width: CARD_W, height: CARD_H }}
           >
             {node.name}

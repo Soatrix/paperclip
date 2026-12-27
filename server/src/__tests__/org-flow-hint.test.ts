@@ -81,7 +81,7 @@ describe("orgFlowHint", () => {
     expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-c", toAgentId: "agent-a" } });
   });
 
-  it("returns nothing when a task is assigned to someone but had no previous assignee", async () => {
+  it("emits out on first-time assignment (null -> assigned)", async () => {
     const taskRow = {
       id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
       createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
@@ -90,6 +90,16 @@ describe("orgFlowHint", () => {
     const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", {
       changes: { assigneeAgentId: { from: null, to: "agent-b" } },
     }, "agent-c"));
+    expect(result).toEqual({ orgFlow: { kind: "out", fromAgentId: "agent-c", toAgentId: "agent-b" } });
+  });
+
+  it("returns nothing for an unrelated update to an assigned task", async () => {
+    const taskRow = {
+      id: issueId, companyId, assigneeAgentId: "agent-b", assigneeUserId: null,
+      createdByAgentId: "agent-a", createdByUserId: null, conversationAgentId: null, parentId: null, status: "backlog",
+    };
+    const db = makeDb(taskRow);
+    const result = await orgFlowHint(db, companyId, issueEvent("issue.updated", { changes: { description: { from: "x", to: "y" } } }, "agent-c"));
     expect(result).toEqual({});
   });
 

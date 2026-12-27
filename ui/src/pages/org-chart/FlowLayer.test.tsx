@@ -19,9 +19,10 @@ const route = (
   parentId: string,
   childId: string,
   points: { x: number; y: number }[],
+  status = "running",
 ): ReportingRoute => ({
-  parent: { id: parentId } as never,
-  child: { id: childId } as never,
+  parent: { id: parentId, status } as never,
+  child: { id: childId, status } as never,
   points,
   path: "",
 });
@@ -107,7 +108,7 @@ it("renders a ring for a back hint and pulses separate trees without a line", ()
   flushFrame();
 
   expect(container.querySelector("circle.org-flow-light")).toBeNull();
-  expect(onPulse).toHaveBeenCalledWith(["mgr-a", "mgr-b"]);
+  expect(onPulse).toHaveBeenCalledWith(["mgr-a", "mgr-b"], "back");
   unmount();
 });
 
@@ -155,7 +156,7 @@ it("under reduced motion flashes the route line instead of a travelling light", 
   // Separate trees still pulse both card borders, without a line.
   deliver({ kind: "back", fromAgentId: "ceo", toAgentId: "stranger" });
   flushFrame();
-  expect(onPulse).toHaveBeenCalledWith(["ceo", "stranger"]);
+  expect(onPulse).toHaveBeenCalledWith(["ceo", "stranger"], "back");
 
   // The flash is gone after --org-flow-flash-duration (900ms).
   now += 1000;
@@ -188,5 +189,67 @@ it("does not render a light when the event carries no org flow hint", () => {
   expect(container.querySelector("circle.org-flow-light")).toBeNull();
   expect(container.querySelector("path.org-flow-flash")).toBeNull();
   expect(onPulse).not.toHaveBeenCalled();
+  unmount();
+});
+
+it("pulses with the 'out' kind for out hints on separate trees", () => {
+  const onPulse = vi.fn();
+  const { container, unmount } = renderFlowLayer({
+    edges: [
+      route("ceo-a", "mgr-a", [p(100, 100), p(160, 100)]),
+      route("ceo-b", "mgr-b", [p(500, 100), p(560, 100)]),
+    ],
+    onPulse,
+  });
+
+  deliver({ kind: "out", fromAgentId: "mgr-a", toAgentId: "mgr-b" });
+  flushFrame();
+
+  expect(container.querySelector("circle.org-flow-light")).toBeNull();
+  expect(onPulse).toHaveBeenCalledWith(["mgr-a", "mgr-b"], "out");
+  unmount();
+});
+
+it("does not re-pulse the same agents on subsequent frames", () => {
+  const onPulse = vi.fn();
+  const { container, unmount } = renderFlowLayer({
+    edges: [
+      route("ceo-a", "mgr-a", [p(100, 100), p(160, 100)]),
+      route("ceo-b", "mgr-b", [p(500, 100), p(560, 100)]),
+    ],
+    onPulse,
+  });
+
+  deliver({ kind: "back", fromAgentId: "mgr-a", toAgentId: "mgr-b" });
+  flushFrame();
+  expect(onPulse).toHaveBeenCalledTimes(1);
+
+  // A second frame with no new hints should not re-pulse.
+  flushFrame();
+  expect(onPulse).toHaveBeenCalledTimes(1);
+  unmount();
+});
+
+it("keeps a moving light when an org refetch changes only node status", () => {
+  const edgesRunning = [route("ceo", "mgr", [p(0, 0), p(100, 0)], "running")];
+  const edgesIdle = [route("ceo", "mgr", [p(0, 0), p(100, 0)], "idle")];
+
+  const { container, root, unmount } = renderFlowLayer({
+    edges: edgesRunning,
+  });
+
+  // A light is in flight on the line.
+  deliver({ kind: "out", fromAgentId: "ceo", toAgentId: "mgr" });
+  flushFrame();
+  expect(container.querySelector("circle.org-flow-light")).not.toBeNull();
+
+  // LiveUpdatesProvider refetches the org tree on agent.status: same lines,
+  // new LayoutNode objects whose status changed. The light must survive.
+  act(() => {
+    root.render(<FlowLayer edges={edgesIdle} />);
+  });
+  flushFrame();
+
+  expect(container.querySelector("circle.org-flow-light")).not.toBeNull();
   unmount();
 });
