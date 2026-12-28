@@ -3526,6 +3526,14 @@ const ACPX_CAPACITY_CAP_RE =
 const ACPX_TRANSPORT_STALL_RE =
   /(?:response[\s_-]?stalled|stalled[\s_-]?mid[\s_-]?stream|mid[\s_-]?stream[\s_-]?stall|(?:stream|response|turn)[\s_-]?stalled|stream[\s_-]?(?:stall|idle)|idle[\s_-]?timeout|no ping ack|stalled ping|transport[\s_-]?(?:stall|lost|closed|reset)|connection[\s_-]?reset|connection[\s_-]?dropped|connection[\s_-]?closed?\b|econnreset|socket hang ?up|premature[\s_-]?(?:close|end)|unexpected end of (?:stream|json|data|input)|stream[\s_-]?(?:closed|ended)[\s_-]?(?:unexpectedly|prematurely)|\bgoaway\b)/i;
 
+// Cloudflare 524 / origin_response_timeout / proxy read timeout / gateway
+// timeout from the inference gateway: the turn timed out upstream while the
+// provider may still process it on a later attempt. Matches the transport
+// stall subclass (#11257) so the server's bounded transient-retry ladder arms
+// instead of reporting "Couldn't finish this attempt."
+const ACPX_CLOUDFLARE_GATEWAY_TIMEOUT_RE =
+  /\b524\b|\borigin_response_timeout\b|proxy\s+read\s+timeout|gateway\s+timeout|524\s+gateway\s+time-?out|cloudflare\s+524/i;
+
 const GENERIC_TERMINAL_SESSION_FAILURE_TITLE_RE =
   /^(?:The model provider reported an error\.|Claude Agent encountered an internal error\.|ACP agent reported a terminal [a-z_]+ failure\.)$/i;
 
@@ -3585,6 +3593,7 @@ export function classifyAcpxTurnFailureErrorFamily(
   // Checked first so a cap message can never be relabelled, even if it also
   // carries a stall-ish word.
   if (ACPX_CAPACITY_CAP_RE.test(haystack)) return null;
+  if (ACPX_CLOUDFLARE_GATEWAY_TIMEOUT_RE.test(haystack)) return "transient_upstream";
   if (ACPX_TRANSPORT_STALL_RE.test(haystack)) return "transient_upstream";
   return null;
 }
