@@ -114,9 +114,19 @@ function reportCrash(error: Error, req: Request, reportToSentry = true): void {
   const tc = getTelemetryClient();
   if (tc) trackErrorHandlerCrash(tc, { errorCode: error.name });
   if (reportToSentry) {
+    const diagnostics = oauthProviderFailureReportDiagnostics(error);
     if (req.actor?.type === "agent" && req.actor.runId && req.actor.companyId && req.actor.agentId) {
-      captureException(error, { runId: req.actor.runId, companyId: req.actor.companyId, agentId: req.actor.agentId });
-    } else captureException(error);
+      captureException(error, {
+        runId: req.actor.runId,
+        companyId: req.actor.companyId,
+        agentId: req.actor.agentId,
+        ...diagnostics,
+      });
+    } else if (diagnostics) {
+      captureException(error, diagnostics);
+    } else {
+      captureException(error);
+    }
   }
 }
 

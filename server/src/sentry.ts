@@ -81,12 +81,13 @@ import { checkExactPeerVersions } from "./peer-version-check.js";
 import {
   getRegisteredServerErrorReporter,
   guardExternalReporterResult,
+  type ServerErrorCaptureReference,
   type ServerRunFailureEvent,
   type ServerTaskInterruptionFailureEvent,
 } from "./error-reporter.js";
 import { resolveSentryDsns } from "./sentry-dsn.js";
 import { readRunFailureReportingMode } from "./sentry-run-failure-policy.js";
-import { addSentryRunLinks, type SentryRunReference } from "./sentry-links.js";
+import { addSentryRunLinks } from "./sentry-links.js";
 import { addDynamicImportProvenance, type ProvenanceHint } from "./sentry-dynamic-import-provenance.js";
 import { redactSensitiveText } from "./redaction.js";
 import { redactCredentialQueryParameters, stripSecretBearingUrlParts } from "./credential-names.js";
@@ -143,7 +144,7 @@ export const sentryReady: Promise<void> = externalReporterAtLoad
  * never opens (the backend DSN resolves to `null`), or when bootstrap
  * failed. Never throws — observability must not change control flow.
  */
-export function captureException(error: unknown, reference?: SentryRunReference): void {
+export function captureException(error: unknown, reference?: ServerErrorCaptureReference): void {
   const external = getRegisteredServerErrorReporter();
   if (external) {
     try {
@@ -162,6 +163,8 @@ export function captureException(error: unknown, reference?: SentryRunReference)
       ...(reference.companyId ? { company_id: reference.companyId } : {}),
       ...(reference.agentId ? { agent_id: reference.agentId } : {}),
     } : {};
+    const referenceTags = reference?.tags ?? {};
+    const referenceContexts = reference?.contexts ?? {};
     const storageFailure = storageFailureDiagnosticsFor(error);
     const lockTimeout = directoryMergeLockTimeoutDiagnosticsFor(error);
     const oauthProviderFailure = oauthProviderFailureDiagnosticsFor(error);
@@ -170,8 +173,8 @@ export function captureException(error: unknown, reference?: SentryRunReference)
       const exception = new Error(error.message);
       exception.stack = error.stack;
       sentryHandle.captureException(exception, {
-        tags: { ...tags, error_code: "adapter_stop_unconfirmed" },
-        contexts: { adapter_stop: { ...error.diagnostics } },
+        tags: { ...tags, ...referenceTags, error_code: "adapter_stop_unconfirmed" },
+        contexts: { ...referenceContexts, adapter_stop: { ...error.diagnostics } },
         fingerprint: ["{{ default }}"],
       });
     } else if (error instanceof SecretSensitiveRequestError) {
@@ -181,6 +184,7 @@ export function captureException(error: unknown, reference?: SentryRunReference)
       sentryHandle.captureException(error, {
         tags: {
           ...tags,
+          ...referenceTags,
           secret_route_family: diagnostics.routeFamily,
           http_method: diagnostics.method,
           http_status: String(diagnostics.status),
@@ -188,29 +192,33 @@ export function captureException(error: unknown, reference?: SentryRunReference)
           ...(diagnostics.errnoCode ? { errno_code: diagnostics.errnoCode } : {}),
           ...(diagnostics.databaseErrorCode ? { db_error_code: diagnostics.databaseErrorCode } : {}),
         },
-        contexts: { secret_sensitive_request: { ...diagnostics, originFrames: [...diagnostics.originFrames] } },
+        contexts: {
+          ...referenceContexts,
+          secret_sensitive_request: { ...diagnostics, originFrames: [...diagnostics.originFrames] },
+        },
         fingerprint: ["{{ default }}"],
       });
     } else if (storageFailure) {
       // The original error keeps its default grouping; only the normalized
       // record is added, never the provider's request or response.
       sentryHandle.captureException(error, {
-        tags: { ...tags, storage_operation: storageFailure.operation, storage_error_code: storageFailure.errorCode },
-        contexts: { storage_failure: { ...storageFailure } },
+        tags: { ...tags, ...referenceTags, storage_operation: storageFailure.operation, storage_error_code: storageFailure.errorCode },
+        contexts: { ...referenceContexts, storage_failure: { ...storageFailure } },
         fingerprint: ["{{ default }}"],
       });
     } else if (lockTimeout) {
       // Holder evidence distinguishes contention from a stuck owner. The
       // allowlisted record omits the owner's process id.
       sentryHandle.captureException(error, {
-        tags: { ...tags, error_code: "workspace_restore_lock_timeout" },
-        contexts: { directory_merge_lock: { ...lockTimeout } },
+        tags: { ...tags, ...referenceTags, error_code: "workspace_restore_lock_timeout" },
+        contexts: { ...referenceContexts, directory_merge_lock: { ...lockTimeout } },
         fingerprint: ["{{ default }}"],
       });
     } else if (oauthProviderFailure) {
       sentryHandle.captureException(error, {
         tags: {
           ...tags,
+          ...referenceTags,
           oauth_operation: oauthProviderFailure.operation,
           oauth_provider_status: String(oauthProviderFailure.httpStatus),
           ...(oauthProviderFailure.providerError ? { oauth_provider_error: oauthProviderFailure.providerError } : {}),
@@ -218,11 +226,18 @@ export function captureException(error: unknown, reference?: SentryRunReference)
           ...(oauthProviderFailure.responseContentType ? { oauth_provider_content_type: oauthProviderFailure.responseContentType } : {}),
           ...(oauthProviderFailure.connector ? { oauth_connector: oauthProviderFailure.connector } : {}),
         },
-        contexts: { oauth_provider_failure: { ...oauthProviderFailure } },
+        contexts: {
+          ...referenceContexts,
+          oauth_provider_failure: { ...oauthProviderFailure },
+        },
         fingerprint: ["{{ default }}"],
       });
     } else if (reference) {
-      sentryHandle.captureException(error, { tags, contexts: {}, fingerprint: ["{{ default }}"] });
+      sentryHandle.captureException(error, {
+        tags: { ...tags, ...referenceTags },
+        contexts: { ...referenceContexts },
+        fingerprint: ["{{ default }}"],
+      });
     } else {
       sentryHandle.captureException(error);
     }
