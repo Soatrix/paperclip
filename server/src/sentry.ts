@@ -160,12 +160,16 @@ export function captureException(error: unknown, reference?: ServerErrorCaptureR
   try {
     // `reference` may carry only `tags`/`contexts` (no run links); run-link
     // fields `companyId`/`agentId` exist solely on `ServerErrorRunReference`,
-    // so narrow before reading them.
+    // so narrow before reading them. `run_id` is emitted whenever the
+    // reference carries a `runId`, even without `companyId`/`agentId`.
     const runReference = reference && ("companyId" in reference) ? reference : undefined;
-    const tags = runReference ? {
-      run_id: runReference.runId,
-      ...(runReference.companyId ? { company_id: runReference.companyId } : {}),
-      ...(runReference.agentId ? { agent_id: runReference.agentId } : {}),
+    const runId = reference?.runId;
+    const tags = runReference || runId ? {
+      ...(runId ? { run_id: runId } : {}),
+      ...(runReference ? {
+        ...(runReference.companyId ? { company_id: runReference.companyId } : {}),
+        ...(runReference.agentId ? { agent_id: runReference.agentId } : {}),
+      } : {}),
     } : {};
     const referenceTags = reference?.tags ?? {};
     const referenceContexts = reference?.contexts ?? {};
