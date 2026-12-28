@@ -158,10 +158,14 @@ export function captureException(error: unknown, reference?: ServerErrorCaptureR
   }
   if (!sentryHandle) return;
   try {
-    const tags = reference ? {
-      run_id: reference.runId,
-      ...(reference.companyId ? { company_id: reference.companyId } : {}),
-      ...(reference.agentId ? { agent_id: reference.agentId } : {}),
+    // `reference` may carry only `tags`/`contexts` (no run links); run-link
+    // fields `companyId`/`agentId` exist solely on `ServerErrorRunReference`,
+    // so narrow before reading them.
+    const runReference = reference && ("companyId" in reference) ? reference : undefined;
+    const tags = runReference ? {
+      run_id: runReference.runId,
+      ...(runReference.companyId ? { company_id: runReference.companyId } : {}),
+      ...(runReference.agentId ? { agent_id: runReference.agentId } : {}),
     } : {};
     const referenceTags = reference?.tags ?? {};
     const referenceContexts = reference?.contexts ?? {};
