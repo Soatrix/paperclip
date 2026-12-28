@@ -9633,6 +9633,31 @@ describe("classifyAcpxTurnFailureErrorFamily", () => {
     ).toBeNull();
   });
 
+  it("tags Cloudflare 524 / origin_response_timeout / gateway timeout as transient_upstream", () => {
+    // Cloudflare 524 (origin_response_timeout) from the inference gateway timed
+    // out upstream but may succeed on a later attempt, so it must arm the
+    // bounded transient-retry ladder instead of being reported as terminal.
+    for (const message of [
+      "API Error: 524 ... origin_response_timeout ... retryable: true",
+      "API Error: 524 Gateway Time-out: origin_response_timeout",
+      "origin_response_timeout: upstream response time exceeded",
+      "proxy read timeout while waiting for upstream response",
+      "gateway timeout after 30s",
+      "Cloudflare 524: origin_response_timeout",
+    ]) {
+      expect(classifyAcpxTurnFailureErrorFamily({ message })).toBe("transient_upstream");
+    }
+  });
+
+  it("keeps the capacity guard winning over a 524 message that also carries cap wording", () => {
+    // A cap message vetoes everything, even if it happens to mention 524.
+    expect(
+      classifyAcpxTurnFailureErrorFamily({
+        message: "You've hit your session limit (524). resets 11pm",
+      }),
+    ).toBeNull();
+  });
+
   it("reads typed AIR terminalSessionFailure title/details when the turn error message is generic", () => {
     expect(
       classifyAcpxTurnFailureErrorFamily(
