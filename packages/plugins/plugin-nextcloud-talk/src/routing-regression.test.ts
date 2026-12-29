@@ -186,6 +186,8 @@ describe("Talk multi-recipient routing regression (offline)", () => {
       kiraRun.end({ eventType: "done", message: "TALK-RESULT: OPEN" });
       const paigeRun = bridge.started.find(run => run.agent === "a2")!;
       paigeRun.end({ eventType: "done", message: "TALK-RESULT: OPEN" });
+      const alexRun = bridge.started.find(run => run.agent === "a3")!;
+      alexRun.end({ eventType: "done", message: "TALK-RESULT: OPEN" });
       await bridge.settle();
       expect(bridge.started.map(run => run.agent).sort()).toEqual(["a1", "a2", "a3"]);
       expect(bridge.tasks).toHaveLength(3);
