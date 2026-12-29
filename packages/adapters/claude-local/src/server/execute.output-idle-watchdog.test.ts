@@ -91,7 +91,22 @@ setTimeout(() => process.exit(0), 8000);
     expect(result.errorCode).toBe("claude_output_idle");
     expect(result.errorFamily).toBe("transient_upstream");
     expect(result.clearSession).toBe(false);
-    expect(result.errorMessage).toContain("no stdout/stderr output");
+    expect(result.errorMessage).toContain("no model or tool progress");
+  });
+
+  it("stops discovery and diagnostic noise without model progress", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paperclip-output-idle-"));
+    const command = makeCli(dir, `
+setInterval(() => {
+  process.stderr.write("retrying\\n");
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "tool_gateway.discovery" }) + "\\n");
+}, 150);
+setTimeout(() => process.exit(0), 8000);
+`);
+    const result = await execute(buildContext({ command, outputIdleTimeoutSec: 1 }));
+    expect(result.errorCode).toBe("claude_output_idle");
+    expect(result.errorFamily).toBe("transient_upstream");
+    expect(result.clearSession).toBe(false);
   });
 
   it("does not stop the CLI while it keeps writing output", async () => {
