@@ -138,8 +138,8 @@ function setup(config: Record<string, unknown> | null = {}) {
 }
 
 const kira = { "mention-user1": user("agent-kira") };
-const paige = { "mention-user1": user("agent-paige") };
-const alex = { "mention-user1": user("agent-alex") };
+const paige = { "mention-user2": user("agent-paige") };
+const alex = { "mention-user3": user("agent-alex") };
 const everyone = { "mention-call1": { type: "call", id: "room1", name: "Office" }};
 
 /** Ends every in-progress run with the given result, in started order. */
@@ -174,6 +174,26 @@ describe("Talk multi-recipient routing regression (offline)", () => {
       // alex is named directly and also in the room group, deduplicated to a single wake.
       expect(bridge.started.map(run => run.agent).sort()).toEqual(["a1", "a2", "a3"]);
       expect(bridge.tasks).toHaveLength(3);
+    });
+
+    it("keeps a distinct obligation for each directly named recipient when a room member answers first", async () => {
+      const bridge = setup({ groups: { room1: ["dan", "agent-kira", "agent-paige", "agent-alex"] } });
+      // Room mention plus two direct mentions: kira and paige are named directly, alex is reached
+      // through the room group. Every named recipient must keep a distinct obligation even though
+      // kira answers first.
+      await bridge.send({ id: "1", mentions: { ...everyone, ...kira, ...paige } });
+      const kiraRun = bridge.started.find(run => run.agent === "a1")!;
+      kiraRun.end({ eventType: "done", message: "TALK-RESULT: OPEN" });
+      const paigeRun = bridge.started.find(run => run.agent === "a2")!;
+      paigeRun.end({ eventType: "done", message: "TALK-RESULT: OPEN" });
+      await bridge.settle();
+      expect(bridge.started.map(run => run.agent).sort()).toEqual(["a1", "a2", "a3"]);
+      expect(bridge.tasks).toHaveLength(3);
+      const owners = new Set(bridge.tasks.map(task => task.assigneeAgentId));
+      expect(owners).toEqual(new Set(["a1", "a2", "a3"]));
+      const byOwner = Object.groupBy(bridge.tasks, task => task.assigneeAgentId);
+      expect(byOwner["a1"]).toHaveLength(1);
+      expect(byOwner["a2"]).toHaveLength(1);
     });
   });
 
