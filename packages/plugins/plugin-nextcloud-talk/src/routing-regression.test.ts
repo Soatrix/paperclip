@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { InvocationScopeDeniedError, type PluginContext } from "@paperclipai/plugin-sdk";
+import { InvocationScopeDeniedError, type AgentSessionEvent, type PluginContext } from "@paperclipai/plugin-sdk";
 import { followUpId } from "./followup.js";
 import { createTalkBridge } from "./worker.js";
 
@@ -145,7 +145,7 @@ const everyone = { "mention-call1": { type: "call", id: "room1", name: "Office" 
 /** Ends every in-progress run with the given result, in started order. */
 type RunEnd = { eventType: string; message?: string | null; payload?: unknown };
 async function endAll(bridge: ReturnType<typeof setup>, result: RunEnd) {
-  for (const run of bridge.started.slice()) run.end(result);
+  for (const run of bridge.started.slice()) run.end(result as Partial<AgentSessionEvent>);
   await bridge.settle();
 }
 
@@ -191,9 +191,8 @@ describe("Talk multi-recipient routing regression (offline)", () => {
       expect(bridge.tasks).toHaveLength(3);
       const owners = new Set(bridge.tasks.map(task => task.assigneeAgentId));
       expect(owners).toEqual(new Set(["a1", "a2", "a3"]));
-      const byOwner = Object.groupBy(bridge.tasks, task => task.assigneeAgentId);
-      expect(byOwner["a1"]).toHaveLength(1);
-      expect(byOwner["a2"]).toHaveLength(1);
+      expect(bridge.tasks.filter(task => task.assigneeAgentId === "a1")).toHaveLength(1);
+      expect(bridge.tasks.filter(task => task.assigneeAgentId === "a2")).toHaveLength(1);
     });
   });
 
