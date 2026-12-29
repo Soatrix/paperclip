@@ -1,3 +1,4 @@
+import { runDiagnostics } from "./run-diagnostics.js";
 import { z } from "zod";
 import { mcpAgentModelConfig } from "./agent-config.js";
 import {
@@ -63,6 +64,7 @@ const mcpFinishSchemaBlockItem = z.union([
 ]);
 
 export const expandedMcpCapabilities: Capability[] = [
+  ...runDiagnostics,
   {
     name: "paperclip_update_task", write: true, destructive: true,
     description: "Edit a task's title, description, priority, project, parent, dependencies, assignment or status as the connected person. Assignment/status changes may schedule agents and spend configured budget. Review decisions must be made in Paperclip. Reuse requestId on retries.",
