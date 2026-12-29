@@ -254,7 +254,20 @@ export function createTalkBridge(ctx: PluginContext) {
     try {
       // The tasks themselves are the record of what exists, so this also holds after a restart.
       const existing = await ctx.issues.list({ companyId: settings.companyId, originKind: `plugin:${ctx.manifest.id}`, originId, limit: 1 });
-      if (existing.length) return false;
+      if (existing.length) {
+        // The plugin may have restarted between task creation and wake acknowledgement.
+        // Re-establish the wake so the open follow-up task is not orphaned. requestWakeup is
+        // idempotent per originId (`talk:${originId}`), so re-requesting here cannot create
+        // duplicate work, and no new task is created.
+        const task = existing[0];
+        if (task.status !== "done" && task.status !== "cancelled") {
+          await answer(settings, message, {
+            reply: linkTasks(followUpNotice(agent, task.identifier ?? "a Paperclip task"), task.identifier ?? "", process.env.PAPERCLIP_PUBLIC_URL),
+          });
+          await ctx.issues.requestWakeup(task.id, settings.companyId, { reason: "nextcloud_talk_follow_up", idempotencyKey: `talk:${originId}` });
+        }
+        return false;
+      }
       const task = await ctx.issues.create({
         companyId: settings.companyId,
         ...followUpTask(message, reply, talkRun.turn > 0),
