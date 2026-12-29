@@ -664,6 +664,37 @@ describe("claude_local rate limit provider failure evidence", () => {
     expect(retryNotBefore).toBeLessThanOrEqual(Date.now() + 65 * 60_000);
   });
 
+  it("retries bare router cooldowns on both CLI paths instead of blocking configuration", async () => {
+    const message = "No deployments available for selected model, Try again in 150 seconds. "
+      + "All deployments for selected model are in cooldown.";
+    for (const proc of [
+      { stdout: jsonl(init, failure(message)) },
+      { stdout: "", stderr: message },
+      { stdout: jsonl(init, failure("Model not found", 429)) },
+      { stdout: jsonl(init, failure("Model not found. " + message)) },
+    ]) {
+      const start = Date.now();
+      const outcome = await runCase(proc);
+      expect(outcome.errorCode).toBe("claude_transient_upstream");
+      const data = outcome.resultJson as Record<string, unknown>;
+      expect(data.errorFamily).toBe("transient_upstream");
+      expect(data.providerFailure).toMatchObject({
+        category: "rate_limit",
+        retryability: "transient",
+        retryAt: data.retryNotBefore,
+      });
+      const retry = Date.parse(data.retryNotBefore as string);
+      expect(retry).toBeGreaterThanOrEqual(start + 160_000);
+      expect(retry).toBeLessThanOrEqual(Date.now() + 160_000);
+    }
+  });
+
+  it("keeps an actual 404 on the configuration path", async () => {
+    const outcome = await runCase({ stdout: jsonl(init, failure("Model not found", 404)) });
+    expect(outcome.errorCode).toBe("model_not_found");
+    expect((outcome.resultJson as Record<string, unknown>).providerFailure).toBeUndefined();
+  });
+
   it("reports the router's stated retry window for an all-deployments-cooling-down refusal", async () => {
     const startedAt = Date.now();
     const outcome = await runCase({ stdout: jsonl(init, failure(ROUTER_COOLDOWN_429, 429)) });
