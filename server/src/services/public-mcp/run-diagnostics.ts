@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { McpApiError, company, object, pathId, rows, type Capability } from "./contracts.js";
+import { McpApiError, company, object, pathId, rows, type ApiDispatch, type Capability } from "./contracts.js";
 
 const limit = z.number().int().min(1).max(50).default(20);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 100).default(0);
@@ -14,7 +14,26 @@ const safeNumber = (v: unknown) => typeof v === "number" && Number.isSafeInteger
 const date = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;
 const id = (v: unknown) => z.uuid().safeParse(v).data ?? null;
 
-function summary(value: unknown, companyId: string) {
+/** Resolve the model alias from an agent's configuration.
+ * The model alias lives on the agent (`adapter_config.model`), never on a
+ * heartbeat run, so each run needs one agent-config lookup. Fail-closed: an
+ * agent the connected principal cannot read yields no model rather than
+ * failing the whole diagnostic page. `model` is not a secret and is safe to
+ * expose across the public read-only boundary.
+ */
+async function agentModelAlias(p: Parameters<ApiDispatch>[0], api: ApiDispatch, agentId: string | null): Promise<string | null> {
+  if (!agentId) return null;
+  try {
+    const config = await api(p, "GET", "/agents/" + pathId(agentId) + "/configuration");
+    const adapterConfig = object(object(config).adapterConfig);
+    const model = adapterConfig.model;
+    return typeof model === "string" ? model : null;
+  } catch {
+    return null;
+  }
+}
+
+function summary(value: unknown, companyId: string, model: string | null = null) {
   const r = object(value);
   if (r.companyId !== companyId || !id(r.id) || r.redacted) throw new McpApiError(404);
   const usage = object(r.usageJson);
@@ -22,7 +41,7 @@ function summary(value: unknown, companyId: string) {
   const finishedAt = date(r.finishedAt);
   const elapsed = startedAt && finishedAt ? Date.parse(finishedAt) - Date.parse(startedAt) : null;
   return {
-    id: id(r.id), taskId: id(r.issueId), agentId: id(r.agentId),
+    id: id(r.id), taskId: id(r.issueId), agentId: id(r.agentId), model,
     status: z.enum(statuses).safeParse(r.status).data ?? "other",
     createdAt: date(r.createdAt), startedAt, finishedAt, durationMs: safeNumber(r.durationMs) ?? safeNumber(elapsed),
     exitCode: safeNumber(r.exitCode),
@@ -51,10 +70,13 @@ export const runDiagnostics: Capability[] = [
       const query = new URLSearchParams({ summary: "true", limit: String(a.limit), offset: String(a.offset) });
       if (a.agentId) query.set("agentId", String(a.agentId));
       const page = rows(await api(p, "GET", "/companies/" + pathId(companyId) + "/heartbeat-runs?" + query));
-      const runs = page.filter(row => !object(row).redacted).map(row => summary(row, companyId))
+      let runs = page.filter(row => !object(row).redacted).map(row => summary(row, companyId))
         .filter(r => (!a.taskId || r.taskId === a.taskId) && (!a.agentId || r.agentId === a.agentId)
           && (!a.status || r.status === a.status)
           && (!a.since || (r.createdAt && Date.parse(r.createdAt) >= Date.parse(String(a.since)))));
+      // Resolve the model alias per surviving run. One agent-config lookup per
+      // run (N+1), fail-closed across the authorization boundary.
+      runs = await Promise.all(runs.map(async (r) => ({ ...r, model: await agentModelAlias(p, api, r.agentId) })));
       return { runs, nextOffset: page.length === a.limit ? Number(a.offset) + page.length : null };
     },
   },
@@ -66,6 +88,7 @@ export const runDiagnostics: Capability[] = [
       const base = "/heartbeat-runs/" + pathId(a.runId);
       const run = summary(await api(p, "GET", base), p.grant.companyId);
       if (run.id !== a.runId) throw new McpApiError(404);
+      const model = await agentModelAlias(p, api, run.agentId);
       const query = new URLSearchParams({ afterSeq: String(a.afterSeq), limit: String(a.limit) });
       const page = rows(await api(p, "GET", base + "/events?" + query));
       const events = page.map(value => {
@@ -76,7 +99,7 @@ export const runDiagnostics: Capability[] = [
         return { seq: safeNumber(e.seq), createdAt: date(e.createdAt),
           eventType: kinds.find(kind => kind === e.eventType) ?? "other" };
       });
-      return { run, events, nextAfterSeq: events.length === a.limit ? events.at(-1)?.seq ?? null : null };
+      return { run: { ...run, model }, events, nextAfterSeq: events.length === a.limit ? events.at(-1)?.seq ?? null : null };
     },
   },
 ];
