@@ -12,11 +12,11 @@ const run = { companyId, id: runId, issueId: taskId, agentId, status: "failed", 
   startedAt: "2026-01-02T00:00:00Z", finishedAt: "2026-01-02T00:01:00Z", error: "private",
   usageJson: { inputTokens: 15, secret: "private" }, contextSnapshot: { token: "private" } };
 
-async function call(name: string, args: Record<string, unknown>, api: ApiDispatch) {
+async function call<T extends Record<string, unknown>>(name: string, args: Record<string, unknown>, api: ApiDispatch): Promise<T> {
   const tool = runDiagnostics.find(t => t.name === name)!;
   assert.ok(!tool.write && !tool.configure);
   const principal = { grant: { companyId } } as Parameters<ApiDispatch>[0];
-  return tool.run(principal, tool.schema.parse({ companyId, ...args }), api, "");
+  return tool.run(principal, tool.schema.parse({ companyId, ...args }), api, "") as unknown as T;
 }
 
 it("retains the page cursor when the page contains only hidden or unrelated runs", async () => {
@@ -58,7 +58,7 @@ it("exposes no model when the agent configuration is not readable", async () => 
 });
 
 it("exposes the model alias per surviving run on the list page", async () => {
-  const page = await call("paperclip_list_runs", { taskId, offset: 0, limit: 5 }, async (_, method, path) => {
+  const page = await call<{ runs: { taskId: string; model: string | null }[]; nextOffset: number | null }>("paperclip_list_runs", { taskId, offset: 0, limit: 5 }, async (_, method, path) => {
     assert.equal(method, "GET");
     if (path === "/issues/" + taskId) return { id: taskId, companyId };
     if (path === "/companies/" + companyId + "/heartbeat-runs?summary=true&limit=5&offset=0") {
