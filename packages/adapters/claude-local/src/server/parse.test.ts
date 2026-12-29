@@ -11,6 +11,7 @@ import {
   isClaudeContextWindowExhaustedText,
   isClaudeProviderQuotaError,
   isClaudeTransientUpstreamError,
+  isClaudeRateLimitUpstreamError,
   isClaudePoisonedPreviousMessageIdError,
   isClaudeRefusalResult,
   isClaudeUnknownSessionError,
@@ -347,6 +348,36 @@ describe("claudeNimDegradedRetryNotBefore", () => {
 describe("claudeRouterCooldownRetryNotBefore", () => {
   const routerCooldown =
     "API Error: 429 {\"error\":{\"message\":\"litellm.RouterRateLimitError: No deployments available for selected model, Try again in 150 seconds. All deployments for selected model are in cooldown. Passed model=soatrix-reasoning. pre-call-checks=False, cooldown_list=['906e7a03-be43-4fbb-8aac-3211bfe4b9ef', '32d81b5b-8735-4ea2-be7b-053e2a719dc1']\"}}";
+
+  const bare = "No deployments available for selected model, Try again in 150 seconds. "
+    + "All deployments for selected model are in cooldown. Passed model=example. pre-call-checks=False, cooldown_list=[]";
+
+  it("classifies a router cooldown without an HTTP prefix and preserves the reset", () => {
+    for (const input of [{ errorMessage: bare }, { stderr: bare }, { parsed: { is_error: true, result: bare } }]) {
+      expect(isClaudeTransientUpstreamError(input)).toBe(true);
+      expect(isClaudeRateLimitUpstreamError(input)).toBe(true);
+      expect(claudeRouterCooldownRetryNotBefore(input, new Date(0))?.getTime()).toBe(160_000);
+    }
+  });
+
+  it("uses a structured 429 even if the CLI displays a model error", () => {
+    const input = { parsed: { is_error: true, api_error_status: 429, result: "Model not found" } };
+    expect(isClaudeTransientUpstreamError(input)).toBe(true);
+    expect(isClaudeRateLimitUpstreamError(input)).toBe(true);
+    expect(isClaudeModelNotFoundError(input)).toBe(false);
+    expect(claudeRateLimitRetryNotBefore(input, new Date(0))?.getTime()).toBe(160_000);
+  });
+
+  it("keeps genuine model failures and quoted tool output out of cooldown recovery", () => {
+    const input = {
+      parsed: { is_error: true, api_error_status: 404, result: "Model not found" },
+      stdout: JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: bare }] } }),
+    };
+    expect(isClaudeTransientUpstreamError(input)).toBe(false);
+    expect(isClaudeRateLimitUpstreamError(input)).toBe(false);
+    expect(isClaudeModelNotFoundError(input)).toBe(true);
+    expect(claudeRouterCooldownRetryNotBefore(input)).toBeNull();
+  });
 
   // The refusal states the wait until the soonest deployment cooldown expires,
   // so the retry waits that window (plus a small pad) instead of re-parking on

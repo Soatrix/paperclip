@@ -78,6 +78,14 @@ export function claudeNimDegradedRetryNotBefore(
 const CLAUDE_ROUTER_COOLDOWN_RE =
   /(?:no deployments available for selected model|all deployments (?:for|of) (?:the )?(?:selected|requested) model (?:are|is) (?:currently )?in cooldown)/i;
 const CLAUDE_ROUTER_RETRY_WINDOW_RE = /try again in\s+(\d+)\s*seconds?/i;
+// The CLI can keep the HTTP status only in the result, or return just the
+// router's diagnostic. A status on the terminal result takes precedence.
+function hasRouterLimit(parsed: Record<string, unknown> | null, providerText: string): boolean {
+  const status = claudeResultHttpStatus(parsed);
+  if (status !== null) return status === 429;
+  return CLAUDE_ROUTER_COOLDOWN_RE.test(providerText);
+}
+
 /** The router's own default deployment cooldown, used when the refusal names no window. */
 export const CLAUDE_ROUTER_COOLDOWN_DEFAULT_WINDOW_MS = 60_000;
 /** The pad added to a stated window, so the retry does not race its expiry. */
@@ -138,7 +146,7 @@ export function claudeRateLimitRetryNotBefore(
   now = new Date(),
 ): Date | null {
   const haystack = buildClaudeTransientHaystack(input);
-  if (!CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack)) return null;
+  if (!CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack) && claudeResultHttpStatus(input.parsed ?? null) !== 429) return null;
   const seconds = haystack.match(CLAUDE_RATE_LIMIT_RETRY_WINDOW_RE)?.[1];
   const parsed = seconds !== undefined ? Number.parseInt(seconds, 10) : Number.NaN;
   const windowMs = Number.isInteger(parsed) && parsed > 0 ? parsed * 1000 : CLAUDE_WINDOWLESS_RATE_LIMIT_COOLDOWN_MS;
@@ -446,7 +454,8 @@ export function isClaudeModelNotFoundError(input: {
     parsed ? asString(parsed.result, "") : "",
     ...(parsed ? extractClaudeErrorMessages(parsed) : []),
   ];
-  return messages.some((message) => CLAUDE_MODEL_NOT_FOUND_RE.test(message));
+  return messages.some((message) => CLAUDE_MODEL_NOT_FOUND_RE.test(message))
+    && !hasRouterLimit(parsed, buildClaudeTransientHaystack(input));
 }
 
 export function isClaudeMaxTurnsResult(parsed: Record<string, unknown> | null | undefined): boolean {
@@ -769,9 +778,8 @@ export function isClaudeTransientUpstreamError(input: {
   if (loginMeta.requiresLogin) return false;
 
   const haystack = buildClaudeTransientHaystack(input);
-  if (!haystack) return false;
   if (isClaudeProviderQuotaError(input)) return false;
-  return CLAUDE_TRANSIENT_UPSTREAM_RE.test(haystack) || isNvidiaNimDegradedError(haystack);
+  return hasRouterLimit(parsed, haystack) || CLAUDE_TRANSIENT_UPSTREAM_RE.test(haystack) || isNvidiaNimDegradedError(haystack);
 }
 
 export function isClaudeRateLimitUpstreamError(input: {
@@ -793,9 +801,8 @@ export function isClaudeRateLimitUpstreamError(input: {
   if (loginMeta.requiresLogin) return false;
 
   const haystack = buildClaudeTransientHaystack(input);
-  if (!haystack) return false;
   if (isClaudeProviderQuotaError(input)) return false;
-  return CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack) || isNvidiaNimDegradedError(haystack);
+  return hasRouterLimit(parsed, haystack) || CLAUDE_RATE_LIMIT_UPSTREAM_RE.test(haystack) || isNvidiaNimDegradedError(haystack);
 }
 
 export function isClaudeProviderQuotaError(input: {
