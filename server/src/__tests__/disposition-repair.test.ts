@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll, afterEach, afterAll } from "vitest";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { ISSUE_RECOVERY_ACTION_KINDS } from "@paperclipai/shared";
 import { classifyContinuationFailure, recoveryService } from "../services/recovery/service.ts";
@@ -171,8 +171,8 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
   let db: ReturnType<typeof createDb>;
 
   beforeAll(async () => {
-    if (!support.external) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-disposition-repair-");
-    db = createDb(support.external ?? tempDb!.connectionString);
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-disposition-repair-");
+    db = createDb(tempDb.connectionString);
   }, 30_000);
 
   afterEach(async () => {

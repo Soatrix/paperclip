@@ -11923,6 +11923,29 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       // A child may target another project. Parent workspace identity is only
       // valid inside the parent's project, so do not forward it across that
       // boundary; create() then resolves the target project's own workspaces.
+
+      // A child created with blockParentUntilDone becomes a hold marker on
+      // the parent: the blocker must carry an owner or a scheduled wake so
+      // the parent can never be stranded by an ownerless, dateless child
+      // (SOA-1679 / R2). Give the child the creating actor as its owner when
+      // no assignee is specified; otherwise schedule a monitor so it stays
+      // wakeable.
+      if (
+        blockParentUntilDone &&
+        !issueData.assigneeAgentId &&
+        !issueData.assigneeUserId
+      ) {
+        if (actorAgentId) {
+          issueData = { ...issueData, assigneeAgentId: actorAgentId };
+        } else if (actorUserId) {
+          issueData = { ...issueData, assigneeUserId: actorUserId };
+        } else {
+          issueData = {
+            ...issueData,
+            monitorNextCheckAt: new Date(Date.now() + 60_000_000),
+          };
+        }
+      }
       const childProjectId = issueData.projectId ?? parent.projectId;
       const childInheritsParentProject = childProjectId === parent.projectId;
       const isolatedWorkspacesEnabled = (
