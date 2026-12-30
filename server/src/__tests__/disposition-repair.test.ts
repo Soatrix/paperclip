@@ -11,6 +11,7 @@ import {
 } from "../services/recovery/disposition-repair.ts";
 import { issueService } from "../services/issues.js";
 import {
+  activityLog,
   agents,
   companies,
   createDb,
@@ -177,6 +178,10 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
 
   afterEach(async () => {
     await db.delete(issueRelations);
+    // activity_log carries FKs to runs/agents/companies; delete it first so the
+    // entity teardown below never trips a foreign-key violation and leaves
+    // stale company rows behind for the next test.
+    await db.delete(activityLog);
     await db.delete(heartbeatRuns);
     await db.delete(issues);
     await db.delete(agents);
@@ -191,7 +196,8 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
   async function seedCompanyAndAgent() {
     const companyId = crypto.randomUUID();
     const agentId = crypto.randomUUID();
-    await db.insert(companies).values({ id: companyId, name: "Test Co", issuePrefix: "TC" });
+    const issuePrefix = `TC${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    await db.insert(companies).values({ id: companyId, name: "Test Co", issuePrefix });
     await db.insert(agents).values({
       id: agentId,
       companyId,
