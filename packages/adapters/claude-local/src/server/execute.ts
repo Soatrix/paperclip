@@ -139,6 +139,9 @@ const executeClaudeAcp = createClaudeAcpExecutor();
 // 900s keeps reclaiming a genuinely dead stream well before the wall-clock
 // timeout while leaving healthy thinking turns alone.
 export const DEFAULT_OUTPUT_IDLE_TIMEOUT_SEC = 900;
+// A silent stream gives no reset time. Give the upstream a recovery window
+// before the scheduler tries the same request again.
+const OUTPUT_IDLE_RETRY_DELAY_MS = 150_000;
 // Poll granularity for the idle check. A tool_progress heartbeat or any CLI
 // output resets the idle clock.
 const OUTPUT_IDLE_WATCHDOG_INTERVAL_MS = 1_000;
@@ -1236,7 +1239,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         await accountingLog.flush();
 
         const parsedStream = parseClaudeStreamJson(proc.stdout);
-        const parsed = parsedStream.resultJson ?? parseJson(proc.stdout);
+        // One init or discovery frame is valid JSON, but is not a terminal
+        // result. Preserve a real result that raced the watchdog.
+        const parsed = parsedStream.resultJson ?? (outputIdleStopped ? null : parseJson(proc.stdout));
         return { proc, parsedStream, parsed, outputIdleStopped, toolLoopStop };
       } finally {
         if (outputIdleInterval) clearInterval(outputIdleInterval);
@@ -1345,7 +1350,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           stderr: proc.stderr,
           errorMessage: fallbackErrorMessage,
         });
-        const transientRetryNotBefore = providerQuota || transientUpstream
+        const providerRetryNotBefore = providerQuota || transientUpstream
           ? (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore ?? claudeNimDegradedRetryNotBefore({
               parsed: null,
               stdout: proc.stdout,
@@ -1385,6 +1390,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           : outputIdleStopped
           ? "claude_output_idle"
           : null;
+        const transientRetryNotBefore = errorCode === "claude_output_idle"
+          ? new Date(Math.max(Date.now() + OUTPUT_IDLE_RETRY_DELAY_MS,
+              (reportedRetryNotBefore ?? routerCooldownRetryNotBefore ?? rateLimitRetryNotBefore)?.getTime() ?? 0))
+          : providerRetryNotBefore;
         const errorFamily = toolLoopStop
           ? null
           : providerQuota
