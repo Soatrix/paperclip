@@ -2408,9 +2408,12 @@ describe("progress stall detection live wiring", () => {
     });
 
     // A "long" message makes the fake turn produce turn/started and then go
-    // silent: no tool dispatch, no stream output, no completion.
+    // silent: no tool dispatch, no stream output, no completion. The message
+    // must not contain "progress" or the fake transport would dispatch a
+    // report_progress tool call, which would hold the stall deadline open via
+    // an in-flight tool and mask the no-progress stall.
     const turn = session.sendMessage(
-      "a long turn that never produces durable progress",
+      "a long turn that never produces output",
     );
     // Let turn/started propagate and arm the per-turn detector (real timers).
     await realDelay(100);
