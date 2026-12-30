@@ -90,6 +90,12 @@ describeEmbeddedPostgres("issue create deduplication routes", () => {
   it("persists create-time blocker links and returns them in the created issue", async () => {
     const companyId = await seedCompany();
     const blocker = await seedParent(companyId);
+    // A hold marker that blocks another issue must carry an owner or a monitor
+    // with a future nextCheckAt (R2: orphaned hold markers are rejected).
+    await db
+      .update(issues)
+      .set({ monitorNextCheckAt: new Date(Date.now() + 60_000_000) })
+      .where(eq(issues.id, blocker.id));
     const app = createApp();
 
     const created = await request(app)

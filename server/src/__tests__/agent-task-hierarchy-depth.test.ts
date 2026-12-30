@@ -153,13 +153,14 @@ describeEmbeddedPostgres("agent task hierarchy depth", () => {
   });
 
   it("blocks the requester, not the root, when a flattened child should block its parent", async () => {
-    const { companyId } = await seedCompany();
+    const { companyId, agentId } = await seedCompany();
     const { rootId, childId } = await seedTree(companyId);
 
     const { issue, parentBlockerAdded } = await issueService(db).createChild(childId, {
       title: "Blocking follow-up",
       blockParentUntilDone: true,
       expectedParentId: rootId,
+      assigneeAgentId: agentId,
     });
 
     expect(issue.parentId).toBe(rootId);

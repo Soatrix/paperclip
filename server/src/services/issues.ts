@@ -9301,7 +9301,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
             ORDER BY ${issues.id}
             FOR UPDATE`,
       );
-      const relatedIssues = await dbOrTx
+      const relatedIssues = (await dbOrTx
         .select({
           id: issues.id,
           assigneeAgentId: issues.assigneeAgentId,
@@ -9311,7 +9311,12 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
         .from(issues)
         .where(
           and(eq(issues.companyId, companyId), inArray(issues.id, deduped)),
-        );
+        )) as Array<{
+        id: string;
+        assigneeAgentId: string | null;
+        assigneeUserId: string | null;
+        monitorNextCheckAt: Date | null;
+      }>;
       if (relatedIssues.length !== deduped.length) {
         throw unprocessable(
           "Blocked-by issues must belong to the same company",
