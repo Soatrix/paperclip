@@ -271,6 +271,28 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
     ).resolves.toBeDefined();
   });
 
+  it("R2: open sub-task child blocker without owner ⇒ accepted (dependency wait, not a hold marker)", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = await seedIssue(companyId, agentId);
+    issueCounter += 1;
+    const childId = crypto.randomUUID();
+    await db.insert(issues).values({
+      id: childId,
+      companyId,
+      parentId: issueId,
+      title: "Open sub-task dependency",
+      status: "todo",
+      priority: "medium",
+      issueNumber: issueCounter,
+      identifier: `TC-${issueCounter}`,
+    });
+
+    const svc = issueService(db);
+    await expect(
+      svc.update(issueId, { blockedByIssueIds: [childId] }, db),
+    ).resolves.toBeDefined();
+  });
+
   it("R4: null-assignee issue ⇒ escalated to board, not silently dropped", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const issueId = await seedIssue(companyId); // no assignee at all

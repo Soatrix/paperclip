@@ -9307,6 +9307,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
           assigneeAgentId: issues.assigneeAgentId,
           assigneeUserId: issues.assigneeUserId,
           monitorNextCheckAt: issues.monitorNextCheckAt,
+          parentId: issues.parentId,
         })
         .from(issues)
         .where(
@@ -9316,6 +9317,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
         assigneeAgentId: string | null;
         assigneeUserId: string | null;
         monitorNextCheckAt: Date | null;
+        parentId: string | null;
       }>;
       if (relatedIssues.length !== deduped.length) {
         throw unprocessable(
@@ -9347,9 +9349,15 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       // Ownerless, dateless, monitorless holds can never be woken and strand
       // every issue that depends on them (SOA-1679 class). Reject at creation;
       // existing orphans are surfaced to the board once by the recovery sweep.
+      //
+      // A direct sub-task child of the blocked issue is a dependency wait, not a
+      // hold marker: the parent's owner drives the sub-task, so it does not need
+      // its own owner, monitor, or wake date. Only a separate issue used as a
+      // blocker is a hold marker and must be wakeable.
       const now = new Date();
       const orphaned = newBlockers.filter(
         (blocker) =>
+          blocker.parentId !== issueId &&
           !blocker.assigneeAgentId &&
           !blocker.assigneeUserId &&
           !(blocker.monitorNextCheckAt && blocker.monitorNextCheckAt.getTime() > now.getTime()),
