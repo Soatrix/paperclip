@@ -11909,7 +11909,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
         );
       }
 
-      const {
+      let {
         acceptanceCriteria,
         blockParentUntilDone,
         // Deprecated and ignored: a child never reuses its parent's realized
