@@ -312,7 +312,7 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
   it("R5: pending execution state creates execution_stage durable wait", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = await seedIssue(companyId, agentId);
-    await db.update(issues).set({ executionState: { status: "pending", currentStageId: null, currentStageIndex: null, currentStageType: null, currentParticipant: null, returnAssignee: null, completedStageIds: [] } }).where(eq(issues.id, issueId));
+    await db.update(issues).set({ executionState: { status: "pending", currentStageId: null, currentStageIndex: null, currentStageType: null, currentParticipant: null, returnAssignee: null, reviewRequest: null, completedStageIds: [], lastDecisionId: null, lastDecisionOutcome: null, monitor: null } }).where(eq(issues.id, issueId));
 
     const current = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
     const state = await collectDispositionRepairSourceState(db, { issue: current });
