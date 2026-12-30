@@ -75,17 +75,17 @@ export class ProgressStallDetector {
   private readonly isWaitingForUser: () => boolean;
   private readonly onStall?: (decision: ProgressStallDecision) => void;
 
-  private #startedAt: number;
-  private #lastProgressAt: number;
-  private #discoveryEvents = 0;
-  private #dispatchedCalls = 0;
-  private #completedCalls = 0;
-  private #pendingTools = 0;
-  private #providerWaitStartedAt: number | null = null;
-  private #backoffIndex = 0;
-  private #tripped = false;
-  private #recovered = false;
-  private #disposed = false;
+  #startedAt: number;
+  #lastProgressAt: number;
+  #discoveryEvents = 0;
+  #dispatchedCalls = 0;
+  #completedCalls = 0;
+  #pendingTools = 0;
+  #providerWaitStartedAt: number | null = null;
+  #backoffIndex = 0;
+  #tripped = false;
+  #recovered = false;
+  #disposed = false;
 
   constructor(options: ProgressStallDetectorOptions) {
     const deadlineMs = Number(options.deadlineMs);
@@ -257,8 +257,8 @@ export class ProgressStallDetector {
     };
   }
 
-  private #lastCode: ProgressStallCode = "runner_recovered";
-  private #lastReason = "";
+  #lastCode: ProgressStallCode = "runner_recovered";
+  #lastReason = "";
 
   #nextBackoff(): number | null {
     if (this.backoff.length === 0) return null;
