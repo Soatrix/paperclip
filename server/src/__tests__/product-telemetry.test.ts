@@ -266,11 +266,11 @@ describeEmbeddedPostgres("product telemetry emit sites", () => {
   });
 
   it("emits task.blocked with the blocking reason at the transition", async () => {
-    const blocker = await seedIssue({ status: "todo" });
+    const blocker = await seedIssue({ status: "todo", assigneeAgentId: agentId }); // valid hold marker (has an owner)
     const waiting = await seedIssue({ status: "todo" });
     const recovering = await seedIssue({ status: "in_progress" });
     const forPerson = await seedIssue({ status: "in_progress" });
-    const cancelledBlocker = await seedIssue({ status: "cancelled" });
+    const cancelledBlocker = await seedIssue({ status: "cancelled", assigneeAgentId: agentId }); // valid hold marker (has an owner)
     const waitingOnCancelled = await seedIssue({ status: "todo" });
     await issueService(db).update(waiting, { status: "blocked", blockedByIssueIds: [blocker], actorAgentId: agentId });
     await issueService(db).update(recovering, { status: "blocked" });
@@ -287,7 +287,7 @@ describeEmbeddedPostgres("product telemetry emit sites", () => {
   });
 
   it("emits a direct system block with the task's real blockers and unblock owner", async () => {
-    const blocker = await seedIssue({ status: "cancelled" });
+    const blocker = await seedIssue({ status: "cancelled", assigneeAgentId: agentId }); // valid hold marker (has an owner)
     const dependent = await seedIssue({ status: "blocked" });
     const ownerWait = await seedIssue({ status: "blocked", unblockDescriptor: { owner: { userId: "user-1" }, action: "Share access" } });
     const recovery = await seedIssue({ status: "blocked" });

@@ -257,7 +257,7 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
     const svc = issueService(db);
     await expect(
       svc.update(issueId, { blockedByIssueIds: [blockerId] }, db),
-    ).rejects.toMatchObject({ code: "orphaned_hold_marker" });
+    ).rejects.toMatchObject({ details: { code: "orphaned_hold_marker" } });
   });
 
   it("R2: blocker with an owner ⇒ accepted at creation", async () => {
@@ -296,7 +296,7 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
   it("R4: null-assignee issue ⇒ escalated to board, not silently dropped", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const issueId = await seedIssue(companyId); // no assignee at all
-    const latestRun = await seedLatestRun(companyId, "agent-missing", issueId, "failed");
+    const latestRun = await seedLatestRun(companyId, crypto.randomUUID(), issueId, "failed");
 
     const svc = recoveryService(db, { enqueueWakeup: async () => null });
     const outcome = await svc.reconcileDispositionRepair({ id: issueId, companyId }, latestRun);
