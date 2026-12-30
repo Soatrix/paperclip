@@ -1,5 +1,7 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { isMacPlatform } from "@/lib/keyboardShortcuts";
+import { useComposerSubmitKey } from "@/hooks/useComposerSubmitKey";
+import type { ComposerSubmitKey } from "@/lib/composer-submit";
+import { commandKeyLabel, isMacPlatform } from "@/lib/keyboardShortcuts";
 
 interface ShortcutEntry {
   keys: string[];
@@ -19,8 +21,8 @@ function hasSidebarNumberShortcuts(coordinatorWorkspace: boolean) {
   return coordinatorWorkspace && isMacPlatform();
 }
 
-function buildSections(coordinatorDecisions: boolean): ShortcutSection[] {
-  const modKey = isMacPlatform() ? "⌘" : "Ctrl";
+function buildSections(coordinatorDecisions: boolean, submitKey: ComposerSubmitKey): ShortcutSection[] {
+  const modKey = commandKeyLabel();
   const decisionsShortcuts: ShortcutEntry[] = coordinatorDecisions
     ? [
         { keys: ["j"], label: "Move down" },
@@ -46,6 +48,18 @@ function buildSections(coordinatorDecisions: boolean): ShortcutSection[] {
         { keys: ["y"], label: "Dismiss decision" },
       ];
   return [
+    {
+      title: "Writing messages",
+      shortcuts: submitKey === "mod-enter"
+        ? [
+            { keys: [modKey, "Enter"], label: "Send", combo: true },
+            { keys: ["Enter"], label: "New line" },
+          ]
+        : [
+            { keys: ["Enter"], label: "Send" },
+            { keys: ["Shift", "Enter"], label: "New line", combo: true },
+          ],
+    },
     {
       title: "Inbox",
       shortcuts: [
@@ -103,7 +117,7 @@ export function KeyboardShortcutsCheatsheetContent({
 }: {
   coordinatorDecisions?: boolean;
 } = {}) {
-  const sections = buildSections(coordinatorDecisions);
+  const sections = buildSections(coordinatorDecisions, useComposerSubmitKey());
   return (
     <>
       <div className="max-h-(--sz-70vh) overflow-y-auto divide-y divide-border border-t border-border">

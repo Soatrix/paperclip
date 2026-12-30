@@ -52,6 +52,11 @@ export function isMacPlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
 }
 
+/** How this platform labels the main shortcut modifier. */
+export function commandKeyLabel(): string {
+  return isMacPlatform() ? "⌘" : "Ctrl";
+}
+
 export const MAX_SIDEBAR_SHORTCUTS = 9;
 
 /**
@@ -257,6 +262,7 @@ export function resolveCoordinatorDecisionKeyAction({
 
   // Cmd+Enter (Mac) / Ctrl+Enter triggers the selected card's primary action,
   // including when focus is inside a field within that selected card.
+  // composer-submit-ok: list shortcut, always needs the modifier.
   if ((metaKey || ctrlKey) && !shiftKey && key === "Enter") {
     return hasSelection && !repeat ? "primary_action" : "ignore";
   }

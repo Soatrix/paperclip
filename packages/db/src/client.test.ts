@@ -261,7 +261,7 @@ describeEmbeddedPostgres("applyPendingMigrations", () => {
 
   it("builds issues_company_project_visible_updated_idx concurrently outside a transaction and is idempotent", async () => {
     const indexName = "issues_company_project_visible_updated_idx";
-    const migrationFile = "0603_gray_strong_guy.sql";
+    const migrationFile = "0607_gray_strong_guy.sql";
     const connectionString = await createTempDatabase();
     const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
     try {
