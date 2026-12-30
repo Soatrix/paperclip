@@ -9302,7 +9302,12 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
             FOR UPDATE`,
       );
       const relatedIssues = await dbOrTx
-        .select({ id: issues.id })
+        .select({
+          id: issues.id,
+          assigneeAgentId: issues.assigneeAgentId,
+          assigneeUserId: issues.assigneeUserId,
+          monitorNextCheckAt: issues.monitorNextCheckAt,
+        })
         .from(issues)
         .where(
           and(eq(issues.companyId, companyId), inArray(issues.id, deduped)),
@@ -9310,6 +9315,25 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       if (relatedIssues.length !== deduped.length) {
         throw unprocessable(
           "Blocked-by issues must belong to the same company",
+        );
+      }
+
+      // A hold marker that blocks another issue must carry an owner (agent or
+      // user), a monitor with a next check date, or a scheduled wake date.
+      // Ownerless, dateless, monitorless holds can never be woken and strand
+      // every issue that depends on them (SOA-1679 class). Reject at creation;
+      // existing orphans are surfaced to the board once by the recovery sweep.
+      const now = new Date();
+      const orphaned = relatedIssues.filter(
+        (blocker) =>
+          !blocker.assigneeAgentId &&
+          !blocker.assigneeUserId &&
+          !(blocker.monitorNextCheckAt && blocker.monitorNextCheckAt.getTime() > now.getTime()),
+      );
+      if (orphaned.length > 0) {
+        throw unprocessable(
+          `A hold marker must have an owner, a monitor with a future nextCheckAt, or a scheduled wake date before it can block another issue. Orphaned blocker(s): ${orphaned.map((b) => b.id).join(", ")}`,
+          { code: "orphaned_hold_marker", blockerIssueIds: orphaned.map((b) => b.id) },
         );
       }
       await assertNoBlockingCycles(companyId, issueId, deduped, dbOrTx);
