@@ -6,6 +6,7 @@ import {
   activityLog, agents, agentTaskSessions, agentWakeupRequests, approvals, companies, createDb, heartbeatRuns, issueApprovals,
   issueRecoveryActions, issueRelations, issues, issueThreadInteractions, nativeRunFinalizations,
 } from "@paperclipai/db";
+import { collectDispositionRepairSourceState } from "../services/recovery/disposition-repair.js";
 import { recoveryService } from "../services/recovery/service.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { assignedWorkSweep, ASSIGNED_WORK_CONTINUED_ACTION, ASSIGNED_WORK_REPAIRS_PER_MINUTE } from "../services/recovery/assigned-work-sweep.js";
@@ -76,6 +77,34 @@ describePostgres("assigned-work invariant sweep", () => {
     }
     return { companyId, agentId, issue, run };
   }
+
+  it("does not repair over a live successor during task identity and wake handoff", async () => {
+    const f = await seedCompany();
+    const id = await f.issue();
+    const other = await f.issue();
+    const [issue] = await db.select().from(issues).where(eq(issues.id, id));
+    const active = async (excludeRunId?: string, excludeWakeupRequestId?: string) =>
+      (await collectDispositionRepairSourceState(db, { issue, excludeRunId, excludeWakeupRequestId })).hasActiveExecutionPath;
+    expect(await active()).toBe(false);
+    const successor = await f.run(id, { issueId: id, contextSnapshot: {}, status: "running",
+      errorCode: null, finishedAt: null });
+    expect(await active()).toBe(true);
+    expect(await active(successor.id)).toBe(false);
+    await db.update(heartbeatRuns).set({ issueId: null, contextSnapshot: { taskId: id } })
+      .where(eq(heartbeatRuns.id, successor.id));
+    expect(await active()).toBe(true);
+    await db.update(heartbeatRuns).set({ issueId: other, contextSnapshot: { taskId: id } })
+      .where(eq(heartbeatRuns.id, successor.id));
+    expect(await active()).toBe(false);
+    const [wake] = await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: f.agentId,
+      source: "automation", triggerDetail: "system", status: "queued", payload: { taskId: id } }).returning();
+    expect(await active()).toBe(true);
+    await db.update(agentWakeupRequests).set({ status: "claimed" }).where(eq(agentWakeupRequests.id, wake.id));
+    expect(await active()).toBe(true);
+    expect(await active(undefined, wake.id)).toBe(false);
+    await db.update(agentWakeupRequests).set({ status: "cancelled" }).where(eq(agentWakeupRequests.id, wake.id));
+    expect(await active()).toBe(false);
+  });
 
   it("a deploy-interrupted in_progress task with nothing pending gets exactly one continuation; the stranded sweep leaves it", async () => {
     const f = await seedCompany();

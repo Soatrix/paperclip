@@ -209,7 +209,7 @@ export async function readActiveRecoveryReadinessBatch(
         select 1 from ${heartbeatRuns}
         where ${heartbeatRuns.companyId} = target.company_id
           and ${heartbeatRuns.status} in (${ACTIVE_RUN_STATUSES_SQL})
-          and coalesce(${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = target.issue_id::text
+          and coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = target.issue_id::text
           and coalesce(${heartbeatRuns.contextSnapshot} ->> 'recoveryActionId', '') <> target.action_id::text
       )
       or exists (
@@ -328,7 +328,7 @@ export async function collectDispositionRepairSourceState(
           and(
             eq(heartbeatRuns.companyId, issue.companyId),
             inArray(heartbeatRuns.status, [...ACTIVE_RUN_STATUSES]),
-            sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
+            sql`coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issue.id}`,
             input.excludeRunId ? ne(heartbeatRuns.id, input.excludeRunId) : sql`true`,
           ),
         ),
@@ -338,8 +338,8 @@ export async function collectDispositionRepairSourceState(
         .where(
           and(
             eq(agentWakeupRequests.companyId, issue.companyId),
-            inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
-            sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issue.id}`,
+            inArray(agentWakeupRequests.status, [...ACTIVE_WAKEUP_STATUSES]),
+            sql`coalesce(${agentWakeupRequests.payload} ->> 'issueId', ${agentWakeupRequests.payload} ->> 'taskId') = ${issue.id}`,
             input.excludeWakeupRequestId
               ? ne(agentWakeupRequests.id, input.excludeWakeupRequestId)
               : sql`true`,
