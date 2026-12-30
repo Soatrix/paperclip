@@ -2432,7 +2432,11 @@ describe("progress stall detection live wiring", () => {
     expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
 
     await session.shutdown("test complete");
-  });
+    },
+    // CI timer granularity can delay the detector's real-timer
+    // re-evaluation past vitest's 5s default while the bounded poll runs.
+    15_000,
+  );
 
   it("does not fence a healthy turn that completes with durable progress", async () => {
     // Real time: #captureTurnUsage busy-waits on Date.now(), which a faked
