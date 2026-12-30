@@ -2434,6 +2434,13 @@ describe("progress stall detection live wiring", () => {
     );
     expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
 
+    // The long turn never completes on its own. Interrupt it durably and let
+    // sendMessage settle while the transport is still open, then shut down: an
+    // interrupted in-flight turn left unawaited rejects sendMessage after the
+    // transport closes, surfacing as an unhandled rejection that fails the run
+    // under CI load.
+    await session.interrupt("test complete");
+    await turn;
     await session.shutdown("test complete");
     },
     // CI timer granularity can delay the detector's real-timer
