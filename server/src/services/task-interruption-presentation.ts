@@ -31,7 +31,7 @@ import { canonicalExecutionUuid } from "./execution-identity.js";
 import { chatActionDeadline } from "./chat-action-work.js";
 import { NATIVE_CLEANUP_SETTLING_MESSAGE, NATIVE_SESSION_CLEANUP_QUARANTINED } from "./native-runtime/completed-turn-cleanup.js";
 import { NATIVE_PREDECESSOR_RETIREMENT_UNPROVEN_CODE } from "./native-runtime/predecessor-retirement.js";
-import { isVerifiedPreDispatchTaskWaitRun } from "./heartbeat/run-failure-cause.js";
+import { GENERIC_RUN_FAILURE_CODES, isVerifiedPreDispatchTaskWaitRun } from "./heartbeat/run-failure-cause.js";
 import {
   NATIVE_RUN_PAYLOAD_TOO_LARGE,
   describeNativeRunConfigurationLimit,
@@ -883,6 +883,10 @@ async function emitTaskInterruptionFailures(params: {
     // real error code, so do not report it again as "Couldn't finish this
     // attempt."
     if (run?.status === "timed_out") return [];
+    // A generic adapter or setup failure (adapter_failed, setup_failed) is
+    // already reported by reportRunFailure with its real error code; do not
+    // also report it as a task-interruption failure.
+    if (run && run.errorCode && GENERIC_RUN_FAILURE_CODES.has(run.errorCode)) return [];
     const runStatus = HEARTBEAT_RUN_STATUSES.find(status => status === run?.status);
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,
