@@ -132,7 +132,7 @@ describe("runner backlog task creation", () => {
   it.each(["todo", "done"])("keeps an explicit backlog hold with a %s prerequisite", async status => {
     const f = await fixture(true);
     const blockerId = randomUUID();
-    await db.insert(issues).values({ id: blockerId, companyId: f.companyId, title: "Prerequisite", status });
+    await db.insert(issues).values({ id: blockerId, companyId: f.companyId, title: "Prerequisite", status, assigneeAgentId: f.agentId });
     const receipt = await f.authority.execute({ tool: "create_task", callId: "held", arguments: { idempotencyKey: "held", title: "Held task", status: "backlog", blockedByTaskIds: [blockerId] } }) as { task: { id: string } };
     expect(receipt).toMatchObject({ task: { status: "backlog" }, scheduledWakeIds: [] });
     expect(await issueService(db).getRelationSummaries(receipt.task.id)).toMatchObject({ blockedBy: [expect.objectContaining({ id: blockerId })] });
