@@ -127,7 +127,7 @@ const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const executeClaudeAcp = createClaudeAcpExecutor();
 
 // Output-idle watchdog: a stalled model stream holds the agent's run slot until
-// the wall-clock timeout. If the Claude CLI writes nothing to stdout/stderr for
+// the wall-clock timeout. If the Claude CLI shows no model or tool progress for
 // outputIdleTimeoutSec while no tool is running, the process is stopped and the
 // attempt finishes as a transient, retryable provider stall so the existing
 // transient retry lane resumes the session.
@@ -1115,7 +1115,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       });
 
       // Output-idle watchdog: a stalled model stream holds the agent's run slot
-      // until the wall-clock timeout. If the CLI writes nothing to stdout/stderr
+      // until the wall-clock timeout. If the CLI shows no model or tool progress
       // for outputIdleTimeoutSec while no tool is running, stop the process and
       // finish the attempt as a transient, retryable provider stall so the
       // existing transient retry lane resumes the session.
@@ -1152,7 +1152,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const event = parseJson(trimmed);
         if (!event || typeof event !== "object") return;
         const type = asString(event.type, "");
-        // A tool_progress heartbeat counts as output.
+        if (type === "result" || (type === "stream_event" &&
+            ["content_block_start", "content_block_delta", "message_delta"].includes(asString(parseObject(event.event).type, "")))) {
+          outputIdleTracker?.noteOutput();
+          return;
+        }
         if (type === "tool_progress") {
           outputIdleTracker?.noteOutput();
           return;
@@ -1160,6 +1164,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const message = parseObject(event.message);
         const content = Array.isArray(message.content) ? message.content : [];
         if (type === "assistant") {
+          if (content.length > 0) outputIdleTracker?.noteOutput();
           for (const block of content) {
             const parsedBlock = parseObject(block);
             if (!parsedBlock || parsedBlock.type !== "tool_use") continue;
@@ -1173,6 +1178,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           for (const block of content) {
             const parsedBlock = parseObject(block);
             if (!parsedBlock || parsedBlock.type !== "tool_result") continue;
+            outputIdleTracker?.noteOutput();
             outputIdleTracker?.noteToolResult();
             toolLoop.noteToolResult(parsedBlock.content ?? null);
             // The tracker completes a round on the tool_result, so the
@@ -1197,7 +1203,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         void outputIdleInterval.unref?.();
       }
       const idleOnLog = async (stream: "stdout" | "stderr", chunk: string) => {
-        outputIdleTracker?.noteOutput();
+        // Diagnostics can interrupt a JSON frame on stdout. Keep the streams separate.
+        if (stream === "stderr") return accountingLog(stream, chunk);
         lineBuffer += chunk;
         let index: number;
         while ((index = lineBuffer.indexOf("\n")) >= 0) {
@@ -1400,7 +1407,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           errorMessage: toolLoopStop
             ? describeToolLoopStop(toolLoopStop)
             : outputIdleStopped
-            ? `Claude CLI stopped: no stdout/stderr output for ${outputIdleTimeoutSec}s while no tool was running`
+            ? `Claude CLI stopped: no model or tool progress for ${outputIdleTimeoutSec}s while no tool was running`
             : fallbackErrorMessage,
           errorCode,
           errorFamily,

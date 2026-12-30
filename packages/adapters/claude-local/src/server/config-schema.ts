@@ -73,7 +73,7 @@ export function getConfigSchema(): AdapterConfigSchema {
         label: "Claude CLI output idle timeout (seconds)",
         type: "number",
         default: 900,
-        hint: "Stop the CLI as a transient, retryable provider stall when it writes nothing to stdout/stderr for this many seconds while no tool is running. A tool_progress heartbeat counts as output. 0 disables the watchdog. Defaults to 900.",
+        hint: "Stop the CLI as a transient, retryable provider stall when there is no model or tool progress for this many seconds while no tool is running. Tool progress counts. Diagnostics and discovery do not. 0 disables the watchdog. Defaults to 900.",
       },
     ],
   };
