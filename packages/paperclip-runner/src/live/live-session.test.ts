@@ -2416,8 +2416,14 @@ describe("progress stall detection live wiring", () => {
     await realDelay(100);
     // Cross the 5s stall deadline in the injected clock.
     setNow(nowMs + 10_000);
-    // Let the detector's real setTimeout re-evaluate against the advanced clock.
-    await realDelay(200);
+    // The detector re-evaluates every 100ms on real timers against the injected
+    // clock; once silentMs crosses the 5s deadline, onStall records the fence.
+    // Poll (bounded) instead of a fixed sleep so CI timer granularity cannot
+    // race the evaluation with the assertion.
+    const stopAt = Date.now() + 8_000;
+    while (!session.lastStallDecision?.stalled && Date.now() < stopAt) {
+      await realDelay(50);
+    }
 
     expect(session.lastStallDecision?.stalled).toBe(true);
     expect(session.lastStallDecision?.code).toBe(
