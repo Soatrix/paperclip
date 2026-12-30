@@ -1254,7 +1254,11 @@ export class CapabilityLiveSession {
     this.#port = options.port;
     this.#authority = structuredClone(options.authority);
     this.#config = structuredClone(options.config);
-    const stall = this.#config.stallDetection ?? {};
+    const stall: { deadlineMs: number; boundedProviderWaitMs: number; evaluationIntervalMs: number } = this.#config.stallDetection ?? {
+      deadlineMs: 60_000,
+      boundedProviderWaitMs: 30_000,
+      evaluationIntervalMs: 1_000,
+    };
     this.#stallDetection = {
       deadlineMs: Number.isFinite(stall.deadlineMs) && stall.deadlineMs > 0 ? Number(stall.deadlineMs) : 60_000,
       boundedProviderWaitMs: Number.isFinite(stall.boundedProviderWaitMs) && stall.boundedProviderWaitMs > 0 ? Number(stall.boundedProviderWaitMs) : 30_000,

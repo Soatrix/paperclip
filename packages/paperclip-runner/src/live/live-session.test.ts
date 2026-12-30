@@ -2382,17 +2382,16 @@ describe("Capability live runnerd and Codex session", () => {
 
 describe("progress stall detection live wiring", () => {
   it("durably fences a live turn that makes no durable progress instead of replaying it", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Only fake Date so the stall detector measures fake time while real
+    // timers still let the workspace-baseline fs operation and the turn/start
+    // round trip complete (#startTurn must arm the turn waiter and end the
+    // provider wait before the deadline can trip).
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const state = providerState();
-      const captured: FakeCapabilityCodexTransport[] = [];
       const service = new CapabilityLiveSessionService({
         store: new InMemoryCapabilityLiveSessionStore(),
-        transportFactory: (next) => {
-          const result = fakeTransportFactory(state)(next);
-          captured.push(result.transport);
-          return result;
-        },
+        transportFactory: (next) => fakeTransportFactory(state)(next),
       });
       const session = await service.create({
         sessionId: "session-stall-fence",
@@ -2401,7 +2400,7 @@ describe("progress stall detection live wiring", () => {
         stallDetection: {
           deadlineMs: 5_000,
           boundedProviderWaitMs: 30_000,
-          evaluationIntervalMs: 1_000,
+          evaluationIntervalMs: 100,
         },
       });
 
@@ -2410,10 +2409,12 @@ describe("progress stall detection live wiring", () => {
       const turn = session.sendMessage(
         "a long turn that never produces durable progress",
       );
-      // Let turn/started propagate and arm the per-turn detector.
-      await vi.advanceTimersByTimeAsync(0);
-      // Cross the 5s stall deadline; the detector re-evaluates every 1s.
-      await vi.advanceTimersByTimeAsync(6_000);
+      // Let turn/started propagate and arm the per-turn detector (real timers).
+      await realDelay(100);
+      // Cross the 5s stall deadline in fake time.
+      vi.setSystemTime(new Date(Date.now() + 10_000));
+      // Let the detector's real setTimeout re-evaluate against the advanced fake clock.
+      await realDelay(200);
 
       expect(session.lastStallDecision?.stalled).toBe(true);
       expect(session.lastStallDecision?.code).toBe(
@@ -2421,10 +2422,6 @@ describe("progress stall detection live wiring", () => {
       );
       expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
 
-      // The turn never completes on its own: time it out and swallow so the
-      // session can be shut down cleanly.
-      await vi.advanceTimersByTimeAsync(60_000);
-      await turn.catch(() => undefined);
       await session.shutdown("test complete");
     } finally {
       vi.useRealTimers();
@@ -2432,7 +2429,7 @@ describe("progress stall detection live wiring", () => {
   });
 
   it("does not fence a healthy turn that completes with durable progress", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const state = providerState();
       const service = new CapabilityLiveSessionService({
@@ -2446,12 +2443,12 @@ describe("progress stall detection live wiring", () => {
         stallDetection: {
           deadlineMs: 5_000,
           boundedProviderWaitMs: 30_000,
-          evaluationIntervalMs: 1_000,
+          evaluationIntervalMs: 100,
         },
       });
 
       const turn = session.sendMessage("hello");
-      await vi.advanceTimersByTimeAsync(0);
+      await realDelay(100);
       const result = await turn;
       expect(result.status).toBe("completed");
       expect(session.lastStallDecision).toBeNull();
