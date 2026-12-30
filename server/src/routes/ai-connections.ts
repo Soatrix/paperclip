@@ -26,6 +26,7 @@ import {
   localAiLoginCodeSchema,
   submitLocalAiLoginCodeSchema,
   isAiConnectionCompatible,
+  aiConnectionMetadataSchema,
   type AiConnectionLoginIntent,
   type AiProvider,
   type AiConnectionBinding,
@@ -38,6 +39,8 @@ import { accessService } from "../services/access.js";
 import { logActivity } from "../services/activity-log.js";
 import { logger } from "../middleware/logger.js";
 import { releaseProviderLimitWaits } from "../services/heartbeat/provider-limit-wait.js";
+import { DELIVERY_QUEUES, notifyDeliveryWork } from "../services/delivery-work-notifications.js";
+import { syncConnectionCredentialBindings } from "../services/connection-credential-bindings.js";
 import { aiConnectionRouterService } from "../services/ai-connection-router.js";
 import { aiProviderPluginService } from "../services/ai-provider-plugin.js";
 import { aiConnectionService } from "../services/ai-connections.js";
@@ -658,6 +661,76 @@ export function aiConnectionRoutes(db: Db, options: Parameters<typeof supportsLo
       res.json({ ok: true, usePaidCredits: updated.usePaidCredits });
     },
   );
+  router.get("/companies/:companyId/ai-connections/credential-drift", managementGuard("connections:read", "GET /companies/:companyId/ai-connections/credential-drift", { personal: true }), async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertBoardOrAgent(req);
+    assertCompanyAccess(req, companyId);
+    if (!(await canManageAiConnections(db, req, companyId))) throw forbidden("Manage connections permission is required");
+    res.setHeader("Cache-Control", "no-store");
+    const driftGroups = await service.detectGatewayCredentialDrift(companyId);
+    res.json({ driftGroups });
+  });
+  router.post("/companies/:companyId/ai-connections/consolidate-credentials", managementGuard("connections:configure", "POST /companies/:companyId/ai-connections/consolidate-credentials", { personal: true }), async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertBoardOrAgent(req);
+    assertCompanyAccess(req, companyId);
+    if (!(await canManageAiConnections(db, req, companyId))) throw forbidden("Manage connections permission is required");
+    const body = z.object({
+      baseUrl: z.string().trim().min(1),
+      keepConnectionId: z.string().uuid(),
+      consolidateConnectionIds: z.array(z.string().uuid()).min(1),
+    }).strict().parse(req.body);
+    const userId = responsibleUserForAiRequest(req)!;
+    res.setHeader("Cache-Control", "no-store");
+    // Verify all connections exist and belong to the same baseUrl
+    const allConnectionIds = [body.keepConnectionId, ...body.consolidateConnectionIds];
+    const connections = await db.select().from(toolConnections).where(and(
+      eq(toolConnections.companyId, companyId),
+      eq(toolConnections.connectionPurpose, "ai"),
+      inArray(toolConnections.id, allConnectionIds),
+    ));
+    if (connections.length !== allConnectionIds.length) throw notFound("One or more connections not found");
+    const metadataPromises = connections.map(c => aiConnectionMetadataSchema.safeParse(c.config.ai));
+    const metadataResults = await Promise.all(metadataPromises);
+    for (const [index, result] of metadataResults.entries()) {
+      if (!result.success || result.data.routing?.kind !== "gateway" || result.data.method !== "api_key") {
+        throw unprocessable(`Connection ${connections[index].id} is not a gateway api_key connection`);
+      }
+      if (result.data.routing.baseUrl?.replace(/\/+$/, "") !== body.baseUrl.replace(/\/+$/, "")) {
+        throw unprocessable(`Connection ${connections[index].id} has a different baseUrl`);
+      }
+    }
+    // Get the secret from the keep connection
+    const keepConnection = connections.find(c => c.id === body.keepConnectionId)!;
+    const keepGrant = (await db.select().from(connectionGrants).where(and(
+      eq(connectionGrants.companyId, companyId),
+      eq(connectionGrants.connectionId, body.keepConnectionId),
+      eq(connectionGrants.status, "active"),
+    )))[0];
+    if (!keepGrant) throw notFound("Keep connection has no active grant");
+    const keepRef = keepGrant.credentialSecretRefs.find(r => r.configPath === "ai.credential");
+    if (!keepRef) throw unprocessable("Keep connection has no credential reference");
+    // Update all consolidate connections to use the keep secret
+    await db.transaction(async (tx) => {
+      await notifyDeliveryWork(tx, DELIVERY_QUEUES.connection, companyId);
+      for (const consolidateId of body.consolidateConnectionIds) {
+        const grant = (await tx.select().from(connectionGrants).where(and(
+          eq(connectionGrants.companyId, companyId),
+          eq(connectionGrants.connectionId, consolidateId),
+          eq(connectionGrants.status, "active"),
+        )))[0];
+        if (!grant) continue;
+        await tx.update(connectionGrants).set({
+          credentialSecretRefs: [{ secretId: keepRef.secretId, configPath: "ai.credential", required: true, versionSelector: "latest" }],
+          updatedAt: new Date(),
+        }).where(eq(connectionGrants.id, grant.id));
+        const [updatedConn] = await tx.select().from(toolConnections).where(eq(toolConnections.id, consolidateId));
+        await syncConnectionCredentialBindings(tx, updatedConn, [{ secretId: keepRef.secretId, configPath: "ai.credential", required: true, versionSelector: "latest" }]);
+      }
+      await logActivity(tx as unknown as Db, { companyId, actorType: "user", actorId: userId, action: "ai_connection.credentials_consolidated", entityType: "tool_connection", entityId: body.keepConnectionId, details: { consolidatedIds: body.consolidateConnectionIds, baseUrl: body.baseUrl } });
+    });
+    res.json({ ok: true, keepConnectionId: body.keepConnectionId, consolidatedCount: body.consolidateConnectionIds.length });
+  });
   router.get("/companies/:companyId/ai-connections/login/:sessionId/setup", managementGuard("connections:read", "GET /companies/:companyId/ai-connections/login/:sessionId/setup", { personal: true }), async (req, res) => {
     const [session] = await db.select().from(adapterAuthSessions).where(and(
       eq(adapterAuthSessions.companyId, req.params.companyId as string),
