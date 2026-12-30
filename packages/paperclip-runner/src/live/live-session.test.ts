@@ -2382,50 +2382,50 @@ describe("Capability live runnerd and Codex session", () => {
 
 describe("progress stall detection live wiring", () => {
   it("durably fences a live turn that makes no durable progress instead of replaying it", async () => {
-    // Only fake Date so the stall detector measures fake time while real
-    // timers still let the workspace-baseline fs operation and the turn/start
-    // round trip complete (#startTurn must arm the turn waiter and end the
-    // provider wait before the deadline can trip).
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const state = providerState();
-      const service = new CapabilityLiveSessionService({
-        store: new InMemoryCapabilityLiveSessionStore(),
-        transportFactory: (next) => fakeTransportFactory(state)(next),
-      });
-      const session = await service.create({
-        sessionId: "session-stall-fence",
-        runId: "run-stall-fence",
-        turnTimeoutMs: 60_000,
-        stallDetection: {
-          deadlineMs: 5_000,
-          boundedProviderWaitMs: 30_000,
-          evaluationIntervalMs: 100,
-        },
-      });
+    // Drive the session clock explicitly so the stall deadline is crossed
+    // deterministically, while real timers keep the workspace-baseline fs
+    // operation and the turn/start round trip progressing and let the
+    // detector's real setTimeout re-evaluate against the advanced clock.
+    let nowMs = Date.now();
+    const setNow = (ms: number) => {
+      nowMs = ms;
+    };
+    const state = providerState();
+    const service = new CapabilityLiveSessionService({
+      store: new InMemoryCapabilityLiveSessionStore(),
+      transportFactory: (next) => fakeTransportFactory(state)(next),
+      now: () => new Date(nowMs),
+    });
+    const session = await service.create({
+      sessionId: "session-stall-fence",
+      runId: "run-stall-fence",
+      turnTimeoutMs: 60_000,
+      stallDetection: {
+        deadlineMs: 5_000,
+        boundedProviderWaitMs: 30_000,
+        evaluationIntervalMs: 100,
+      },
+    });
 
-      // A "long" message makes the fake turn produce turn/started and then go
-      // silent: no tool dispatch, no stream output, no completion.
-      const turn = session.sendMessage(
-        "a long turn that never produces durable progress",
-      );
-      // Let turn/started propagate and arm the per-turn detector (real timers).
-      await realDelay(100);
-      // Cross the 5s stall deadline in fake time.
-      vi.setSystemTime(new Date(Date.now() + 10_000));
-      // Let the detector's real setTimeout re-evaluate against the advanced fake clock.
-      await realDelay(200);
+    // A "long" message makes the fake turn produce turn/started and then go
+    // silent: no tool dispatch, no stream output, no completion.
+    const turn = session.sendMessage(
+      "a long turn that never produces durable progress",
+    );
+    // Let turn/started propagate and arm the per-turn detector (real timers).
+    await realDelay(100);
+    // Cross the 5s stall deadline in the injected clock.
+    setNow(nowMs + 10_000);
+    // Let the detector's real setTimeout re-evaluate against the advanced clock.
+    await realDelay(200);
 
-      expect(session.lastStallDecision?.stalled).toBe(true);
-      expect(session.lastStallDecision?.code).toBe(
-        "runner_stalled_no_durable_progress",
-      );
-      expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
+    expect(session.lastStallDecision?.stalled).toBe(true);
+    expect(session.lastStallDecision?.code).toBe(
+      "runner_stalled_no_durable_progress",
+    );
+    expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
 
-      await session.shutdown("test complete");
-    } finally {
-      vi.useRealTimers();
-    }
+    await session.shutdown("test complete");
   });
 
   it("does not fence a healthy turn that completes with durable progress", async () => {
