@@ -9323,13 +9323,32 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
         );
       }
 
+      // Existing blocker relations for this issue, fetched before they are
+      // deleted and re-created below. Only newly-added blockers are subject to
+      // the orphaned-hold-marker check — pre-existing relations are left alone
+      // so the validation does not break callers that re-sync an already-linked
+      // blocker (orphaned markers already in place are surfaced once by the
+      // recovery sweep instead).
+      const existingRelations = await dbOrTx
+        .select({ blockerId: issueRelations.issueId })
+        .from(issueRelations)
+        .where(
+          and(
+            eq(issueRelations.companyId, companyId),
+            eq(issueRelations.relatedIssueId, issueId),
+            eq(issueRelations.type, "blocks"),
+          ),
+        );
+      const existingBlockerIds = new Set(existingRelations.map((r) => r.blockerId));
+      const newBlockers = relatedIssues.filter((blocker) => !existingBlockerIds.has(blocker.id));
+
       // A hold marker that blocks another issue must carry an owner (agent or
       // user), a monitor with a next check date, or a scheduled wake date.
       // Ownerless, dateless, monitorless holds can never be woken and strand
       // every issue that depends on them (SOA-1679 class). Reject at creation;
       // existing orphans are surfaced to the board once by the recovery sweep.
       const now = new Date();
-      const orphaned = relatedIssues.filter(
+      const orphaned = newBlockers.filter(
         (blocker) =>
           !blocker.assigneeAgentId &&
           !blocker.assigneeUserId &&

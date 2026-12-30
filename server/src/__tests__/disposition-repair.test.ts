@@ -206,8 +206,11 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
     return { companyId, agentId };
   }
 
+  let issueCounter = 0;
+
   async function seedIssue(companyId: string, assigneeAgentId: string | null = null, assigneeUserId: string | null = null) {
     const issueId = crypto.randomUUID();
+    issueCounter += 1;
     await db.insert(issues).values({
       id: issueId,
       companyId,
@@ -216,14 +219,25 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
       priority: "medium",
       assigneeAgentId,
       assigneeUserId,
-      issueNumber: 1,
-      identifier: "TC-1",
+      issueNumber: issueCounter,
+      identifier: `TC-${issueCounter}`,
     });
     return issueId;
   }
 
   async function seedLatestRun(companyId: string, agentId: string, issueId: string, status: string = "failed") {
     const runId = crypto.randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Test Agent",
+      role: "engineer",
+      status: "idle",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
     await db.insert(heartbeatRuns).values({
       id: runId,
       companyId,
@@ -238,11 +252,11 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
   it("R2: ownerless hold marker ⇒ rejected at creation", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = await seedIssue(companyId, agentId);
-    const blockerId = await seedIssue(companyId); // no assignee, no monitor
+    const blockerId = await seedIssue(companyId); // no assignee, no monitor — ownerless hold marker
 
     const svc = issueService(db);
     await expect(
-      svc.update(blockerId, { blockedByIssueIds: [issueId] }, db),
+      svc.update(issueId, { blockedByIssueIds: [blockerId] }, db),
     ).rejects.toMatchObject({ code: "orphaned_hold_marker" });
   });
 
@@ -253,7 +267,7 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
 
     const svc = issueService(db);
     await expect(
-      svc.update(blockerId, { blockedByIssueIds: [issueId] }, db),
+      svc.update(issueId, { blockedByIssueIds: [blockerId] }, db),
     ).resolves.toBeDefined();
   });
 
@@ -270,7 +284,7 @@ describeEmbeddedPostgres("disposition repair regression (R1-R5)", () => {
   it("R5: pending execution state creates execution_stage durable wait", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = await seedIssue(companyId, agentId);
-    await db.update(issues).set({ executionState: { status: "pending" } }).where(eq(issues.id, issueId));
+    await db.update(issues).set({ executionState: { status: "pending", currentStageId: null, currentStageIndex: null, currentStageType: null, currentParticipant: null, returnAssignee: null, completedStageIds: [] } }).where(eq(issues.id, issueId));
 
     const current = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
     const state = await collectDispositionRepairSourceState(db, { issue: current });

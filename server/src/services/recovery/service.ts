@@ -4763,17 +4763,6 @@ export function recoveryService(
     if (currentState.hasActiveExecutionPath || currentState.hasDurableWaitingPath) return "skipped";
     if (!episode && currentState.fingerprint !== state.fingerprint) return "skipped";
 
-    // Pre-repair hold detection: a declared typed wait
-    // (deliberate_wait_without_target owned by agent) against unchanged
-    // source state is a valid hold explanation — zero repair attempts, no
-    // escalation card, assignee and status preserved.
-    if (
-      activeRepairAction?.kind === "deliberate_wait_without_target" &&
-      activeRepairAction.ownerType === "agent" &&
-      activeRepairAction.fingerprint === state.fingerprint
-    ) {
-      return "skipped";
-    }
     const runAttempt =
       previousAttempt?.fingerprint === state.fingerprint
         ? previousAttempt.attempt
