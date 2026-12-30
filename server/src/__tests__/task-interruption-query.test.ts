@@ -684,6 +684,23 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
     expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
   });
 
+  it("does not report a generic adapter_failed run as a task-interruption failure", async () => {
+    const companyId = randomUUID(), agentId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Adapter failure", issuePrefix: `G${companyId.slice(0, 7)}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Worker", adapterType: "process" });
+    const [issue] = await db.insert(issues).values({ companyId, title: "Adapter failure", status: "in_progress",
+      assigneeAgentId: agentId }).returning();
+    // A generic adapter failure is already reported by reportRunFailure with its real
+    // error code; it must not also be reported as "Couldn't finish this attempt."
+    await db.insert(heartbeatRuns).values({ companyId, agentId, issueId: issue!.id,
+      status: "failed", runtimeMode: "legacy", errorCode: "adapter_failed",
+      finishedAt: new Date(), startedAt: new Date(Date.now() - 60_000) });
+    captureTaskInterruptionFailure.mockClear();
+    const presentation = await taskInterruptionPresentation(db, issue!);
+    expect(presentation).toMatchObject({ state: "failed", canRetry: true, responsibility: "system" });
+    expect(captureTaskInterruptionFailure).not.toHaveBeenCalled();
+  });
+
   it("does not report an expected cancellation (issue reassigned) as a failed attempt", async () => {
     const companyId = randomUUID(), agentId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Issue reassigned", issuePrefix: `A${companyId.slice(0, 7)}` });
