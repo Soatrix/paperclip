@@ -886,7 +886,7 @@ async function emitTaskInterruptionFailures(params: {
     // A generic adapter or setup failure (adapter_failed, setup_failed) is
     // already reported by reportRunFailure with its real error code; do not
     // also report it as a task-interruption failure.
-    if (run && GENERIC_RUN_FAILURE_CODES.has(run.errorCode)) return [];
+    if (run && run.errorCode && GENERIC_RUN_FAILURE_CODES.has(run.errorCode)) return [];
     const runStatus = HEARTBEAT_RUN_STATUSES.find(status => status === run?.status);
     const changedAt = taskInterruptionChangedAt(facts);
     // Runs cancelled because issue dependencies are blocked are expected cancellations,
