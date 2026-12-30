@@ -16,6 +16,7 @@ import type {
   MentionOption,
 } from "./MarkdownEditor";
 import { applyTextareaListKeyDown } from "../lib/textarea-list-editing";
+import { applyTextareaPasteLink } from "../lib/paste-link";
 import { FILE_DROP_TARGET_ATTRIBUTE } from "../lib/file-drop-target";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import {
@@ -213,6 +214,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     const editorHostRef = useRef<HTMLDivElement>(null);
     const transferringFocusRef = useRef(false);
     const [uploadError, setUploadError] = useState<string | null>(null);
+    const editorContainerRef = useRef<HTMLDivElement>(null);
     const innerRef = useRef<MarkdownEditorRef>(null);
     const fallbackRef = useRef<HTMLTextAreaElement>(null);
     const focusedFallbackRef = useRef(false);
@@ -413,7 +415,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
           }
         },
         clear: () => {
-          if (innerRef.current) {
+          if (isEditorReadyRef.current && innerRef.current) {
             innerRef.current.clear();
             return;
           }
@@ -601,6 +603,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
           )}
         />
       </div>
+    );
     );
 
     return (

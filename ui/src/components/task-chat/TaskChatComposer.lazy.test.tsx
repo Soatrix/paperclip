@@ -35,14 +35,20 @@ vi.mock("@/components/MarkdownEditor", async () => {
       onSubmit?: () => void;
     }
   >(function MockLazyMarkdownEditor({ value, onChange, placeholder, readOnly, onSubmit }, ref) {
+    const inputRef = React.useRef<HTMLTextAreaElement>(null);
+    const [hasInput, setHasInput] = React.useState(mockControl.inputDelayMs === 0);
     useEffect(() => {
       mockControl.mounts += 1;
-    }, []);
+      if (hasInput) return;
+      const timer = setTimeout(() => setHasInput(true), mockControl.inputDelayMs);
+      return () => clearTimeout(timer);
+    }, [hasInput]);
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
           mockControl.focusCalls += 1;
+          inputRef.current?.focus();
         },
         insertMarkdown: (md: string) => {
           onChange(`${value}${md}`);
@@ -56,6 +62,7 @@ vi.mock("@/components/MarkdownEditor", async () => {
     if (mockControl.holdReady) return <div data-testid="editor-starting" />;
     return (
       <textarea
+        ref={inputRef}
         data-testid="upgraded-markdown-editor"
         value={value}
         placeholder={placeholder}
