@@ -2429,32 +2429,30 @@ describe("progress stall detection live wiring", () => {
   });
 
   it("does not fence a healthy turn that completes with durable progress", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const state = providerState();
-      const service = new CapabilityLiveSessionService({
-        store: new InMemoryCapabilityLiveSessionStore(),
-        transportFactory: (next) => fakeTransportFactory(state)(next),
-      });
-      const session = await service.create({
-        sessionId: "session-stall-healthy",
-        runId: "run-stall-healthy",
-        turnTimeoutMs: 60_000,
-        stallDetection: {
-          deadlineMs: 5_000,
-          boundedProviderWaitMs: 30_000,
-          evaluationIntervalMs: 100,
-        },
-      });
+    // Real time: #captureTurnUsage busy-waits on Date.now(), which a faked
+    // Date would freeze into an infinite loop. A healthy turn completes in
+    // well under the 5s progress deadline, so the detector never trips.
+    const state = providerState();
+    const service = new CapabilityLiveSessionService({
+      store: new InMemoryCapabilityLiveSessionStore(),
+      transportFactory: (next) => fakeTransportFactory(state)(next),
+    });
+    const session = await service.create({
+      sessionId: "session-stall-healthy",
+      runId: "run-stall-healthy",
+      turnTimeoutMs: 60_000,
+      stallDetection: {
+        deadlineMs: 5_000,
+        boundedProviderWaitMs: 30_000,
+        evaluationIntervalMs: 100,
+      },
+    });
 
-      const turn = session.sendMessage("hello");
-      await realDelay(100);
-      const result = await turn;
-      expect(result.status).toBe("completed");
-      expect(session.lastStallDecision).toBeNull();
-      await session.shutdown("test complete");
-    } finally {
-      vi.useRealTimers();
-    }
+    const turn = session.sendMessage("hello");
+    await realDelay(100);
+    const result = await turn;
+    expect(result.status).toBe("completed");
+    expect(session.lastStallDecision).toBeNull();
+    await session.shutdown("test complete");
   });
 });

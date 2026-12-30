@@ -3160,7 +3160,7 @@ export class CapabilityLiveSession {
     this.#stallEvaluationTimer = setTimeout(() => {
       this.#stallEvaluationTimer = null;
       void this.#stallDetector?.evaluate(); // onStall records the fence on first trip
-      if (this.#turnWaiter !== null && this.#stallDetector !== null) {
+      if (this.#stallDetector !== null && !this.#stallDetector.disposed) {
         this.#armStallEvaluation();
       }
     }, this.#stallDetection.evaluationIntervalMs);
