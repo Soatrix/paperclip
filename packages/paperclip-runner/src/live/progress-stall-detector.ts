@@ -260,17 +260,17 @@ export class ProgressStallDetector {
   private #lastCode: ProgressStallCode = "runner_recovered";
   private #lastReason = "";
 
-  private #nextBackoff(): number | null {
+  #nextBackoff(): number | null {
     if (this.backoff.length === 0) return null;
     const step = this.backoff[Math.min(this.#backoffIndex, this.backoff.length - 1)];
     return Math.min(step, this.maxBackoffMs);
   }
 
-  private #advanceBackoff(): void {
+  #advanceBackoff(): void {
     if (this.#backoffIndex < this.backoff.length - 1) this.#backoffIndex += 1;
   }
 
-  private #decision(
+  #decision(
     stalled: boolean,
     code: ProgressStallCode,
     reason: string,
@@ -291,7 +291,7 @@ export class ProgressStallDetector {
     };
   }
 
-  private #trip(at: number, code: ProgressStallCode, reason: string, silentMs: number): ProgressStallDecision {
+  #trip(at: number, code: ProgressStallCode, reason: string, silentMs: number): ProgressStallDecision {
     this.#tripped = true;
     this.#recovered = false;
     this.#lastCode = code;
