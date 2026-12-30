@@ -9331,7 +9331,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       // so the validation does not break callers that re-sync an already-linked
       // blocker (orphaned markers already in place are surfaced once by the
       // recovery sweep instead).
-      const existingRelations = await dbOrTx
+      const existingRelations: Array<{ blockerId: string }> = await dbOrTx
         .select({ blockerId: issueRelations.issueId })
         .from(issueRelations)
         .where(
