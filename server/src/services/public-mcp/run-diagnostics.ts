@@ -14,13 +14,7 @@ const safeNumber = (v: unknown) => typeof v === "number" && Number.isSafeInteger
 const date = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;
 const id = (v: unknown) => z.uuid().safeParse(v).data ?? null;
 
-/** Resolve the model alias from an agent's configuration.
- * The model alias lives on the agent (`adapter_config.model`), never on a
- * heartbeat run, so each run needs one agent-config lookup. Fail-closed: an
- * agent the connected principal cannot read yields no model rather than
- * failing the whole diagnostic page. `model` is not a secret and is safe to
- * expose across the public read-only boundary.
- */
+/** The configuration is current. It is not a historical inference receipt. */
 async function agentModelAlias(p: Parameters<ApiDispatch>[0], api: ApiDispatch, agentId: string | null): Promise<string | null> {
   if (!agentId) return null;
   try {
@@ -33,7 +27,7 @@ async function agentModelAlias(p: Parameters<ApiDispatch>[0], api: ApiDispatch, 
   }
 }
 
-function summary(value: unknown, companyId: string, model: string | null = null) {
+function summary(value: unknown, companyId: string) {
   const r = object(value);
   if (r.companyId !== companyId || !id(r.id) || r.redacted) throw new McpApiError(404);
   const usage = object(r.usageJson);
@@ -41,7 +35,8 @@ function summary(value: unknown, companyId: string, model: string | null = null)
   const finishedAt = date(r.finishedAt);
   const elapsed = startedAt && finishedAt ? Date.parse(finishedAt) - Date.parse(startedAt) : null;
   return {
-    id: id(r.id), taskId: id(r.issueId), agentId: id(r.agentId), model,
+    id: id(r.id), taskId: id(r.issueId), agentId: id(r.agentId),
+    lastUsefulActionAt: date(r.lastUsefulActionAt),
     status: z.enum(statuses).safeParse(r.status).data ?? "other",
     createdAt: date(r.createdAt), startedAt, finishedAt, durationMs: safeNumber(r.durationMs) ?? safeNumber(elapsed),
     exitCode: safeNumber(r.exitCode),
@@ -58,7 +53,7 @@ function summary(value: unknown, companyId: string, model: string | null = null)
 export const runDiagnostics: Capability[] = [
   {
     name: "paperclip_list_runs",
-    description: "List heartbeat runs and retry, duration and token metadata. Task, status and since filters apply within each agent or company page. Follow nextOffset even on empty filtered pages until null.",
+    description: "The currentAgentModel field reflects present configuration only. List heartbeat runs and retry, duration and token metadata. Task, status and since filters apply within each agent or company page. Follow nextOffset even on empty filtered pages until null.",
     schema: z.object({ ...company, agentId: z.uuid().optional(), taskId: z.uuid().optional(),
       status: z.enum(statuses).optional(), since: z.iso.datetime().optional(), offset: cursor, limit }).strict(),
     run: async (p, a, api) => {
@@ -70,19 +65,23 @@ export const runDiagnostics: Capability[] = [
       const query = new URLSearchParams({ summary: "true", limit: String(a.limit), offset: String(a.offset) });
       if (a.agentId) query.set("agentId", String(a.agentId));
       const page = rows(await api(p, "GET", "/companies/" + pathId(companyId) + "/heartbeat-runs?" + query));
-      let runs = page.filter(row => !object(row).redacted).map(row => summary(row, companyId))
+      const runs = page.filter(row => !object(row).redacted).map(row => summary(row, companyId))
         .filter(r => (!a.taskId || r.taskId === a.taskId) && (!a.agentId || r.agentId === a.agentId)
           && (!a.status || r.status === a.status)
           && (!a.since || (r.createdAt && Date.parse(r.createdAt) >= Date.parse(String(a.since)))));
-      // Resolve the model alias per surviving run. One agent-config lookup per
-      // run (N+1), fail-closed across the authorization boundary.
-      runs = await Promise.all(runs.map(async (r) => ({ ...r, model: await agentModelAlias(p, api, r.agentId) })));
-      return { runs, nextOffset: page.length === a.limit ? Number(a.offset) + page.length : null };
+      const aliases = new Map<string, Promise<string | null>>();
+      const annotated = await Promise.all(runs.map(async r => {
+        if (!r.agentId) return { ...r, currentAgentModel: null };
+        const alias = aliases.get(r.agentId) ?? agentModelAlias(p, api, r.agentId);
+        aliases.set(r.agentId, alias);
+        return { ...r, currentAgentModel: await alias };
+      }));
+      return { runs: annotated, nextOffset: page.length === a.limit ? Number(a.offset) + page.length : null };
     },
   },
   {
     name: "paperclip_read_run",
-    description: "Read a heartbeat run and a bounded page of sanitized event types, sequence numbers and timestamps. Use nextAfterSeq for the next page. Unknown types are grouped as other. No free text or payloads.",
+    description: "The currentAgentModel field reflects present configuration only. Read a heartbeat run and a bounded page of sanitized event types, sequence numbers and timestamps. Use nextAfterSeq for the next page. Unknown types are grouped as other. No free text or payloads.",
     schema: z.object({ ...company, runId: z.uuid(), afterSeq: cursor, limit }).strict(),
     run: async (p, a, api) => {
       const base = "/heartbeat-runs/" + pathId(a.runId);
@@ -99,7 +98,7 @@ export const runDiagnostics: Capability[] = [
         return { seq: safeNumber(e.seq), createdAt: date(e.createdAt),
           eventType: kinds.find(kind => kind === e.eventType) ?? "other" };
       });
-      return { run: { ...run, model }, events, nextAfterSeq: events.length === a.limit ? events.at(-1)?.seq ?? null : null };
+      return { run: { ...run, currentAgentModel: model }, events, nextAfterSeq: events.length === a.limit ? events.at(-1)?.seq ?? null : null };
     },
   },
 ];

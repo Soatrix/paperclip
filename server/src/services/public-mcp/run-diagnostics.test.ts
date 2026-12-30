@@ -42,7 +42,7 @@ it("keeps only approved diagnostic fields and numeric usage", async () => {
   assert.doesNotMatch(JSON.stringify(page), /private/);
   assert.match(JSON.stringify(page.run), /"durationMs":60000/);
   assert.match(JSON.stringify(page.run), /"inputTokens":15/);
-  assert.match(JSON.stringify(page.run), /"model":"soatrix-coding"/);
+  assert.match(JSON.stringify(page.run), /"currentAgentModel":"soatrix-coding"/);
 });
 
 it("exposes no model when the agent configuration is not readable", async () => {
@@ -54,22 +54,26 @@ it("exposes no model when the agent configuration is not readable", async () => 
     return [];
   });
   assert.deepEqual(page.events, []);
-  assert.match(JSON.stringify(page.run), /"model":null/);
+  assert.match(JSON.stringify(page.run), /"currentAgentModel":null/);
 });
 
-it("exposes the model alias per surviving run on the list page", async () => {
-  const page = await call<{ runs: { taskId: string; model: string | null }[]; nextOffset: number | null }>("paperclip_list_runs", { taskId, offset: 0, limit: 5 }, async (_, method, path) => {
+it("looks up current configuration once per visible agent and separates it from run facts", async () => {
+  let lookups = 0;
+  const page = await call<{ runs: { taskId: string; currentAgentModel: string | null }[]; nextOffset: number | null }>("paperclip_list_runs", { taskId, offset: 0, limit: 5 }, async (_, method, path) => {
     assert.equal(method, "GET");
     if (path === "/issues/" + taskId) return { id: taskId, companyId };
     if (path === "/companies/" + companyId + "/heartbeat-runs?summary=true&limit=5&offset=0") {
-      return [{ ...run, issueId: taskId }, { ...run, issueId: randomUUID() }];
+      return [{ ...run, lastUsefulActionAt: run.startedAt }, { ...run, id: randomUUID() }, { ...run, issueId: randomUUID() }];
     }
-    if (path === "/agents/" + agentId + "/configuration") return { adapterConfig: { model: "claude-sonnet" } };
+    if (path === "/agents/" + agentId + "/configuration") { lookups++; return { adapterConfig: { model: "claude-sonnet" } }; }
     throw new Error("unexpected path: " + path);
   });
-  assert.equal(page.runs.length, 1);
+  assert.equal(page.runs.length, 2);
+  assert.equal(lookups, 1);
+  assert.equal("model" in page.runs[0], false);
+  assert.match(JSON.stringify(page.runs[0]), /"lastUsefulActionAt":"2026-01-02T00:00:00.000Z"/);
   assert.equal(page.runs[0].taskId, taskId);
-  assert.match(JSON.stringify(page.runs[0]), /"model":"claude-sonnet"/);
+  assert.match(JSON.stringify(page.runs[0]), /"currentAgentModel":"claude-sonnet"/);
 });
 
 it("rejects mismatched scope and invalid parameters and propagates denied access", async () => {
