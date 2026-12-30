@@ -2379,3 +2379,85 @@ describe("Capability live runnerd and Codex session", () => {
     30_000,
   );
 });
+
+describe("progress stall detection live wiring", () => {
+  it("durably fences a live turn that makes no durable progress instead of replaying it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const state = providerState();
+      const captured: FakeCapabilityCodexTransport[] = [];
+      const service = new CapabilityLiveSessionService({
+        store: new InMemoryCapabilityLiveSessionStore(),
+        transportFactory: (next) => {
+          const result = fakeTransportFactory(state)(next);
+          captured.push(result.transport);
+          return result;
+        },
+      });
+      const session = await service.create({
+        sessionId: "session-stall-fence",
+        runId: "run-stall-fence",
+        turnTimeoutMs: 60_000,
+        stallDetection: {
+          deadlineMs: 5_000,
+          boundedProviderWaitMs: 30_000,
+          evaluationIntervalMs: 1_000,
+        },
+      });
+
+      // A "long" message makes the fake turn produce turn/started and then go
+      // silent: no tool dispatch, no stream output, no completion.
+      const turn = session.sendMessage(
+        "a long turn that never produces durable progress",
+      );
+      // Let turn/started propagate and arm the per-turn detector.
+      await vi.advanceTimersByTimeAsync(0);
+      // Cross the 5s stall deadline; the detector re-evaluates every 1s.
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(session.lastStallDecision?.stalled).toBe(true);
+      expect(session.lastStallDecision?.code).toBe(
+        "runner_stalled_no_durable_progress",
+      );
+      expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
+
+      // The turn never completes on its own: time it out and swallow so the
+      // session can be shut down cleanly.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await turn.catch(() => undefined);
+      await session.shutdown("test complete");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not fence a healthy turn that completes with durable progress", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const state = providerState();
+      const service = new CapabilityLiveSessionService({
+        store: new InMemoryCapabilityLiveSessionStore(),
+        transportFactory: (next) => fakeTransportFactory(state)(next),
+      });
+      const session = await service.create({
+        sessionId: "session-stall-healthy",
+        runId: "run-stall-healthy",
+        turnTimeoutMs: 60_000,
+        stallDetection: {
+          deadlineMs: 5_000,
+          boundedProviderWaitMs: 30_000,
+          evaluationIntervalMs: 1_000,
+        },
+      });
+
+      const turn = session.sendMessage("hello");
+      await vi.advanceTimersByTimeAsync(0);
+      const result = await turn;
+      expect(result.status).toBe("completed");
+      expect(session.lastStallDecision).toBeNull();
+      await session.shutdown("test complete");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

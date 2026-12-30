@@ -3,6 +3,7 @@ import { ACPX_CAPABILITY_PROFILES } from "../drivers/acpx/capability-profiles.js
 import { resolvePiThinkingLevel } from "../drivers/acpx/pi-thinking.js";
 import { normalizeProviderNotice } from "../drivers/provider-notices.js";
 import { liveRunResultFeedback } from "./run-result-feedback.js";
+import { ProgressStallDetector, type ProgressStallDecision } from "./progress-stall-detector.js";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
@@ -178,6 +179,15 @@ export interface CapabilityLiveSessionConfigSnapshot {
     | { mode: "per_turn"; idleTimeoutMs: null }
     | { mode: "warm"; idleTimeoutMs: number };
   toolExposure?: CapabilityToolExposureMode;
+  /** Progress-stall detection wiring for the runner lifecycle. Optional; sane defaults apply when omitted. */
+  stallDetection?: {
+    /** How long a runner may go without durable progress before stalling. */
+    deadlineMs: number;
+    /** Max legitimate provider wait; waits beyond this are a stall, not bounded. */
+    boundedProviderWaitMs: number;
+    /** How often the active turn is re-evaluated for a stall. */
+    evaluationIntervalMs: number;
+  };
 }
 
 export type CapabilityLiveAttemptStatus = "running" | "succeeded" | "failed" | "terminated";
@@ -344,6 +354,7 @@ export interface CreateCapabilityLiveSessionInput {
   turnTimeoutMs?: number;
   lifecyclePolicy?: CapabilityLiveSessionConfigSnapshot["lifecyclePolicy"];
   toolExposure?: CapabilityToolExposureMode;
+  stallDetection?: CapabilityLiveSessionConfigSnapshot["stallDetection"];
 }
 
 export interface ResumeCapabilityLiveSessionInput {
@@ -1004,6 +1015,7 @@ export class CapabilityLiveSessionService {
         turnTimeoutMs: input.turnTimeoutMs ?? 120_000,
         lifecyclePolicy: input.lifecyclePolicy ?? { mode: "warm", idleTimeoutMs: 300_000 },
         toolExposure: input.toolExposure ?? "eager",
+        stallDetection: input.stallDetection,
       },
       store: this.#store,
       transportFactory: this.#transportFactory,
@@ -1192,6 +1204,11 @@ export class CapabilityLiveSession {
   readonly #now: () => Date;
   readonly #authority: CapabilityLiveAuthoritySnapshot;
   readonly #config: CapabilityLiveSessionConfigSnapshot;
+  readonly #stallDetection: {
+    deadlineMs: number;
+    boundedProviderWaitMs: number;
+    evaluationIntervalMs: number;
+  };
   readonly #createdAt: string;
   readonly #transcript: CapabilityLiveTranscriptEntry[];
   readonly #evidence: CapabilityLiveEvidenceEntry[];
@@ -1218,6 +1235,10 @@ export class CapabilityLiveSession {
   #entryCounter = 0;
   #pendingTurnAdmission: PendingTurnAdmission | null = null;
   #turnWaiter: TurnWaiter | null = null;
+  #stallDetector: ProgressStallDetector | null = null;
+  #stallEvaluationTimer: ReturnType<typeof setTimeout> | null = null;
+  #stallFenced = false;
+  #lastStallDecision: ProgressStallDecision | null = null;
   #pump: Promise<void> | null = null;
   #persistChain: Promise<void> = Promise.resolve();
   readonly #listeners = new Set<CapabilityLiveTurnListener>();
@@ -1233,6 +1254,12 @@ export class CapabilityLiveSession {
     this.#port = options.port;
     this.#authority = structuredClone(options.authority);
     this.#config = structuredClone(options.config);
+    const stall = this.#config.stallDetection ?? {};
+    this.#stallDetection = {
+      deadlineMs: Number.isFinite(stall.deadlineMs) && stall.deadlineMs > 0 ? Number(stall.deadlineMs) : 60_000,
+      boundedProviderWaitMs: Number.isFinite(stall.boundedProviderWaitMs) && stall.boundedProviderWaitMs > 0 ? Number(stall.boundedProviderWaitMs) : 30_000,
+      evaluationIntervalMs: Number.isFinite(stall.evaluationIntervalMs) && stall.evaluationIntervalMs > 0 ? Number(stall.evaluationIntervalMs) : 1_000,
+    };
     this.#store = options.store;
     this.#transportFactory = options.transportFactory;
     this.#transportOptions = options.transportOptions;
@@ -1326,6 +1353,11 @@ export class CapabilityLiveSession {
 
   get id(): string {
     return this.#authority.sessionId;
+  }
+
+  /** Last stall decision for the current turn, if the turn was fenced as stalled. */
+  get lastStallDecision(): ProgressStallDecision | null {
+    return this.#lastStallDecision;
   }
 
   mockState() {
@@ -1551,6 +1583,18 @@ export class CapabilityLiveSession {
     this.#clearIdleTimer();
     this.#turnEventCount = 0;
     this.#turnUsageEventCount = 0;
+    this.#stallFenced = false;
+    this.#lastStallDecision = null;
+    // Fresh stall detector per turn: durable-progress deadline with bounded
+    // backoff and safe fencing (no blind replay on stall).
+    this.#stallDetector = new ProgressStallDetector({
+      deadlineMs: this.#stallDetection.deadlineMs,
+      boundedProviderWaitMs: this.#stallDetection.boundedProviderWaitMs,
+      now: () => this.#now().getTime(),
+      isWaitingForUser: () => false,
+      onStall: (decision) => this.#recordStallFence(decision),
+    });
+    this.#armStallEvaluation();
     // Publish the user entry before the first admission await. The UI must not
     // lose the submitted message merely because bounded preflight is slow.
     const userEntryId = this.#appendTranscript("user", value, null);
@@ -1615,6 +1659,7 @@ export class CapabilityLiveSession {
     // Arm the provider timeout only after bounded preflight succeeds. The
     // admission token excludes concurrent sends before this point.
     const terminal = this.#armTurnWaiter();
+    this.#stallDetector?.recordProviderWaitStart();
     try {
       response = await admission.transport.request("turn/start", {
         threadId: this.#providerThreadId,
@@ -1625,6 +1670,7 @@ export class CapabilityLiveSession {
         ...(options.reasoningMode === undefined ? {} : { reasoningMode: options.reasoningMode }),
       });
     } catch (error) {
+      this.#stallDetector?.recordProviderWaitEnd();
       if (this.#pendingTurnAdmission !== admission) {
         await terminal.catch(() => undefined);
         throw error;
@@ -1637,6 +1683,7 @@ export class CapabilityLiveSession {
       await terminal.catch(() => undefined);
       throw error;
     }
+    this.#stallDetector?.recordProviderWaitEnd();
     if (this.#pendingTurnAdmission !== admission) {
       await terminal.catch(() => undefined);
       throw new Error("Capability live turn start completed after admission teardown");
@@ -1976,6 +2023,7 @@ export class CapabilityLiveSession {
       kind: "error",
       message: redactCodexDiagnostic(failure.message),
     });
+    this.#disposeStallDetector();
     throw failure;
   }
 
@@ -2344,6 +2392,7 @@ export class CapabilityLiveSession {
       }
     }
     await this.#disconnect(reason);
+    this.#disposeStallDetector();
     await this.#port.stop();
     this.#authority.active = false;
     this.#status = "closed";
@@ -2638,6 +2687,7 @@ export class CapabilityLiveSession {
       return this.#codexToolResponse(runResult);
     }
     if (operationId === DISCOVER_TOOL) {
+      this.#stallDetector?.recordDiscovery();
       const args = record(request.params.arguments);
       try {
         const discovered = this.#dispatcher.discoverTools(
@@ -2675,12 +2725,14 @@ export class CapabilityLiveSession {
       beforeRevision,
     });
     this.#emit({ turnId, kind: "activity", reason: "tool_call" });
+    this.#stallDetector?.recordDispatchedCall();
     const result = await this.#dispatcher.dispatch({
       runId: this.#authority.runId,
       callId,
       operationId: semanticOperationId,
       input: semanticInput,
     });
+    this.#stallDetector?.recordCompletedCall();
     this.#recordStateRevision(turnId, semanticOperationId);
     const replayDisposition = result.ok ? text(record(result.result).disposition) : "";
     this.#appendEvidence("tool_result", turnId, {
@@ -2954,6 +3006,7 @@ export class CapabilityLiveSession {
       if (this.#turnWaiter !== null) {
         this.#turnWaiter.assistantText += text(params.delta);
         this.#publishAssistantProgress(turnId || this.#activeTurnId);
+        this.#stallDetector?.recordStreamOutput();
       }
     } else if (
       providerEvent.endsWith("_delta") ||
@@ -2974,6 +3027,7 @@ export class CapabilityLiveSession {
       if (assistantText.length > 0 && this.#turnWaiter !== null) {
         this.#turnWaiter.assistantText = assistantText;
         this.#publishAssistantProgress(turnId || this.#activeTurnId);
+        this.#stallDetector?.recordStreamOutput();
       }
     } else if (notification.method === "turn/completed") {
       const status = terminalStatus(turn.status);
@@ -3037,10 +3091,16 @@ export class CapabilityLiveSession {
     status: CapabilityLiveTurnResult["status"],
   ): PendingTurnCompletion {
     const waiter = this.#turnWaiter;
+    // Final stall evaluation before the turn settles: a turn that never made
+    // durable progress is durably recorded as stalled (safe fencing) instead
+    // of being silently retried or replayed.
+    const decision = this.#stallDetector?.evaluate() ?? null;
     if (waiter === null) {
       this.#recordTerminalFact(turnId, status);
       this.#activeTurnId = null;
       this.#status = "idle";
+      if (decision !== null && decision.stalled && !this.#stallFenced) this.#recordStallFence(decision);
+      this.#disposeStallDetector();
       return { waiter: null, result: { turnId, status, assistantText: "" } };
     }
     clearTimeout(waiter.timer);
@@ -3050,6 +3110,8 @@ export class CapabilityLiveSession {
     this.#recordTerminalFact(turnId, status);
     this.#activeTurnId = null;
     this.#status = "idle";
+    if (decision !== null && decision.stalled && !this.#stallFenced) this.#recordStallFence(decision);
+    this.#disposeStallDetector();
     return { waiter, result: { turnId, status, assistantText } };
   }
 
@@ -3065,6 +3127,52 @@ export class CapabilityLiveSession {
       reconciledByAttemptId: this.#currentAttemptId,
       observedAt: this.#now().toISOString(),
     });
+  }
+
+  /** Durably record a stalled-turn decision once (safe fencing: no blind replay). */
+  #recordStallFence(decision: ProgressStallDecision): void {
+    if (this.#stallFenced) return;
+    this.#stallFenced = true;
+    this.#lastStallDecision = decision;
+    this.#appendEvidence("diagnostic", this.#activeTurnId, {
+      code: "progress_stall_detected",
+      stallCode: decision.code,
+      reason: decision.reason,
+      silentMs: decision.silentMs,
+      lastProgressAt: decision.lastProgressAt,
+      pendingTools: decision.pendingTools,
+      dispatchedCalls: decision.dispatchedCalls,
+      completedCalls: decision.completedCalls,
+      discoveryEvents: decision.discoveryEvents,
+      nextBackoffMs: decision.nextBackoffMs,
+      persisted: this.#stallDetector?.persistedState() ?? null,
+    });
+    void this.#persist();
+  }
+
+  /** Re-evaluate the active turn for a stall on a bounded interval while it runs. */
+  #armStallEvaluation(): void {
+    this.#clearStallEvaluationTimer();
+    this.#stallEvaluationTimer = setTimeout(() => {
+      this.#stallEvaluationTimer = null;
+      void this.#stallDetector?.evaluate(); // onStall records the fence on first trip
+      if (this.#turnWaiter !== null && this.#stallDetector !== null) {
+        this.#armStallEvaluation();
+      }
+    }, this.#stallDetection.evaluationIntervalMs);
+  }
+
+  #clearStallEvaluationTimer(): void {
+    if (this.#stallEvaluationTimer !== null) {
+      clearTimeout(this.#stallEvaluationTimer);
+      this.#stallEvaluationTimer = null;
+    }
+  }
+
+  #disposeStallDetector(): void {
+    this.#clearStallEvaluationTimer();
+    this.#stallDetector?.dispose();
+    this.#stallDetector = null;
   }
 
   #rejectTurn(error: unknown): void {
@@ -3084,6 +3192,7 @@ export class CapabilityLiveSession {
       message: redactCodexDiagnostic(error instanceof Error ? error.message : String(error)),
     });
     waiter.reject(error instanceof Error ? error : new Error(String(error)));
+    this.#disposeStallDetector();
   }
 
   #appendTranscript(
