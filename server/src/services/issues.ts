@@ -9304,6 +9304,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       const relatedIssues = (await dbOrTx
         .select({
           id: issues.id,
+          status: issues.status,
           assigneeAgentId: issues.assigneeAgentId,
           assigneeUserId: issues.assigneeUserId,
           monitorNextCheckAt: issues.monitorNextCheckAt,
@@ -9314,6 +9315,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
           and(eq(issues.companyId, companyId), inArray(issues.id, deduped)),
         )) as Array<{
         id: string;
+        status: string;
         assigneeAgentId: string | null;
         assigneeUserId: string | null;
         monitorNextCheckAt: Date | null;
@@ -9357,6 +9359,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       const now = new Date();
       const orphaned = newBlockers.filter(
         (blocker) =>
+          blocker.status !== "done" && blocker.status !== "cancelled" &&
           blocker.parentId !== issueId &&
           !blocker.assigneeAgentId &&
           !blocker.assigneeUserId &&
