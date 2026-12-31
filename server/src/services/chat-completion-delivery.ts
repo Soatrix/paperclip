@@ -624,14 +624,16 @@ const MAX_NOTICE_TASKS = 10;
 
 function noticeLink(task: { identifier: string | null; id: string }) {
   const identifier = task.identifier ?? task.id;
-  const prefix = task.identifier ? task.identifier.slice(0, task.identifier.lastIndexOf('-')) : null;
-  return /${prefix ? `${prefix}/issues` : 'issues'}/${identifier};
+  const prefix = task.identifier ? task.identifier.slice(0, task.identifier.lastIndexOf("-")) : null;
+  return `/${prefix ? `${prefix}/issues` : "issues"}/${identifier}`;
 }
 
-async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<ReturnType<typeof loadAudience>>>): Promise<boolean> {
+async function deliverByGroupedNotice(connection: Db, head: Audience): Promise<boolean> {
   const noticed = await connection.transaction(async tx => {
+    // The source lock orders this with reset/supersede flows; a reset conversation
+    // fails current() below and its deliveries are superseded instead of noticed.
     const [source] = await tx.select({ id: issues.id }).from(issues)
-      .where(and(eq(issues.id, head.handoff.conversationId), eq(issues.companyId, head.handoff.companyId))).for('update');
+      .where(and(eq(issues.id, head.handoff.conversationId), eq(issues.companyId, head.handoff.companyId))).for("update");
     if (!source) return false;
     const rows = await tx.select({ delivery: deliveries, task: issues }).from(deliveries)
       .innerJoin(handoffs, and(eq(handoffs.taskId, deliveries.taskId), eq(handoffs.companyId, deliveries.companyId)))
@@ -640,16 +642,17 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
         eq(handoffs.conversationId, head.handoff.conversationId),
         eq(handoffs.agentId, head.handoff.agentId),
         eq(handoffs.sessionGeneration, head.handoff.sessionGeneration),
-        inArray(deliveries.status, ['pending', 'queued']), isNull(deliveries.targetRunId)))
+        inArray(deliveries.status, ["pending", "queued"]), isNull(deliveries.targetRunId)))
       .orderBy(asc(deliveries.createdAt), asc(deliveries.id))
       .limit(MAX_NOTICE_TASKS);
     const ready: { deliveryId: string; identifier: string | null; id: string; link: string }[] = [];
     for (const row of rows) {
-      const audience = await loadAudience(tx, row.delivery.id);
+      const [audience] = await loadAudiences(tx, [row.delivery.id]);
       if (!audience || !current(audience)) {
-        await tx.update(deliveries).set({ status: 'superseded' }).where(eq(deliveries.id, row.delivery.id));
+        await tx.update(deliveries).set({ status: "superseded" }).where(eq(deliveries.id, row.delivery.id));
         continue;
       }
+      if ((await dueStates(tx, audience.source, [audience])).get(row.delivery.id) !== "yes") continue;
       if (await deliverByEarlierReply(tx, audience, null)) continue;
       ready.push({ deliveryId: row.delivery.id, identifier: row.task.identifier,
         id: row.task.id, link: noticeLink(row.task) });
@@ -657,27 +660,27 @@ async function deliverByGroupedNotice(connection: Db, head: NonNullable<Awaited<
     if (ready.length === 0) return false;
     const body = ready.length === 1
       ? `Task [${ready[0].identifier ?? ready[0].id}](${ready[0].link}) finished.`
-      : `${ready.length} tasks finished:
-
-${ready.map(task => `- [${task.identifier ?? task.id}](${task.link})`).join('
-')}`;
+      : `${ready.length} tasks finished:\n\n${ready.map(task => `- [${task.identifier ?? task.id}](${task.link})`).join("\n")}`;
     const [comment] = await tx.insert(issueComments).values({
       companyId: head.handoff.companyId, issueId: head.handoff.conversationId, body,
-      origin: 'comment', authorType: 'system', metadata: null,
+      origin: "comment", authorType: "system", metadata: null,
+      // The chat shell collapses system comments to a one-liner titled from the
+      // presentation; without it the row falls back to "System update" plus the
+      // raw markdown body. The linked task stays in the body behind the expand.
       presentation: {
-        kind: 'system_notice', tone: 'success', density: 'compact',
+        kind: "system_notice", tone: "success", density: "compact",
         title: ready.length === 1
           ? `Task ${ready[0].identifier ?? ready[0].id} finished`
           : `${ready.length} tasks finished`,
         detailsDefaultOpen: false,
       },
     }).returning();
-    await tx.update(deliveries).set({ status: 'delivered', responseCommentId: comment.id, error: null })
+    await tx.update(deliveries).set({ status: "delivered", responseCommentId: comment.id, error: null })
       .where(and(inArray(deliveries.id, ready.map(row => row.deliveryId)),
-        inArray(deliveries.status, ['pending', 'queued'])));
+        inArray(deliveries.status, ["pending", "queued"])));
     const { publication } = await persistActivity(tx as unknown as Db, {
-      companyId: head.handoff.companyId, actorType: 'system', actorId: 'chat_completion_delivery',
-      action: 'issue.comment_added', entityType: 'issue', entityId: head.handoff.conversationId,
+      companyId: head.handoff.companyId, actorType: "system", actorId: "chat_completion_delivery",
+      action: "issue.comment_added", entityType: "issue", entityId: head.handoff.conversationId,
       details: { commentId: comment.id, taskCount: ready.length },
     });
     if (publication) publishActivity(publication);

@@ -2057,7 +2057,6 @@ export function createPostgresRunDispatchAdapter(
     void resultPromise.catch(() => {});
     return { dispatched: true as const, resultPromise };
   }
-  }
 
   async function dispatchResolvedInteractionIfCurrent<T>(
     input: DispatchResolvedInteractionInput<T>,

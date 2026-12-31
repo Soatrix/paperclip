@@ -548,53 +548,10 @@ export function createNativeProviderFailureObservation(
   };
   return {
     observe(event: PrpEvent) {
-      // Local stream/transport loss is not authority for provider-specific retries.
-      // Keep only the closed, runner-issued OpenCode transport diagnostic.
-      // In particular, never retain a providerFailure or its retry metadata from
-      // a terminal the provider did not actually report.
-      if (event.payload.providerTerminalObserved === false) {
-        if (provider.kind === "opencode" && event.sourceKind === "runner" &&
-            event.eventType === "turn.failed" && event.turnId && event.payload.status === "failed") {
-          const failure = record(event.payload.error);
-          // Upstream's stall reconciliation (#26804) fails a missed or retry-looped
-          // turn closed with these runner codes. Their diagnostics must survive this
-          // gate so the status arbiter can settle and retry the stalled turn; they
-          // still carry no provider recovery authority (no providerFailure fields).
-          if (failure.code === "opencode_server_exited" || failure.code === "opencode_event_stream_lost" ||
-              failure.code === "opencode_turn_stalled" || failure.code === "opencode_retry_stalled") {
-            failedTurns.set(event.turnId, {
-              provider: "opencode", category: "turn_failed",
-              ...runnerFailureCodeField(failure.code, OPENCODE_TURN_FAILURE_RUNNER_CODES),
-              ...openCodeStreamFailureFields(failure.opencodeFailure),
-            });
-          }
-        }
-        return;
-      }
+      // Preserve only the closed retired-tool diagnostic before rejecting transport-only retry evidence.
       if (event.sourceKind === "runner" && event.eventType === "turn.failed" && event.turnId
         && event.payload.status === "failed") {
-        const error = record(event.payload.error);
-        const failure = readProviderFailure(error.providerFailure);
-        // A startup refusal is handled by session-start admission, not a failed turn.
-        const errorCode = typeof error.code === "string" ? error.code : null;
-        const errorMessage = typeof error.message === "string" ? error.message : null;
-        if (event.payload.recoverable !== true && error.recoverable !== true &&
-            (errorCode === "input_too_large" || isProviderInputLimitError(errorCode, errorMessage))) {
-          inputLimitTurns.add(event.turnId);
-        }
-        if (failure && !providerFailures.has(event.turnId)) providerFailures.set(event.turnId, failure);
-        if (failure && !usageLimitFailure && (failure.category === "quota_exhausted" || failure.category === "rate_limit")) {
-          usageLimitFailure = failure;
-        }
-        // Antigravity's owned patch types Google's 503 as a transient overload:
-        // it takes the same bounded capacity retry as Codex's serverOverloaded.
-        if (antigravity && failure?.phase === "turn" && failure.category === "overloaded" && failure.retryability === "transient") {
-          overloadedTurnId = event.turnId;
-        }
         const errorRecord = record(event.payload.error);
-        if (provider.kind === "acpx" && (errorRecord.code === ACPX_STALLED_TOOL_ERROR_CODE || isAcpxStalledToolMessage(errorRecord.message))) {
-          stalledToolTurns.set(event.turnId, buildAcpxStalledToolClassification(errorRecord.message, provider.agent));
-        }
         if (provider.kind === "acpx") {
           const payload = record(event.payload);
           // A retired tool call failure is only valid when runner synthesized the failure event.
@@ -635,6 +592,55 @@ export function createNativeProviderFailureObservation(
             }
           }
         }
+      }
+      // Local stream/transport loss is not authority for provider-specific retries.
+      // Keep only the closed, runner-issued OpenCode transport diagnostic.
+      // In particular, never retain a providerFailure or its retry metadata from
+      // a terminal the provider did not actually report.
+      if (event.payload.providerTerminalObserved === false) {
+        if (provider.kind === "opencode" && event.sourceKind === "runner" &&
+            event.eventType === "turn.failed" && event.turnId && event.payload.status === "failed") {
+          const failure = record(event.payload.error);
+          // Upstream's stall reconciliation (#26804) fails a missed or retry-looped
+          // turn closed with these runner codes. Their diagnostics must survive this
+          // gate so the status arbiter can settle and retry the stalled turn; they
+          // still carry no provider recovery authority (no providerFailure fields).
+          if (failure.code === "opencode_server_exited" || failure.code === "opencode_event_stream_lost" ||
+              failure.code === "opencode_turn_stalled" || failure.code === "opencode_retry_stalled") {
+            failedTurns.set(event.turnId, {
+              provider: "opencode", category: "turn_failed",
+              ...runnerFailureCodeField(failure.code, OPENCODE_TURN_FAILURE_RUNNER_CODES),
+              ...openCodeStreamFailureFields(failure.opencodeFailure),
+            });
+          }
+        }
+        return;
+      }
+      if (event.sourceKind === "runner" && event.eventType === "turn.failed" && event.turnId
+        && event.payload.status === "failed") {
+        const error = record(event.payload.error);
+        const failure = readProviderFailure(error.providerFailure);
+        // A startup refusal is handled by session-start admission, not a failed turn.
+        const errorCode = typeof error.code === "string" ? error.code : null;
+        const errorMessage = typeof error.message === "string" ? error.message : null;
+        if (event.payload.recoverable !== true && error.recoverable !== true &&
+            (errorCode === "input_too_large" || isProviderInputLimitError(errorCode, errorMessage))) {
+          inputLimitTurns.add(event.turnId);
+        }
+        if (failure?.phase === "turn" && !providerFailures.has(event.turnId)) providerFailures.set(event.turnId, failure);
+        if (failure?.phase === "turn" && !usageLimitFailure && (failure.category === "quota_exhausted" || failure.category === "rate_limit")) {
+          usageLimitFailure = failure;
+        }
+        // Antigravity's owned patch types Google's 503 as a transient overload:
+        // it takes the same bounded capacity retry as Codex's serverOverloaded.
+        if (antigravity && failure?.phase === "turn" && failure.category === "overloaded" && failure.retryability === "transient") {
+          overloadedTurnId = event.turnId;
+        }
+        const errorRecord = record(event.payload.error);
+        if (provider.kind === "acpx" && (errorRecord.code === ACPX_STALLED_TOOL_ERROR_CODE || isAcpxStalledToolMessage(errorRecord.message))) {
+          stalledToolTurns.set(event.turnId, buildAcpxStalledToolClassification(errorRecord.message, provider.agent));
+        }
+
       }
       if ((provider.kind !== "codex" && provider.kind !== "opencode") ||
           event.sourceKind !== "runner" || event.eventType !== "turn.failed" || !event.turnId) return;
