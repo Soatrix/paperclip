@@ -967,3 +967,26 @@ ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused 
 ui/src/pages/org-chart/flow.test.ts :: FlowManager route computation
 ui/src/pages/org-chart/FlowLayer.test.tsx :: renders a ring for a back hint and pulses separate trees without a line
 ```
+
+### Integration checks for PR 147
+
+Keep the lazy editor handoff and composition guard alongside upstream paste-link handling. Run the LazyMarkdownEditor and InlineEditor suites. The git low-speed test follows the three retired workflow paths without enabling them. Run active-recovery-readiness-batch against indexed context and bound issue lookups.
+
+### NVIDIA NIM configuration check
+
+Before updating a LiteLLM model list and after rotating its shared credential,
+run `node scripts/check-litellm-credentials.mjs 'Nvidia NIM API Key' < models.json`
+in the protected configuration environment. Use the exact reusable credential
+name and an authoritative JSON object with a model_list array. Scope that
+inventory to deployments intended to use one shared NVIDIA credential.
+Avoid masked API responses or exports that insert placeholder fields.
+Never upload the input to CI or commit it.
+
+Exit 1 identifies zero-based deployment indices. Verify the shared credential
+in LiteLLM, set litellm_params.litellm_credential_name on each affected
+deployment and remove its inline api_key field in the source of truth.
+Repeat until exit 0. Exit 2 means the check could not run. Require success
+before applying the change, then probe each affected alias separately.
+This offline check cannot validate provider availability or edit database
+deployments. Run `node --test scripts/check-litellm-credentials.test.mjs`
+for regression coverage.

@@ -12,10 +12,10 @@ const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const guardedWorkflows = [
   ".github/workflows/pr-trusted.yml",
   ".github/workflows/ci-routing.yml",
-  ".github/workflows/cloud-readiness.yml",
+  ".github/retired-workflows/cloud-readiness.yml",
   ".github/workflows/release-verify.yml",
-  ".github/workflows/docker.yml",
-  ".github/workflows/docker-merge-group.yml",
+  ".github/retired-workflows/docker.yml",
+  ".github/retired-workflows/docker-merge-group.yml",
 ];
 
 function parseTopLevelEnv(workflowText) {

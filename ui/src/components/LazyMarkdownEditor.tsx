@@ -1,3 +1,5 @@
+import { isComposerSubmitEvent } from "../lib/composer-submit";
+import { applyTextareaPasteLink } from "../lib/paste-link";
 import {
   forwardRef,
   useCallback,
@@ -7,7 +9,6 @@ import {
   useRef,
   useState,
   type DragEvent,
-  type KeyboardEvent,
 } from "react";
 import { flushSync } from "react-dom";
 import type {
@@ -15,9 +16,7 @@ import type {
   MarkdownEditorRef,
   MentionOption,
 } from "./MarkdownEditor";
-import { isComposerSubmitEvent } from "../lib/composer-submit";
 import { applyTextareaListKeyDown } from "../lib/textarea-list-editing";
-import { applyTextareaPasteLink } from "../lib/paste-link";
 import { FILE_DROP_TARGET_ATTRIBUTE } from "../lib/file-drop-target";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import {
@@ -196,7 +195,6 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
     const editorHostRef = useRef<HTMLDivElement>(null);
     const transferringFocusRef = useRef(false);
     const [uploadError, setUploadError] = useState<string | null>(null);
-    const editorContainerRef = useRef<HTMLDivElement>(null);
     const innerRef = useRef<MarkdownEditorRef>(null);
     const fallbackRef = useRef<HTMLTextAreaElement>(null);
     const focusedFallbackRef = useRef(false);
@@ -397,7 +395,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
           }
         },
         clear: () => {
-          if (isEditorReadyRef.current && innerRef.current) {
+          if (innerRef.current) {
             innerRef.current.clear();
             return;
           }
@@ -543,9 +541,32 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
           }}
           onDragOver={handleDragOver}
           onDrop={handleDrop}
+          onPaste={(event) => {
+            if (readOnly) return;
+            const pastedText = event.clipboardData?.getData("text/plain");
+            if (!pastedText) return;
+            const textarea = event.currentTarget;
+            const next = applyTextareaPasteLink(
+              {
+                value,
+                selectionStart: textarea.selectionStart ?? value.length,
+                selectionEnd: textarea.selectionEnd ?? value.length,
+              },
+              pastedText,
+            );
+            if (!next) return;
+            event.preventDefault();
+            onChange(next.value);
+            startLoading();
+            requestAnimationFrame(() => {
+              if (fallbackRef.current) {
+                fallbackRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
+              }
+            });
+          }}
           onKeyDown={(event) => {
             if (readOnly) return;
-            if (onSubmit && isSubmitKeyEvent(event, submitKey, composingRef.current)) {
+            if (onSubmit && !composingRef.current && isComposerSubmitEvent(event, submitKey)) {
               event.preventDefault();
               event.stopPropagation();
               onSubmit();
@@ -586,7 +607,6 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
         />
       </div>
     );
-    );
 
     return (
       <>
@@ -609,99 +629,7 @@ export const LazyMarkdownEditor = forwardRef<MarkdownEditorRef, LazyMarkdownEdit
               onSubmit={onSubmit}
               submitKey={submitKey}
               readOnly={readOnly}
-              rows={1}
-              onPointerDown={() => {
-                if (!readOnly) startLoading();
-              }}
-              onFocus={() => {
-                focusedFallbackRef.current = true;
-                if (!readOnly) startLoading();
-              }}
-              onBlur={() => {
-                focusedFallbackRef.current = false;
-                pendingFocusRef.current = false;
-                onBlur?.();
-              }}
-              onCompositionStart={() => {
-                composingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                composingRef.current = false;
-                if (pendingUpgradeRef.current && loadedEditor) {
-                  applyLoadedEditor(loadedEditor);
-                }
-                showReadyEditor();
-              }}
-              onChange={(event) => {
-                if (readOnly) return;
-                onChange(event.target.value);
-                startLoading();
-              }}
-              onDragOver={handleDragOver}
-              onDrop={handleDrop}
-              onPaste={(event) => {
-                if (readOnly) return;
-                const pastedText = event.clipboardData?.getData("text/plain");
-                if (!pastedText) return;
-                const textarea = event.currentTarget;
-                const next = applyTextareaPasteLink(
-                  {
-                    value,
-                    selectionStart: textarea.selectionStart ?? value.length,
-                    selectionEnd: textarea.selectionEnd ?? value.length,
-                  },
-                  pastedText,
-                );
-                if (!next) return;
-                event.preventDefault();
-                onChange(next.value);
-                startLoading();
-                requestAnimationFrame(() => {
-                  if (fallbackRef.current) {
-                    fallbackRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
-                  }
-                });
-              }}
-              onKeyDown={(event) => {
-                if (readOnly) return;
-                if (onSubmit && !composingRef.current && isComposerSubmitEvent(event, submitKey)) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onSubmit();
-                  return;
-                }
-                const textarea = event.currentTarget;
-                const next = applyTextareaListKeyDown(
-                  {
-                    value,
-                    selectionStart: textarea.selectionStart ?? value.length,
-                    selectionEnd: textarea.selectionEnd ?? value.length,
-                  },
-                  {
-                    key: event.key,
-                    shiftKey: event.shiftKey,
-                    metaKey: event.metaKey,
-                    ctrlKey: event.ctrlKey,
-                    altKey: event.altKey,
-                    isComposing: composingRef.current || event.nativeEvent.isComposing,
-                    keyCode: event.keyCode,
-                  },
-                  { submitKey },
-                );
-                if (!next) return;
-                event.preventDefault();
-                onChange(next.value);
-                requestAnimationFrame(() => {
-                  if (fallbackRef.current) {
-                    fallbackRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
-                  }
-                });
-              }}
-              className={cn(
-                "block w-full resize-none border-0 bg-transparent text-foreground placeholder:text-muted-foreground outline-none",
-                bordered ? "min-h-(--sz-12rem) px-3 py-2 text-sm" : "px-1 py-1 text-sm",
-                contentClassName,
-              )}
+              {...restProps}
             />
           </div>
         ) : null}

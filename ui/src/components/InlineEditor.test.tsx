@@ -130,7 +130,6 @@ describe("InlineEditor restoring a draft after a reload", () => {
     expect(textarea()?.value).toBe("My title");
     expect(textarea()?.getAttribute("aria-invalid")).toBe("true");
   });
-  });
 
   it("keeps an offline draft open until it can be saved", async () => {
     serverTitle = "Old title";

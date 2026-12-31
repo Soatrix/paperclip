@@ -1115,106 +1115,18 @@ export function aiConnectionService(db: Db) {
           { userId },
         );
         secretId = secret.id;
-      } else {
-        // For gateway connections with api_key method, check for existing shared credentials
-        // to prevent stale inline copies when a shared credential is rotated.
-        let reuseExistingSecret = false;
-        if (
-          input.method === "api_key" &&
-          input.ownership === "shared" &&
-          routing?.kind === "gateway" &&
-          verifiedCredential
-        ) {
-          // Look for an existing company secret with the same credential value
-          // that is used by another gateway connection with the same baseUrl.
-          const existingSecrets = await tx
-            .select({ id: companySecrets.id, name: companySecrets.name })
-            .from(companySecrets)
-            .where(
-              and(
-                eq(companySecrets.companyId, companyId),
-                eq(companySecrets.provider, "local_encrypted"),
-                eq(companySecrets.status, "active"),
-              ),
-            );
-          for (const candidate of existingSecrets) {
-            const candidateValue = await secrets.resolveSecretValue(
-              companyId,
-              candidate.id,
-              "latest",
-              {
-                consumerType: "tool_connection",
-                consumerId: "credential-reuse-check",
-                configPath: "ai.credential",
-                responsibleUserId: userId,
-                actorType: "system",
-                actorId: "credential-reuse-check",
-              },
-            );
-            if (candidateValue === verifiedCredential) {
-              // Verify this secret is used by a gateway connection with the same baseUrl
-              const [grantRef] = await tx
-                .select({ grantId: connectionGrants.id })
-                .from(connectionGrants)
-                .innerJoin(
-                  toolConnections,
-                  and(
-                    eq(toolConnections.id, connectionGrants.connectionId),
-                    eq(toolConnections.companyId, connectionGrants.companyId),
-                  ),
-                )
-                .where(
-                  and(
-                    eq(connectionGrants.companyId, companyId),
-                    eq(connectionGrants.status, "active"),
-                    sql`${connectionGrants.credentialSecretRefs} @> '[{"secretId": "${candidate.id}", "configPath": "ai.credential"}]'::jsonb`,
-                    eq(toolConnections.connectionPurpose, "ai"),
-                  ),
-                )
-                .limit(1);
-              if (grantRef) {
-                const [existingConn] = await tx
-                  .select({ routing: toolConnections.config })
-                  .from(toolConnections)
-                  .innerJoin(
-                    connectionGrants,
-                    eq(connectionGrants.connectionId, toolConnections.id),
-                  )
-                  .where(
-                    and(
-                      eq(toolConnections.companyId, companyId),
-                      eq(connectionGrants.id, grantRef.grantId),
-                      eq(toolConnections.connectionPurpose, "ai"),
-                    ),
-                  )
-                  .limit(1);
-                const existingRouting = existingConn?.config?.ai?.routing;
-                const newBaseUrl = routing.baseUrl?.replace(/\/+$/, "");
-                const existingBaseUrl = existingRouting?.baseUrl?.replace(/\/+$/, "");
-                if (existingBaseUrl && newBaseUrl && existingBaseUrl === newBaseUrl) {
-                  // Found a matching shared gateway credential - reuse it
-                  secretId = candidate.id;
-                  reuseExistingSecret = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
-        if (!reuseExistingSecret) {
-          secretId = (
-            await secrets.create(
-              companyId,
-              {
-                name: `ai-${grantId}`,
-                provider: "local_encrypted",
-                value: verifiedCredential,
-              },
-              { userId },
-            )
-          ).id;
-        }
-      }
+      } else
+        secretId = (
+          await secrets.create(
+            companyId,
+            {
+              name: `ai-${grantId}`,
+              provider: "local_encrypted",
+              value: verifiedCredential,
+            },
+            { userId },
+          )
+        ).id;
       if (input.agentIds.length) {
         const targets = await tx
           .select({ id: agents.id })
@@ -1816,66 +1728,5 @@ export function aiConnectionService(db: Db) {
       grantIds: grants.filter((grant) => grant.status !== "revoked").map((grant) => grant.id),
     };
   }
-  /** Detect credential drift across gateway connections sharing the same baseUrl.
-   * Returns groups of connections that have different secrets but identical credential values,
-   * indicating stale inline copies that should be consolidated to a shared secret. */
-  async function detectGatewayCredentialDrift(companyId: string) {
-    const allAccounts = await rows(companyId);
-    const gatewayAccounts = allAccounts.filter(({ connection }) => {
-      const metadata = aiConnectionMetadataSchema.safeParse(connection.config.ai);
-      return metadata.success && metadata.data.routing?.kind === "gateway" && metadata.data.method === "api_key";
-    });
-    const secretToConnections = new Map<string, Array<{ connectionId: string; grantId: string; name: string; baseUrl: string }>>();
-    for (const { connection, grant } of gatewayAccounts) {
-      const ref = grant.credentialSecretRefs.find((r) => r.configPath === "ai.credential");
-      if (!ref) continue;
-      const metadata = aiConnectionMetadataSchema.parse(connection.config.ai);
-      const baseUrl = metadata.routing!.baseUrl?.replace(/\/+$/, "");
-      if (!baseUrl) continue;
-      const key = `${ref.secretId}:${baseUrl}`;
-      const existing = secretToConnections.get(key);
-      if (existing) existing.push({ connectionId: connection.id, grantId: grant.id, name: connection.name, baseUrl });
-      else secretToConnections.set(key, [{ connectionId: connection.id, grantId: grant.id, name: connection.name, baseUrl }]);
-    }
-    // Group by baseUrl and credential value to find duplicates
-    const baseUrlGroups = new Map<string, Map<string, Array<{ connectionId: string; grantId: string; name: string; secretId: string }>>>();
-    for (const { connection, grant } of gatewayAccounts) {
-      const ref = grant.credentialSecretRefs.find((r) => r.configPath === "ai.credential");
-      if (!ref) continue;
-      const metadata = aiConnectionMetadataSchema.parse(connection.config.ai);
-      const baseUrl = metadata.routing!.baseUrl?.replace(/\/+$/, "");
-      if (!baseUrl) continue;
-      // Resolve the credential value (redacted for drift detection)
-      const [secret] = await db.select({ id: companySecrets.id }).from(companySecrets).where(and(eq(companySecrets.companyId, companyId), eq(companySecrets.id, ref.secretId)));
-      if (!secret) continue;
-      const context = { consumerType: "tool_connection" as const, consumerId: connection.id, configPath: "ai.credential", responsibleUserId: grant.subjectUserId, actorType: "system" as const, actorId: "drift-detection" };
-      let credentialHash: string;
-      if (secret.scope === "user") {
-        const result = await secretService(db).resolveUserSecretValue(companyId, { definitionId: secret.userSecretDefinitionId!, responsibleUserId: secret.ownerUserId!, required: true, version: "latest" }, context);
-        credentialHash = result ? createHash("sha256").update(result.value).digest("hex").slice(0, 16) : "unavailable";
-      } else {
-        const value = await secretService(db).resolveSecretValue(companyId, secret.id, "latest", context);
-        credentialHash = value ? createHash("sha256").update(value).digest("hex").slice(0, 16) : "unavailable";
-      }
-      const urlGroup = baseUrlGroups.get(baseUrl) ?? new Map();
-      const hashGroup = urlGroup.get(credentialHash) ?? [];
-      hashGroup.push({ connectionId: connection.id, grantId: grant.id, name: connection.name, secretId: ref.secretId });
-      urlGroup.set(credentialHash, hashGroup);
-      baseUrlGroups.set(baseUrl, urlGroup);
-    }
-    const driftGroups: Array<{ baseUrl: string; credentialHash: string; connections: Array<{ connectionId: string; grantId: string; name: string; secretId: string }> }> = [];
-    for (const [baseUrl, hashGroups] of baseUrlGroups) {
-      for (const [credentialHash, connections] of hashGroups) {
-        if (connections.length > 1) {
-          // Multiple connections share the same credential value but have different secrets
-          const uniqueSecrets = new Set(connections.map(c => c.secretId));
-          if (uniqueSecrets.size > 1) {
-            driftGroups.push({ baseUrl, credentialHash, connections });
-          }
-        }
-      }
-    }
-    return driftGroups;
-  }
-  return { list, selectDecision, selectFastResponse, selectImageGeneration, selectPromptInjectionPrevention, quotaAccounts, subscriptionAccounts: (companyId: string, userId: string) => quotaAccounts(companyId, userId, true), refreshQuotaCredential, select, credential, runtimeCredential, probeUsage, accountIdentity, save, setDefault, updateSettings, membership, markAuthenticationFailed, detectGatewayCredentialDrift };
+  return { list, selectDecision, selectFastResponse, selectImageGeneration, selectPromptInjectionPrevention, quotaAccounts, subscriptionAccounts: (companyId: string, userId: string) => quotaAccounts(companyId, userId, true), refreshQuotaCredential, select, credential, runtimeCredential, probeUsage, accountIdentity, save, setDefault, updateSettings, membership, markAuthenticationFailed };
 }
