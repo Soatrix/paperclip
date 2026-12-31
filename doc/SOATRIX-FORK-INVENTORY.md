@@ -967,3 +967,7 @@ ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused 
 ui/src/pages/org-chart/flow.test.ts :: FlowManager route computation
 ui/src/pages/org-chart/FlowLayer.test.tsx :: renders a ring for a back hint and pulses separate trees without a line
 ```
+
+### Integration checks for PR 147
+
+Keep the lazy editor handoff and composition guard alongside upstream paste-link handling. Run the LazyMarkdownEditor and InlineEditor suites. The git low-speed test follows the three retired workflow paths without enabling them. Run active-recovery-readiness-batch against indexed context and bound issue lookups.
