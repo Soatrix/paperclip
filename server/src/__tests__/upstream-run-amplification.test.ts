@@ -201,7 +201,8 @@ describeDb("upstream run & control-plane amplification fixes", () => {
   });
 
   it("scopes remote workspace snapshot retention to hinted workspaceIds instead of scanning all committed snapshots", async () => {
-    const now = new Date("2026-12-22T15:00:00.000Z");
+    // Match the coordinator clock so a new deletion deadline is not already due.
+    const now = new Date();
     const targetWsId = randomUUID();
     const otherWsIds: string[] = [];
 
