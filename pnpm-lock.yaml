@@ -39,7 +39,7 @@ overrides:
 
 patchedDependencies:
   '@agentclientprotocol/claude-agent-acp@0.73.0':
-    hash: bbjjj7n3fbmhr65dn5jaoztolu
+    hash: b7erjp326oerzb72evglf6aw7i
     path: patches/@agentclientprotocol__claude-agent-acp@0.73.0.patch
   '@agentclientprotocol/codex-acp@1.6.2':
     hash: bvbb42pki4fievxllq5kgmahxa
@@ -62,9 +62,9 @@ patchedDependencies:
   '@discordjs/ws@1.2.3':
     hash: vbylpnnxt5av2zdnuqmf6hjyjy
     path: patches/@discordjs__ws@1.2.3.patch
-  '@grpc/grpc-js@1.14.6':
-    hash: tyqd53ho3vfifhvqzgmknecaae
-    path: patches/@grpc__grpc-js@1.14.6.patch
+  '@grpc/grpc-js@1.14.5':
+    hash: 2gupk5aljoylvwm3bxxadj7gqq
+    path: patches/@grpc__grpc-js@1.14.5.patch
   '@photon-ai/advanced-imessage@2.2.0':
     hash: olz4onnbjnmzkp3l73buyb3day
     path: patches/@photon-ai__advanced-imessage@2.2.0.patch
@@ -75,7 +75,7 @@ patchedDependencies:
     hash: 55uhvnotpqyiy37rn3pqpukhei
     path: patches/embedded-postgres@18.1.0-beta.16.patch
   postgres@3.4.9:
-    hash: ytekst2rmjxnpjid7nc5vtqtma
+    hash: hpu2thqu34wkfrc5reetmjvy7y
     path: patches/postgres@3.4.9.patch
 
 importers:
@@ -168,7 +168,7 @@ importers:
         version: 17.4.2
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma))
+        version: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y))
       embedded-postgres:
         specifier: ^18.1.0-beta.16
         version: 18.1.0-beta.16(patch_hash=55uhvnotpqyiy37rn3pqpukhei)
@@ -177,7 +177,7 @@ importers:
         version: 1.1.1
       postgres:
         specifier: 3.4.9
-        version: 3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)
+        version: 3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -218,7 +218,7 @@ importers:
     dependencies:
       '@agentclientprotocol/claude-agent-acp':
         specifier: ^0.73.0
-        version: 0.73.0(patch_hash=bbjjj7n3fbmhr65dn5jaoztolu)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
+        version: 0.73.0(patch_hash=b7erjp326oerzb72evglf6aw7i)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
       '@anthropic-ai/sdk':
         specifier: 1.22.0
         version: 1.22.0(zod@4.6.7)
@@ -443,13 +443,13 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma))
+        version: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y))
       embedded-postgres:
         specifier: ^18.1.0-beta.16
         version: 18.1.0-beta.16(patch_hash=55uhvnotpqyiy37rn3pqpukhei)
       postgres:
         specifier: 3.4.9
-        version: 3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)
+        version: 3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -543,7 +543,7 @@ importers:
     dependencies:
       '@agentclientprotocol/claude-agent-acp':
         specifier: 0.73.0
-        version: 0.73.0(patch_hash=bbjjj7n3fbmhr65dn5jaoztolu)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
+        version: 0.73.0(patch_hash=b7erjp326oerzb72evglf6aw7i)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
       '@agentclientprotocol/codex-acp':
         specifier: 1.6.2
         version: 1.6.2(patch_hash=bvbb42pki4fievxllq5kgmahxa)
@@ -651,8 +651,8 @@ importers:
         specifier: ^16.0.1
         version: 16.0.3(rollup@4.63.1)
       '@rollup/plugin-typescript':
-        specifier: ^12.4.0
-        version: 12.4.0(rollup@4.63.1)(tslib@2.8.1)(typescript@7.0.2)
+        specifier: ^12.1.2
+        version: 12.3.0(rollup@4.63.1)(tslib@2.8.1)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3
@@ -802,8 +802,8 @@ importers:
         specifier: ^16.0.1
         version: 16.0.3(rollup@4.63.1)
       '@rollup/plugin-typescript':
-        specifier: ^12.4.0
-        version: 12.4.0(rollup@4.63.1)(tslib@2.8.1)(typescript@7.0.2)
+        specifier: ^12.1.2
+        version: 12.3.0(rollup@4.63.1)(tslib@2.8.1)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3
@@ -945,7 +945,7 @@ importers:
         version: 0.5.0
       '@agentclientprotocol/claude-agent-acp':
         specifier: 0.73.0
-        version: 0.73.0(patch_hash=bbjjj7n3fbmhr65dn5jaoztolu)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
+        version: 0.73.0(patch_hash=b7erjp326oerzb72evglf6aw7i)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
       '@agentclientprotocol/codex-acp':
         specifier: 1.6.2
         version: 1.6.2(patch_hash=bvbb42pki4fievxllq5kgmahxa)
@@ -995,8 +995,8 @@ importers:
         specifier: 1.2.3
         version: 1.2.3(patch_hash=vbylpnnxt5av2zdnuqmf6hjyjy)
       '@grpc/grpc-js':
-        specifier: 1.14.6
-        version: 1.14.6(patch_hash=tyqd53ho3vfifhvqzgmknecaae)
+        specifier: 1.14.5
+        version: 1.14.5(patch_hash=2gupk5aljoylvwm3bxxadj7gqq)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.3
         version: 1.32.3(zod@4.6.7)
@@ -1062,10 +1062,10 @@ importers:
         version: link:../packages/skills-catalog
       '@photon-ai/advanced-imessage':
         specifier: 2.2.0
-        version: 2.2.0(patch_hash=olz4onnbjnmzkp3l73buyb3day)(@grpc/grpc-js@1.14.6(patch_hash=tyqd53ho3vfifhvqzgmknecaae))(nice-grpc-common@2.0.4)(nice-grpc@2.1.17)
+        version: 2.2.0(patch_hash=olz4onnbjnmzkp3l73buyb3day)(@grpc/grpc-js@1.14.5(patch_hash=2gupk5aljoylvwm3bxxadj7gqq))(nice-grpc-common@2.0.4)(nice-grpc@2.1.17)
       '@vercel/connect':
         specifier: 2.3.3
-        version: 2.3.3(@chat-adapter/slack@4.39.0(patch_hash=eskb5kxp7eud5v3ostluhynfoa)(ai@7.0.130(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(ai@7.0.130(zod@4.6.7))(better-auth@1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))))
+        version: 2.3.3(@chat-adapter/slack@4.39.0(patch_hash=eskb5kxp7eud5v3ostluhynfoa)(ai@7.0.130(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(ai@7.0.130(zod@4.6.7))(better-auth@1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))))
       acorn:
         specifier: 8.18.0
         version: 8.18.0
@@ -1083,7 +1083,7 @@ importers:
         version: 3.0.1(ajv@8.20.0)
       better-auth:
         specifier: 1.7.31
-        version: 1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
+        version: 1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
       chat:
         specifier: 4.39.0
         version: 4.39.0(ai@7.0.130(zod@4.6.7))(zod@4.6.7)
@@ -1104,7 +1104,7 @@ importers:
         version: 17.4.2
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma))
+        version: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y))
       embedded-postgres:
         specifier: ^18.1.0-beta.16
         version: 18.1.0-beta.16(patch_hash=55uhvnotpqyiy37rn3pqpukhei)
@@ -1411,9 +1411,6 @@ importers:
       '@paperclipai/plugin-sdk':
         specifier: workspace:*
         version: link:../packages/plugins/sdk
-      '@sentry/browser':
-        specifier: 10.71.0
-        version: 10.71.0
       '@storybook/addon-a11y':
         specifier: 11.0.7
         version: 11.0.7(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))
@@ -2799,8 +2796,8 @@ packages:
     os: [linux]
     hasBin: true
 
-  '@grpc/grpc-js@1.14.6':
-    resolution: {integrity: sha512-SgC/B3/VZ8lTyOZ4Cwk6f1skWhmkNAaVfiX90qd5u1rRXGKk1//8FTUEN9GvOUq7rfWIqAYkA3CoyumYVpOS6g==}
+  '@grpc/grpc-js@1.14.5':
+    resolution: {integrity: sha512-7VZM+SVdEcUUqSQeNI3zM8Qs/BhQKZndPo2h5VkYkAM8Iz0wJIa8mKV5ekQGqG8UUsnkQ0NMxIxwkIHYvj0qOw==}
     engines: {node: '>=12.10.0'}
 
   '@grpc/proto-loader@0.8.1':
@@ -3282,7 +3279,6 @@ packages:
   '@mdxeditor/editor@4.2.3':
     resolution: {integrity: sha512-5uz0vjZ8YhFFk2k23BJKPZyvAmV6dHXW3vJ9YzDeM6o7gz0G7V0Dpjj3ngmuez/9+lkx6wRlnaRfLWRqzQopAA==}
     engines: {node: '>=16'}
-    deprecated: 'Security fixes: upgrade to 5.0.5, or at least 4.6.8 on 4.x. See https://github.com/mdx-editor/editor/security/advisories'
     peerDependencies:
       react: ^19.2.8
       react-dom: ^19.2.8
@@ -5011,8 +5007,8 @@ packages:
       rollup:
         optional: true
 
-  '@rollup/plugin-typescript@12.4.0':
-    resolution: {integrity: sha512-uoPHN8pMUiscraTNDqgGujU4UI5jmmhz9h1GLwJO0OasHBpYInFr0gann+lkCxnna15Ow2kKhxygkEThpJ1DRw==}
+  '@rollup/plugin-typescript@12.3.0':
+    resolution: {integrity: sha512-7DP0/p7y3t67+NabT9f8oTBFE6gGkto4SA6Np2oudYmZE/m1dt8RB0SjL1msMxFpLo631qjRCcBlAbq1ml/Big==}
     engines: {node: '>=14.0.0'}
     peerDependencies:
       rollup: '>=4.59.0'
@@ -5026,15 +5022,6 @@ packages:
 
   '@rollup/pluginutils@5.3.0':
     resolution: {integrity: sha512-5EdhGZtnu3V88ces7s53hhfK5KSASnJZv8Lulpc04cWO3REESroJXg73DFsOmgbU2BhwV0E20bu2IDZb3VKW4Q==}
-    engines: {node: '>=14.0.0'}
-    peerDependencies:
-      rollup: '>=4.59.0'
-    peerDependenciesMeta:
-      rollup:
-        optional: true
-
-  '@rollup/pluginutils@5.6.1':
-    resolution: {integrity: sha512-UlITTvTz384lAedpWucinI8jncqZ8tTf4CqupMVwu5NAoLYkugx4qQuw6WhST2gYKjg5UKiklmg32imWF2bX8Q==}
     engines: {node: '>=14.0.0'}
     peerDependencies:
       rollup: '>=4.59.0'
@@ -5179,34 +5166,6 @@ packages:
   '@sapphire/snowflake@3.5.5':
     resolution: {integrity: sha512-xzvBr1Q1c4lCe7i6sRnrofxeO1QTP/LKQ6A6qy0iB4x5yfiSfARMEQEghojzTNALDTcv8En04qYNIco9/K9eZQ==}
     engines: {node: '>=v14.0.0', npm: '>=7.0.0'}
-
-  '@sentry/browser-utils@10.71.0':
-    resolution: {integrity: sha512-Djhb+RdEwSdYTlDaMzc2uRCA+bYDIFsFCtZzKEtB9UR7lJNV/bJ0k3el3ifaVGTRELO8WBll/X0elty1Dk5tTw==}
-    engines: {node: '>=18'}
-
-  '@sentry/browser@10.71.0':
-    resolution: {integrity: sha512-fTE9tUDoggJSFv8cQ+h1UA9onovOoUNJWu8Var1MXmUVuVG/W3WqzJFVyKArZMj95lizZkq8aiS63SURvrBsFQ==}
-    engines: {node: '>=18'}
-
-  '@sentry/conventions@0.16.0':
-    resolution: {integrity: sha512-fO9PLmHdVURcSPUpWCItWAtgKiMwGdJHbovoSEyLplX5sxs2ugvI4CBPTrkkgqhObnZOD0CnWBKDzSVQYBKEyQ==}
-    engines: {node: '>=14'}
-
-  '@sentry/core@10.71.0':
-    resolution: {integrity: sha512-OIjT7rzcWJjUC6r3eBT3Td1j0afDBMkbbx9jTocSD+ZSfc25eEU7hoIPS0WvfeIOTIN3y8bfQnXavwMReaNVHQ==}
-    engines: {node: '>=18'}
-
-  '@sentry/feedback@10.71.0':
-    resolution: {integrity: sha512-4+zMAmn1DcbYBtFE0pWt6zo8vWoBHTuP/UhtCMTCoGB4sVYvmwRxv9Hc9OpRHSzE9kSl8beD0zKFxuoVHizKQQ==}
-    engines: {node: '>=18'}
-
-  '@sentry/replay-canvas@10.71.0':
-    resolution: {integrity: sha512-YTqesxBh9arExI49LrTm4Y2/xPX40q2GWi0gWRw6lNfYtyNz7/ZfHi8/1N6JEc8dldTslqFhII6ZFecUyU9iaA==}
-    engines: {node: '>=18'}
-
-  '@sentry/replay@10.71.0':
-    resolution: {integrity: sha512-ytEgVg7isvavQL6hgsgYeuSCkcA3EyOKm9lMLQOZTLkiUCtFT/ItWwGNhzS46vQ6wsTv3Uc0Y1JlcJHSFKe/Kg==}
-    engines: {node: '>=18'}
 
   '@shikijs/core@4.4.3':
     resolution: {integrity: sha512-QCR4q2ZO/ILJEuwiBMel4wdcTDb1JGwfjKTxPDF6x8ixOaluPrVqIn06C99AcRPhmYlBR56d/Fb+GN58GzExpg==}
@@ -5652,9 +5611,6 @@ packages:
 
   '@types/estree-jsx@1.0.5':
     resolution: {integrity: sha512-52CcUVNFyfb1A2ALocQw/Dd1BQFNmSdkuC3BkZ6iqhdMfQz7JWOFRuJFloOzjk+6WijU56m9oKXFAXc7o3Towg==}
-
-  '@types/estree@1.0.11':
-    resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
 
   '@types/estree@1.0.9':
     resolution: {integrity: sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==}
@@ -7303,10 +7259,6 @@ packages:
     resolution: {integrity: sha512-UfoeMA6fIJ8wTYFEUjelnaGI67v6+N7qXJEvQuIGa99l4xsCruSYOVSQ0uPANn4dAzm8lkYPaKLrrijLq7x23w==}
     engines: {node: '>= 0.4'}
 
-  is-core-module@2.19.0:
-    resolution: {integrity: sha512-9RFA8t3DI4yJRmG7MC+rbUmT7pRwW+YdIUdHqSmXgsjNdFNRqqWmlZm8iVxqL6SvuGXFK+MUhGZVPa68KUbZHw==}
-    engines: {node: '>= 0.4'}
-
   is-decimal@2.0.1:
     resolution: {integrity: sha512-AAB9hiomQs5DXWcRB1rqsxGUstbRroFOPPVAomNk/3XHR5JyEZChOyTWe2oayKnsSsr/kcGqF+z6yuH6HHpN0A==}
 
@@ -8565,11 +8517,6 @@ packages:
     engines: {node: '>= 0.4'}
     hasBin: true
 
-  resolve@1.22.14:
-    resolution: {integrity: sha512-1ZjYvR9sbkiwC5+9QHetqW5HmA2pHRMaoupD01t2HlYnV/vydC2zPwLixhsMieSWVZt0JJRg5LVIk0Ow1D/TrA==}
-    engines: {node: '>= 0.4'}
-    hasBin: true
-
   retry@0.13.1:
     resolution: {integrity: sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==}
     engines: {node: '>= 4'}
@@ -9349,7 +9296,7 @@ snapshots:
     dependencies:
       '@1password/sdk-core': 0.5.0
 
-  '@agentclientprotocol/claude-agent-acp@0.73.0(patch_hash=bbjjj7n3fbmhr65dn5jaoztolu)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))':
+  '@agentclientprotocol/claude-agent-acp@0.73.0(patch_hash=b7erjp326oerzb72evglf6aw7i)(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))':
     dependencies:
       '@agentclientprotocol/sdk': 1.4.0(zod@4.6.7)
       '@anthropic-ai/claude-agent-sdk': 0.3.354(@anthropic-ai/sdk@1.22.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(zod@4.6.7)
@@ -9948,12 +9895,12 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
 
-  '@better-auth/drizzle-adapter@1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))':
+  '@better-auth/drizzle-adapter@1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))':
     dependencies:
       '@better-auth/core': 1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
       '@better-auth/utils': 0.5.3
     optionalDependencies:
-      drizzle-orm: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma))
+      drizzle-orm: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y))
 
   '@better-auth/kysely-adapter@1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(kysely@0.29.10)':
     dependencies:
@@ -10843,7 +10790,7 @@ snapshots:
   '@github/copilot-linux-x64@1.0.88':
     optional: true
 
-  '@grpc/grpc-js@1.14.6(patch_hash=tyqd53ho3vfifhvqzgmknecaae)':
+  '@grpc/grpc-js@1.14.5(patch_hash=2gupk5aljoylvwm3bxxadj7gqq)':
     dependencies:
       '@grpc/proto-loader': 0.8.1
       '@js-sdsl/ordered-map': 4.4.2
@@ -11952,11 +11899,11 @@ snapshots:
     dependencies:
       '@noble/hashes': 1.8.2
 
-  '@photon-ai/advanced-imessage@2.2.0(patch_hash=olz4onnbjnmzkp3l73buyb3day)(@grpc/grpc-js@1.14.6(patch_hash=tyqd53ho3vfifhvqzgmknecaae))(nice-grpc-common@2.0.4)(nice-grpc@2.1.17)':
+  '@photon-ai/advanced-imessage@2.2.0(patch_hash=olz4onnbjnmzkp3l73buyb3day)(@grpc/grpc-js@1.14.5(patch_hash=2gupk5aljoylvwm3bxxadj7gqq))(nice-grpc-common@2.0.4)(nice-grpc@2.1.17)':
     dependencies:
       '@bufbuild/protobuf': 2.16.0
     optionalDependencies:
-      '@grpc/grpc-js': 1.14.6(patch_hash=tyqd53ho3vfifhvqzgmknecaae)
+      '@grpc/grpc-js': 1.14.5(patch_hash=2gupk5aljoylvwm3bxxadj7gqq)
       nice-grpc: 2.1.17
       nice-grpc-common: 2.0.4
 
@@ -12970,10 +12917,10 @@ snapshots:
     optionalDependencies:
       rollup: 4.63.1
 
-  '@rollup/plugin-typescript@12.4.0(rollup@4.63.1)(tslib@2.8.1)(typescript@7.0.2)':
+  '@rollup/plugin-typescript@12.3.0(rollup@4.63.1)(tslib@2.8.1)(typescript@7.0.2)':
     dependencies:
-      '@rollup/pluginutils': 5.6.1(rollup@4.63.1)
-      resolve: 1.22.14
+      '@rollup/pluginutils': 5.3.0(rollup@4.63.1)
+      resolve: 1.22.11
       typescript: 7.0.2
     optionalDependencies:
       rollup: 4.63.1
@@ -12982,14 +12929,6 @@ snapshots:
   '@rollup/pluginutils@5.3.0(rollup@4.63.1)':
     dependencies:
       '@types/estree': 1.0.9
-      estree-walker: 2.0.2
-      picomatch: 4.0.7
-    optionalDependencies:
-      rollup: 4.63.1
-
-  '@rollup/pluginutils@5.6.1(rollup@4.63.1)':
-    dependencies:
-      '@types/estree': 1.0.11
       estree-walker: 2.0.2
       picomatch: 4.0.7
     optionalDependencies:
@@ -13078,40 +13017,6 @@ snapshots:
       lodash: 4.18.1
 
   '@sapphire/snowflake@3.5.5': {}
-
-  '@sentry/browser-utils@10.71.0':
-    dependencies:
-      '@sentry/conventions': 0.16.0
-      '@sentry/core': 10.71.0
-
-  '@sentry/browser@10.71.0':
-    dependencies:
-      '@sentry/browser-utils': 10.71.0
-      '@sentry/conventions': 0.16.0
-      '@sentry/core': 10.71.0
-      '@sentry/feedback': 10.71.0
-      '@sentry/replay': 10.71.0
-      '@sentry/replay-canvas': 10.71.0
-
-  '@sentry/conventions@0.16.0': {}
-
-  '@sentry/core@10.71.0':
-    dependencies:
-      '@sentry/conventions': 0.16.0
-
-  '@sentry/feedback@10.71.0':
-    dependencies:
-      '@sentry/core': 10.71.0
-
-  '@sentry/replay-canvas@10.71.0':
-    dependencies:
-      '@sentry/core': 10.71.0
-      '@sentry/replay': 10.71.0
-
-  '@sentry/replay@10.71.0':
-    dependencies:
-      '@sentry/browser-utils': 10.71.0
-      '@sentry/core': 10.71.0
 
   '@shikijs/core@4.4.3':
     dependencies:
@@ -13583,9 +13488,7 @@ snapshots:
 
   '@types/estree-jsx@1.0.5':
     dependencies:
-      '@types/estree': 1.0.11
-
-  '@types/estree@1.0.11': {}
+      '@types/estree': 1.0.9
 
   '@types/estree@1.0.9': {}
 
@@ -13794,14 +13697,14 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.3.3(@chat-adapter/slack@4.39.0(patch_hash=eskb5kxp7eud5v3ostluhynfoa)(ai@7.0.130(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(ai@7.0.130(zod@4.6.7))(better-auth@1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))))':
+  '@vercel/connect@2.3.3(@chat-adapter/slack@4.39.0(patch_hash=eskb5kxp7eud5v3ostluhynfoa)(ai@7.0.130(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(ai@7.0.130(zod@4.6.7))(better-auth@1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))))':
     dependencies:
       '@vercel/oidc': 3.8.9
     optionalDependencies:
       '@chat-adapter/slack': 4.39.0(patch_hash=eskb5kxp7eud5v3ostluhynfoa)(ai@7.0.130(zod@4.6.7))(zod@4.6.7)
       '@modelcontextprotocol/sdk': 1.32.3(zod@4.6.7)
       ai: 7.0.130(zod@4.6.7)
-      better-auth: 1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
+      better-auth: 1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
 
   '@vercel/oidc@3.2.0': {}
 
@@ -13998,10 +13901,10 @@ snapshots:
 
   before-after-hook@4.0.0: {}
 
-  better-auth@1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))):
+  better-auth@1.7.31(@opentelemetry/api@1.9.1)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))(pg@8.18.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@30.0.1(@noble/hashes@2.5.1))(vite@8.4.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))):
     dependencies:
       '@better-auth/core': 1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
-      '@better-auth/drizzle-adapter': 1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)))
+      '@better-auth/drizzle-adapter': 1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)))
       '@better-auth/kysely-adapter': 1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)(kysely@0.29.10)
       '@better-auth/memory-adapter': 1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
       '@better-auth/mongo-adapter': 1.7.31(@better-auth/core@1.7.31(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
@@ -14018,7 +13921,7 @@ snapshots:
       nanostores: 1.5.5
       zod: 4.6.7
     optionalDependencies:
-      drizzle-orm: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma))
+      drizzle-orm: 0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y))
       pg: 8.18.0
       react: 19.2.8
       react-dom: 19.2.8(react@19.2.8)
@@ -14575,12 +14478,12 @@ snapshots:
       esbuild: 0.25.12
       tsx: 4.23.15
 
-  drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)):
+  drizzle-orm@0.45.4(@opentelemetry/api@1.9.1)(kysely@0.29.10)(pg@8.18.0)(postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)):
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       kysely: 0.29.10
       pg: 8.18.0
-      postgres: 3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma)
+      postgres: 3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y)
 
   dunder-proto@1.0.1:
     dependencies:
@@ -14644,7 +14547,7 @@ snapshots:
       es-errors: 1.3.0
       get-intrinsic: 1.3.0
       has-tostringtag: 1.0.2
-      hasown: 2.0.4
+      hasown: 2.0.2
 
   es-toolkit@1.52.0: {}
 
@@ -15175,10 +15078,6 @@ snapshots:
   is-core-module@2.16.1:
     dependencies:
       hasown: 2.0.2
-
-  is-core-module@2.19.0:
-    dependencies:
-      hasown: 2.0.4
 
   is-decimal@2.0.1: {}
 
@@ -15876,7 +15775,7 @@ snapshots:
 
   micromark-extension-mdx-expression@3.0.1:
     dependencies:
-      '@types/estree': 1.0.11
+      '@types/estree': 1.0.9
       devlop: 1.1.0
       micromark-factory-mdx-expression: 2.0.3
       micromark-factory-space: 2.0.1
@@ -15904,7 +15803,7 @@ snapshots:
 
   micromark-extension-mdxjs-esm@3.0.0:
     dependencies:
-      '@types/estree': 1.0.11
+      '@types/estree': 1.0.9
       devlop: 1.1.0
       micromark-core-commonmark: 2.0.3
       micromark-util-character: 2.1.1
@@ -15940,7 +15839,7 @@ snapshots:
 
   micromark-factory-mdx-expression@2.0.3:
     dependencies:
-      '@types/estree': 1.0.11
+      '@types/estree': 1.0.9
       devlop: 1.1.0
       micromark-factory-space: 2.0.1
       micromark-util-character: 2.1.1
@@ -16004,7 +15903,7 @@ snapshots:
 
   micromark-util-events-to-acorn@2.0.3:
     dependencies:
-      '@types/estree': 1.0.11
+      '@types/estree': 1.0.9
       '@types/unist': 3.0.3
       devlop: 1.1.0
       estree-util-visit: 2.0.0
@@ -16126,7 +16025,7 @@ snapshots:
 
   nice-grpc@2.1.17:
     dependencies:
-      '@grpc/grpc-js': 1.14.6(patch_hash=tyqd53ho3vfifhvqzgmknecaae)
+      '@grpc/grpc-js': 1.14.5(patch_hash=2gupk5aljoylvwm3bxxadj7gqq)
       abort-controller-x: 0.5.0
       nice-grpc-common: 2.0.4
 
@@ -16483,7 +16382,7 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  postgres@3.4.9(patch_hash=ytekst2rmjxnpjid7nc5vtqtma): {}
+  postgres@3.4.9(patch_hash=hpu2thqu34wkfrc5reetmjvy7y): {}
 
   powershell-utils@0.1.0: {}
 
@@ -16797,13 +16696,6 @@ snapshots:
   resolve@1.22.11:
     dependencies:
       is-core-module: 2.16.1
-      path-parse: 1.0.7
-      supports-preserve-symlinks-flag: 1.0.0
-
-  resolve@1.22.14:
-    dependencies:
-      es-errors: 1.3.0
-      is-core-module: 2.19.0
       path-parse: 1.0.7
       supports-preserve-symlinks-flag: 1.0.0
 

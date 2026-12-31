@@ -6,6 +6,7 @@ import { createGrokRoutineDispatcher } from "../services/grok-bot/dispatcher.js"
 import { grokRoutineService } from "../services/grok-bot/routine.js";
 import { assertNoExternalOverlap, withExternalAdmissionGuard } from "../modules/external-agents/admission.js";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { createPublicMcpTransfers } from "../services/public-mcp/file-transfers.js";
