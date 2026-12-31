@@ -209,7 +209,19 @@ export async function readActiveRecoveryReadinessBatch(
         select 1 from ${heartbeatRuns}
         where ${heartbeatRuns.companyId} = target.company_id
           and ${heartbeatRuns.status} in (${ACTIVE_RUN_STATUSES_SQL})
-          and coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = target.issue_id::text
+          -- Keep the context lookup aligned with company_live_ctx_issue_idx.
+          -- A bound issue overrides stale JSON, including a conflicting taskId.
+          and coalesce(${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = target.issue_id::text
+          and (${heartbeatRuns.issueId} is null or ${heartbeatRuns.issueId} = target.issue_id)
+          and coalesce(${heartbeatRuns.contextSnapshot} ->> 'recoveryActionId', '') <> target.action_id::text
+      )
+      or exists (
+        select 1 from ${heartbeatRuns}
+        where ${heartbeatRuns.companyId} = target.company_id
+          and ${heartbeatRuns.issueId} = target.issue_id
+          -- Give the planner the actual batch keys even for skewed company data.
+          and ${heartbeatRuns.issueId} = any(${sql.param(issueIds)}::uuid[])
+          and ${heartbeatRuns.status} in (${ACTIVE_RUN_STATUSES_SQL})
           and coalesce(${heartbeatRuns.contextSnapshot} ->> 'recoveryActionId', '') <> target.action_id::text
       )
       or exists (
