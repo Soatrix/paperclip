@@ -94,6 +94,24 @@ setTimeout(() => process.exit(0), 8000);
     expect(result.errorMessage).toContain("no model or tool progress");
   });
 
+  it("keeps the idle stop and retry deadline after just one init frame", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paperclip-idle-init-"));
+    const command = makeCli(dir, `
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "session-1" }) + "\\n");
+setTimeout(() => process.exit(0), 8000);
+`);
+    const start = Date.now();
+    const result = await execute(buildContext({ command, outputIdleTimeoutSec: 1 }));
+    expect(result.errorCode).toBe("claude_output_idle");
+    expect(result.errorFamily).toBe("transient_upstream");
+    expect(Date.parse(String(result.retryNotBefore))).toBeGreaterThanOrEqual(start + 150_000);
+    expect(result.resultJson).toMatchObject({
+      retryNotBefore: result.retryNotBefore,
+      transientRetryNotBefore: result.retryNotBefore,
+    });
+    expect(result.clearSession).toBe(false);
+  });
+
   it("stops discovery and diagnostic noise without model progress", async () => {
     const dir = mkdtempSync(join(tmpdir(), "paperclip-output-idle-"));
     const command = makeCli(dir, `

@@ -218,6 +218,35 @@ describe.skipIf(!support.supported)("unattended work limit", () => {
     expect(await f.holds("escalated")).toHaveLength(0);
   }, 30_000);
 
+  it("pauses repeated idle failures across automatic paths until a person acts", async () => {
+    const f = await fixture();
+    await f.past(3);
+    await db.update(heartbeatRuns).set({ status: "failed", errorCode: "claude_output_idle" })
+      .where(eq(heartbeatRuns.issueId, f.issueId));
+    expect(await f.decide("issue_monitor_due")).toBeNull();
+    expect(await f.decide("transient_failure_retry")).toMatchObject({ limit: "output_idle", runs: 3 });
+    await f.wake();
+    expect(execute).not.toHaveBeenCalled();
+    expect(await f.status()).toBe("blocked");
+    expect(await f.holds("escalated")).toHaveLength(1);
+    await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId, authorType: "user",
+      authorUserId: "owner", body: "Connection restored." });
+    expect(await f.decide()).toBeNull();
+  }, 30_000);
+
+  it("requires three consecutive idle failures without recorded progress", async () => {
+    const f = await fixture();
+    await f.past(4);
+    const rows = await db.update(heartbeatRuns).set({ status: "failed", errorCode: "claude_output_idle" })
+      .where(eq(heartbeatRuns.issueId, f.issueId)).returning();
+    const middle = rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[1]!;
+    await db.update(heartbeatRuns).set({ lastUsefulActionAt: middle.startedAt }).where(eq(heartbeatRuns.id, middle.id));
+    expect(await f.decide()).toBeNull();
+    await db.update(heartbeatRuns).set({ lastUsefulActionAt: null, status: "succeeded", errorCode: null })
+      .where(eq(heartbeatRuns.id, middle.id));
+    expect(await f.decide()).toBeNull();
+  });
+
   it("allows retries below the limits", async () => {
     const f = await fixture();
     await f.past(restarts.short - 1);
