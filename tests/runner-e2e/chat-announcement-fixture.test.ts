@@ -46,12 +46,12 @@ describe("singleton announcement fixture admission", () => {
     ).toThrow(/PAPERCLIP_EVALS_HISTORY_ORIGIN/);
   });
   it("wires RUNNER_E2E_HISTORY_PUBLIC_BASE_URL into runner-e2e execution steps in workflows", async () => {
-    const fullStack = await readFile(path.join(repositoryRoot, ".github/workflows/runner-full-stack-e2e.yml"), "utf8");
+    const fullStack = await readFile(path.join(repositoryRoot, ".github/retired-workflows/runner-full-stack-e2e.yml"), "utf8");
     const step = (source: string, name: string) => source.split(`      - name: ${name}\n`)[1]!.split(/\n      - /u)[0]!;
     for (const name of ["Run bounded campaign and retain feedback review", "Run paid cell"]) {
       expect(step(fullStack, name)).toContain("RUNNER_E2E_HISTORY_PUBLIC_BASE_URL: ${{ vars.RUNNER_E2E_HISTORY_PUBLIC_BASE_URL }}");
     }
-    const testops = await readFile(path.join(repositoryRoot, ".github/workflows/chat-catalog-testops-case.yml"), "utf8");
+    const testops = await readFile(path.join(repositoryRoot, ".github/retired-workflows/chat-catalog-testops-case.yml"), "utf8");
     expect(step(testops, "Execute only the selected original case with zero retries")).toContain(
       "RUNNER_E2E_HISTORY_PUBLIC_BASE_URL: ${{ vars.RUNNER_E2E_HISTORY_PUBLIC_BASE_URL }}",
     );
