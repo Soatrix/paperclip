@@ -3970,29 +3970,41 @@ export function recoveryService(
     if (!scheduledRun) {
       try {
         if (timing.delayMs === 0) {
-          const enqueuedRun = await deps.enqueueWakeup(agentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: ISSUE_DISPOSITION_REPAIR_RETRY_REASON,
-            idempotencyKey,
-            payload: withRecoveryContext(
-              {
-                issueId: input.issue.id,
-                retryOfRunId: input.latestRun?.id ?? null,
-                recoveryActionId: input.action.id,
-                dispositionRepairFingerprint: input.fingerprint,
-                dispositionRepairAttempt: input.attempt,
-                bypassContinuationSummaryPark: true,
-              },
-              "normal_model",
-            ),
-            requestedByActorType: "system",
-            requestedByActorId: null,
-            contextSnapshot: context,
-            ...(input.legacyEpisode ? { issueStateGuard: { statuses: [input.issue.status], assigneeAgentId: agentId } } : {}),
-          });
-          scheduledRun = enqueuedRun ?? (await findScheduledRun());
-          created = Boolean(enqueuedRun);
+          try {
+            const enqueuedRun = await deps.enqueueWakeup(agentId, {
+              source: "automation",
+              triggerDetail: "system",
+              reason: ISSUE_DISPOSITION_REPAIR_RETRY_REASON,
+              idempotencyKey,
+              payload: withRecoveryContext(
+                {
+                  issueId: input.issue.id,
+                  retryOfRunId: input.latestRun?.id ?? null,
+                  recoveryActionId: input.action.id,
+                  dispositionRepairFingerprint: input.fingerprint,
+                  dispositionRepairAttempt: input.attempt,
+                  bypassContinuationSummaryPark: true,
+                },
+                "normal_model",
+              ),
+              requestedByActorType: "system",
+              requestedByActorId: null,
+              contextSnapshot: context,
+              ...(input.legacyEpisode ? { issueStateGuard: { statuses: [input.issue.status], assigneeAgentId: agentId } } : {}),
+            });
+            scheduledRun = enqueuedRun ?? (await findScheduledRun());
+            created = Boolean(enqueuedRun);
+          } catch (error) {
+            // Two concurrent repair checks can both observe no scheduled run and
+            // race to enqueue the same idempotency key. The partial unique index
+            // on agent_wakeup_requests disposes the duplicate: the winner keeps
+            // its run, the loser re-finds and reuses it instead of creating a
+            // second repair run (the deduplicated-concurrent-replay invariant).
+            if (!isUniqueViolation(error)) throw error;
+            const winningRun = await findScheduledRun();
+            if (!winningRun) throw error;
+            scheduledRun = winningRun;
+          }
         } else {
           scheduledRun = await db.transaction(async (tx) => {
             await notifyScheduledRetryDispatch(tx, { companyId: input.issue.companyId, issueId: input.issue.id });
