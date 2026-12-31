@@ -445,6 +445,7 @@ export function IssueProperties({
   const [blockingExpanded, setBlockingExpanded] = useState(false);
   const [subtasksOpen, setSubtasksOpen] = useState(false);
   const [relatedTasksExpanded, setRelatedTasksExpanded] = useState(false);
+  const [subTasksExpanded, setSubTasksExpanded] = useState(false);
   const [parentOpen, setParentOpen] = useState(false);
   const [parentSearch, setParentSearch] = useState("");
   const [reviewersOpen, setReviewersOpen] = useState(false);
@@ -471,6 +472,7 @@ export function IssueProperties({
     setBlockedByExpanded(false);
     setBlockingExpanded(false);
     setRelatedTasksExpanded(false);
+    setSubTasksExpanded(false);
   }, [issue.id]);
 
   const { data: session } = useQuery({

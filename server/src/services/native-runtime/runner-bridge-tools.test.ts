@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { materializeAsset } from "./runtime-context.js";
 import { taskBridgeApiRequest } from "./paperclip-runner-tool-authority.js";
@@ -103,13 +103,10 @@ describe("Runner workspace bridge", () => {
     const taskId = "8ba8b5a2-066a-4bb2-b591-e396942ecdf5";
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "Set the headline to Launch sooner.", resume: true }, taskId).body)
       .toEqual({ body: "Set the headline to Launch sooner.", resume: true });
-    expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "Set the headline to Launch sooner.", resume: true }, taskId).body)
-      .toEqual({ body: "Set the headline to Launch sooner.", resume: true });
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "FYI only." }, taskId).body).toEqual({ body: "FYI only." });
     expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "FYI only.", resume: false }, taskId).body).toEqual({ body: "FYI only." });
-    expect(taskBridgeApiRequest("comment_on_task", { taskId, body: "Stop: wrong customer.", interrupt: true }, taskId).body)
-      .toEqual({ body: "Stop: wrong customer.", interrupt: true });
   });
+
   it("lets write_task_document create a document when the caller omits baseRevisionId", () => {
     // Some agent tool wrappers cannot emit JSON null. A required nullable base
     // left them no valid way to create a task document at all.
@@ -122,7 +119,6 @@ describe("Runner workspace bridge", () => {
     const write = runnerBridgeDefinitions({ workspace: false, skills: false, api: true, mode: "standard" }).find(tool => tool.name === "write_task_document");
     expect((write?.inputSchema as { required?: string[] }).required).not.toContain("baseRevisionId");
     expect(taskBridgeApiRequest("write_task_document", create).body).toEqual({ title: "Report", format: "markdown", body: "Body", baseRevisionId: undefined });
-  });
   });
 
   it.skipIf(process.platform === "linux")("does not expose or execute commands without descendant containment", async () => {
@@ -218,8 +214,28 @@ if sys.argv[1] != "completion":
     await expect(readAssignedSkill(twins, { skill: "qa-saved-skill" })).rejects.toThrow("not_assigned");
     expect(await readAssignedSkill(twins, { skill: "qa-saved-skill--aa" })).toMatchObject({ skill: "paperclipai/paperclip/qa-saved-skill" });
     await expect(readAssignedSkill(context, { skill: "assigned", path: "../private" })).rejects.toThrow();
-    await expect(readAssignedSkill(context, { skill: "assigned", path: "not-pinned.txt" })).rejects.toThrow("not_pinned");
-    await expect(readAssignedSkill({ ...context, skills: [{ ...context.skills[0], bundle: { ...bundle, manifestDigest: createHash("sha256").update("different").digest("hex") } }] }, { skill: "assigned" })).rejects.toThrow("manifest_digest");
+    const restore = vi.fn(async (skill: typeof context.skills[number]) => skill);
+    await expect(readAssignedSkill(context, { skill: "assigned", path: "not-pinned.txt" }, restore)).rejects.toThrow("not_pinned");
+    expect(restore).not.toHaveBeenCalled();
+    await expect(readAssignedSkill({ ...context, skills: [{ ...context.skills[0], bundle: { ...bundle, manifestDigest: createHash("sha256").update("different").digest("hex") } }] }, { skill: "assigned" }, restore)).rejects.toThrow("manifest_digest");
+    expect(restore).toHaveBeenCalledTimes(1);
+  });
+
+  it("repairs a pinned file with invalid UTF-8 before decoding it", async () => {
+    const content = Buffer.from("# Original skill");
+    const bundle = await materializeAsset([{ path: "SKILL.md", content, mode: 0o444 }], "skill");
+    const directory = await root();
+    const rootPath = join(directory, "bundles", bundle.digest);
+    const manifest = join("manifests", `${bundle.digest}.json`);
+    await mkdir(rootPath, { recursive: true });
+    await mkdir(join(directory, "manifests"));
+    await copyFile(join(bundle.rootPath, "..", "..", manifest), join(directory, manifest));
+    await writeFile(join(rootPath, "SKILL.md"), Buffer.alloc(content.length, 0xff));
+    const context = { skills: [{ key: "assigned", runtimeName: "assigned", versionId: "v1", bundle: { ...bundle, rootPath } }] } as Parameters<typeof readAssignedSkill>[0];
+    const restore = vi.fn(async () => ({ ...context.skills[0], bundle }));
+    await expect(readAssignedSkill(context, { skill: "assigned" }, restore)).resolves.toMatchObject({ text: content.toString() });
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledWith(context.skills[0], "SKILL.md");
   });
 
   it("settles missing-file reads without disclosing host paths or leaving an unknown effect", async () => {

@@ -275,7 +275,7 @@ export function Companies() {
           )}
           {!hasSelection && (
             <>
-              {isCloud ? null : (
+              {companyCreationManaged ? null : (
                 <Button size="sm" onClick={() => openOnboarding()}>
                   <Plus className="h-3.5 w-3.5 mr-1.5" />
                   New Organization
