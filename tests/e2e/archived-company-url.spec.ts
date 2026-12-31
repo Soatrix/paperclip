@@ -57,9 +57,12 @@ test("archived company URLs bounce cold arrivals and honor deliberate visits", a
   // Cold arrival #1: a fresh load straight onto the archived company's
   // remembered URL (previously the first-open blank-screen crash) bounces
   // to an active company.
-  await page.goto(`/${archived.prefix}/dashboard`);
-  await page.waitForURL(awayFromArchived, { timeout: 15_000 });
-  await expect(page.getByText("Archived Loop Archived is archived")).toBeVisible();
+  // Observe the short-lived toast before dashboard assets finish loading.
+  await page.goto(`/${archived.prefix}/dashboard`, { waitUntil: "commit" });
+  await Promise.all([
+    page.waitForURL(awayFromArchived, { timeout: 15_000 }),
+    expect(page.getByText("Archived Loop Archived is archived")).toBeVisible({ timeout: 15_000 }),
+  ]);
   expect(fatal, `crash on direct load of archived company URL:\n${fatal.join("\n")}`).toEqual([]);
 
   // Cold arrival #2: re-arrival at the archived URL (previously the
