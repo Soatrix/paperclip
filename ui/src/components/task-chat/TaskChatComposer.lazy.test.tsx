@@ -19,6 +19,8 @@ import { TaskChatComposer } from "./TaskChatComposer";
 const mockControl = vi.hoisted(() => ({
   mounts: 0,
   focusCalls: 0,
+  /** Delay in ms before the mock editor reports hasInput; 0 means immediately. */
+  inputDelayMs: 0,
   /** Keeps the mounted editor without an editable element, as Lexical does at first. */
   holdReady: false,
 }));
