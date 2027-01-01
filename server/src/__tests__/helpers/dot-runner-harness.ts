@@ -80,7 +80,14 @@ export function setDotRunnerDb(nextDb: ReturnType<typeof createDb>) {
 export function useDotRunnerHarness(dbPrefix = "paperclip-dot-runner-") {
   beforeAll(async () => {
     const runnerRoot = fileURLToPath(new URL("../../../../packages/paperclip-runner/", import.meta.url));
-    execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", join(runnerRoot, "runner/Cargo.toml"), "-p", "paperclip-runner-core", "--bin", "paperclip-runnerd"], { cwd: runnerRoot, stdio: "inherit", timeout: 300000 });
+    // The nightly lanes download the daemon built from this same commit into
+    // the target/release path and mark it provisioned: the lanes carry no cargo
+    // cache, so building here recompiles the crate tree for minutes with no test
+    // progress and the file-stall watchdog stops the run mid-build. Local runs
+    // still build, and cargo keeps a local build up to date.
+    if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED !== "1") {
+      execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", join(runnerRoot, "runner/Cargo.toml"), "-p", "paperclip-runner-core", "--bin", "paperclip-runnerd"], { cwd: runnerRoot, stdio: "inherit", timeout: 600_000 });
+    }
     if (externalUrl) await applyPendingMigrations(externalUrl);
     else temporary = await startEmbeddedPostgresTestDatabase(dbPrefix);
     db = createDb(externalUrl ?? temporary.connectionString);
@@ -90,7 +97,7 @@ export function useDotRunnerHarness(dbPrefix = "paperclip-dot-runner-") {
     vi.stubEnv("PAPERCLIP_RUNNER_STATE_DIR", join(root, "runner-state"));
     vi.stubEnv("PAPERCLIP_SECRETS_MASTER_KEY", randomBytes(32).toString("base64"));
     await instanceSettingsService(db).updateExperimental({ enablePublicMcp: true, enableOpenAiDot: true, enableNativeRunner: false });
-  }, 360000);
+  }, 660_000);
   aroundEach(async runTest => {
     try {
       await runTest();

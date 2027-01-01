@@ -118,7 +118,7 @@ describe("Runner workspace bridge", () => {
     expect(schema.safeParse({ ...create, baseRevisionId: "none" }).success).toBe(false);
     const write = runnerBridgeDefinitions({ workspace: false, skills: false, api: true, mode: "standard" }).find(tool => tool.name === "write_task_document");
     expect((write?.inputSchema as { required?: string[] }).required).not.toContain("baseRevisionId");
-    expect(taskBridgeApiRequest("write_task_document", create).body).toEqual({ title: "Report", format: "markdown", body: "Body", baseRevisionId: undefined });
+    expect(taskBridgeApiRequest("write_task_document", create, taskId).body).toEqual({ title: "Report", format: "markdown", body: "Body", baseRevisionId: undefined });
   });
 
   it.skipIf(process.platform === "linux")("does not expose or execute commands without descendant containment", async () => {

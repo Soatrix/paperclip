@@ -5,8 +5,6 @@ import { DELIVERY_QUEUES } from "../services/delivery-work-notifications.js";
 import { createGrokRoutineDispatcher } from "../services/grok-bot/dispatcher.js";
 import { grokRoutineService } from "../services/grok-bot/routine.js";
 import { assertNoExternalOverlap, withExternalAdmissionGuard } from "../modules/external-agents/admission.js";
-import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { createPublicMcpTransfers } from "../services/public-mcp/file-transfers.js";
@@ -24,7 +22,7 @@ import { join } from "node:path";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
-import { describe, expect, it, onTestFinished, vi, beforeAll, afterEach, afterAll } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { assets, authUsers, budgetPolicies, costEvents, grokBotRoutines, grokBotDispatches, agents, companies, companyMemberships, createDb, dotAgentBindings, dotMailboxItems, dotRunnerAssignments, dotRunnerOperations, heartbeatRuns, mcpOauthGrants, mcpOauthTokens, issueAttachments, activityLog, agentWakeupRequests, issueComments, issueRecoveryActions, issues, nativeRunResults, nativeRunFinalizations, completionContracts, mcpEventDeliveries, mcpEventSubscriptions, workAssessments, statusDecisions, issueThreadInteractions } from "@paperclipai/db";
 import { createPublicMcpOAuth, DEVICE_GRANT } from "../services/public-mcp/oauth.js";
 import { createPublicMcpEvents } from "../services/public-mcp/events.js";
@@ -47,47 +45,6 @@ import { meterDatabaseStatements, type MeteredStatement } from "./helpers/databa
 import { db, externalUrl, fixture, gateway, grokTestClient, holdGrokOperation as holdDotRunnerOperation, offeredWork, root, startExternalChatAssignment, startRunnerTestServer, temporary, uploadGrantUrl, useDotRunnerHarness } from "./helpers/dot-runner-harness.js";
 
 describe("durable Dot Runner integration", () => {
-  let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
-  let db: ReturnType<typeof createDb>;
-  let root: string;
-  beforeAll(async () => {
-    const runnerRoot = fileURLToPath(new URL("../../../packages/paperclip-runner/", import.meta.url));
-    // The nightly lanes download the daemon built from this same commit into
-    // the target/release path below and mark it provisioned: the lanes carry
-    // no cargo cache, so building here recompiles the crate tree for minutes
-    // with no test progress and the file-stall watchdog stops the run
-    // mid-build (nightly run 51410193251, server shard 1/8). Local runs
-    // still build, and cargo keeps a local build up to date.
-    if (process.env.PAPERCLIP_RUNNER_RELEASE_BINARIES_PROVISIONED !== "1") {
-      execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", join(runnerRoot, "runner/Cargo.toml"), "-p", "paperclip-runner-core", "--bin", "paperclip-runnerd"], { cwd: runnerRoot, stdio: "inherit", timeout: 600_000 });
-    }
-    if (externalUrl) await applyPendingMigrations(externalUrl);
-    else temporary = await startEmbeddedPostgresTestDatabase("paperclip-dot-runner-");
-    db = createDb(externalUrl ?? temporary.connectionString);
-    root = await mkdtemp(join(tmpdir(), "paperclip-dot-state-"));
-    vi.stubEnv("PAPERCLIP_IN_WORKTREE", "false");
-    vi.stubEnv("PAPERCLIP_RUNNER_BINARY", join(runnerRoot, "runner/target/release", process.platform === "win32" ? "paperclip-runnerd.exe" : "paperclip-runnerd"));
-    vi.stubEnv("PAPERCLIP_RUNNER_STATE_DIR", join(root, "runner-state"));
-    vi.stubEnv("PAPERCLIP_SECRETS_MASTER_KEY", randomBytes(32).toString("base64"));
-    await instanceSettingsService(db).updateExperimental({ enablePublicMcp: true, enableOpenAiDot: true, enableNativeRunner: false });
-  }, 660_000);
-  afterEach(async () => {
-    const { heartbeatService } = await import("../services/heartbeat.js");
-    dotRunnerBroker(db, { heartbeat: heartbeatService(db) });
-    await instanceSettingsService(db).updateExperimental({ enableGrokBot: false, enableNativeRunner: false });
-  });
-  afterAll(async () => {
-    try {
-      await db?.$client.end({ timeout: 1 });
-      await temporary?.cleanup();
-    } finally {
-      try {
-        if (root) await rm(root, { recursive: true, force: true });
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    }
-  });
   useDotRunnerHarness();
 
   it("releases a runtime listener with an open upgraded socket before the next test", async () => {

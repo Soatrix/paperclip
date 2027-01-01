@@ -300,7 +300,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       const uniqueIds = [...new Set(ids.filter((id) => UUID_RE.test(id)))];
       if (uniqueIds.length === 0) return [];
       const rows = await retryIdempotentDatabaseOperation(() =>
-        getCompanyQuery(db).where(inArray(companies.id, uniqueIds)));
+        getCompanyQuery(db, { ids: uniqueIds }));
       return rows.map((row) => enrichCompany(row));
     },
 
@@ -310,8 +310,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       // as HTTP 500 from GET /api/companies/:companyId. Treat them as
       // not-found so the route returns 404.
       if (!UUID_RE.test(id)) return null;
-      const row = await retryIdempotentDatabaseOperation(() => getCompanyQuery(db)
-        .where(eq(companies.id, id))
+      const row = await retryIdempotentDatabaseOperation(() => getCompanyQuery(db, id)
         .then((rows) => rows[0] ?? null));
       if (!row) return null;
       return enrichCompany(row);
