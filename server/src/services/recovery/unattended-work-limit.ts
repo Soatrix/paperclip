@@ -33,6 +33,8 @@ export const UNATTENDED_WORK_LIMITS = {
   shortWindowMs: 6 * 60 * 60_000,
   longWindowMs: 24 * 60 * 60_000,
   /** Runs Paperclip itself started to retry, continue or repair the task. */
+  /** Initial attempt plus two retries without useful action, even across retry paths. */
+  consecutiveIdleFailures: 3,
   restarts: { short: 12, long: 24 },
   /** Every run without a person, including monitors, other agents and child tasks. */
   runs: { short: 40, long: 100 },
@@ -54,6 +56,7 @@ const LIMIT_REACHED_ACTION = "issue.unattended_work_limit_reached";
 export type UnattendedWork = {
   /** Whether the run about to start is one of Paperclip's own restarts. */
   isRestart: boolean;
+  consecutiveIdleFailures?: number;
   restartsShort: number;
   restartsLong: number;
   runsShort: number;
@@ -63,7 +66,7 @@ export type UnattendedWork = {
   stoppedBy: UnattendedWorkLimitReached | null;
 };
 
-export type UnattendedWorkLimitReached = { limit: "restarts" | "runs" | "restart_tokens"; windowHours: number; runs: number; tokens: number };
+export type UnattendedWorkLimitReached = { limit: "output_idle" | "restarts" | "runs" | "restart_tokens"; windowHours: number; runs: number; tokens: number };
 
 export function decideUnattendedWorkLimit(work: UnattendedWork): UnattendedWorkLimitReached | null {
   if (work.stoppedBy) return work.stoppedBy;
@@ -71,6 +74,8 @@ export function decideUnattendedWorkLimit(work: UnattendedWork): UnattendedWorkL
   const short = limits.shortWindowMs / 3_600_000, long = limits.longWindowMs / 3_600_000;
   const tokens = work.restartTokensShort;
   if (work.isRestart) {
+    if (work.consecutiveIdleFailures === limits.consecutiveIdleFailures)
+      return { limit: "output_idle", windowHours: short, runs: limits.consecutiveIdleFailures, tokens };
     if (work.restartsShort >= limits.restarts.short) return { limit: "restarts", windowHours: short, runs: work.restartsShort, tokens };
     if (work.restartsLong >= limits.restarts.long) return { limit: "restarts", windowHours: long, runs: work.restartsLong, tokens };
     if (work.restartsShort >= limits.restartTokens.minRestarts && tokens >= limits.restartTokens.short)
@@ -120,14 +125,24 @@ export async function readUnattendedWork(db: Db, input: { companyId: string; iss
         (select stop.details from stop where stop.at > coalesce(act.at, '-infinity')) as stopped_by
       from act
     ), work as (
-      select r.id, r.created_at > ${shortStart} as recent, ${restart} as restart
+      select r.id, r.agent_id, r.started_at, r.status, r.error_code, r.last_useful_action_at,
+        r.created_at > ${shortStart} as recent, ${restart} as restart
       from ${heartbeatRuns} r, person
       where r.company_id = ${companyId} and r.context_snapshot->>'issueId' = ${issueId} and r.created_at > person.since
         and r.id <> ${runId} and r.started_at is not null and not ${endedBeforeStartingWorkSql("r" as never)}
         and coalesce(r.result_json #>> '{executionRecovery,providerWorkStarted}', '') <> 'false'
         and coalesce(r.result_json #>> ${`{${NATIVE_PRE_DISPATCH_FAILURE_KEY},providerWorkStarted}`}::text[], '') <> 'false'
+    ), latest as (
+      -- Take the last runs first. A success, a different worker or useful
+      -- progress must break the sequence, even when older failures remain.
+      select * from work where recent order by started_at desc, id desc
+      limit ${UNATTENDED_WORK_LIMITS.consecutiveIdleFailures}
     )
     select
+      (select count(*)::int from latest
+        where status = 'failed' and error_code = 'claude_output_idle' and last_useful_action_at is null
+          and agent_id = (select agent_id from ${heartbeatRuns} where company_id = ${companyId} and id = ${runId})
+      ) as idle_failures,
       (select stopped_by from person) as stopped_by,
       (select ${restart} from ${heartbeatRuns} r where r.company_id = ${companyId} and r.id = ${runId}) as is_restart,
       count(*) filter (where work.restart and work.recent)::int as restarts_short,
@@ -138,12 +153,16 @@ export async function readUnattendedWork(db: Db, input: { companyId: string; iss
         from ${costEvents} e where e.company_id = ${companyId}
           and e.heartbeat_run_id in (select id from work where restart and recent)) as restart_tokens_short
     from work`)];
-  return { isRestart: row?.is_restart === true, restartsShort: Number(row?.restarts_short ?? 0), restartsLong: Number(row?.restarts_long ?? 0),
+  return { consecutiveIdleFailures: Number(row?.idle_failures ?? 0), isRestart: row?.is_restart === true, restartsShort: Number(row?.restarts_short ?? 0), restartsLong: Number(row?.restarts_long ?? 0),
     runsShort: Number(row?.runs_short ?? 0), runsLong: Number(row?.runs_long ?? 0), restartTokensShort: Number(row?.restart_tokens_short ?? 0),
     stoppedBy: (row?.stopped_by as UnattendedWorkLimitReached | null) ?? null };
 }
 
 export function unattendedWorkLimitText(reached: UnattendedWorkLimitReached): string {
+  if (reached.limit === "output_idle") {
+    return `The last ${reached.runs} attempts for this task stopped after the model went silent without recorded progress. `
+      + "Paperclip paused automatic retries. Check the model connection and recent run errors before pressing Retry.";
+  }
   const runs = reached.limit === "runs"
     ? `This task ran ${reached.runs} times in the last ${reached.windowHours} hours without a person`
     : `Paperclip restarted this task ${reached.runs} times in the last ${reached.windowHours} hours and it is still not finished`;

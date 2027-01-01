@@ -9,6 +9,8 @@ const DEADLINE_MS = 60_000;
 function makeDetector(overrides: {
   deadlineMs?: number;
   boundedProviderWaitMs?: number;
+  backoffStepsMs?: readonly number[];
+  maxBackoffMs?: number;
   now?: () => number;
   isWaitingForUser?: () => boolean;
   onStall?: (d: ProgressStallDecision) => void;

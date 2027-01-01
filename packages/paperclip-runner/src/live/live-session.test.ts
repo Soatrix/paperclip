@@ -2379,3 +2379,100 @@ describe("Capability live runnerd and Codex session", () => {
     30_000,
   );
 });
+
+describe("progress stall detection live wiring", () => {
+  it("durably fences a live turn that makes no durable progress instead of replaying it", async () => {
+    // Drive the session clock explicitly so the stall deadline is crossed
+    // deterministically, while real timers keep the workspace-baseline fs
+    // operation and the turn/start round trip progressing and let the
+    // detector's real setTimeout re-evaluate against the advanced clock.
+    let nowMs = Date.now();
+    const setNow = (ms: number) => {
+      nowMs = ms;
+    };
+    const state = providerState();
+    const service = new CapabilityLiveSessionService({
+      store: new InMemoryCapabilityLiveSessionStore(),
+      transportFactory: (next) => fakeTransportFactory(state)(next),
+      now: () => new Date(nowMs),
+    });
+    const session = await service.create({
+      sessionId: "session-stall-fence",
+      runId: "run-stall-fence",
+      turnTimeoutMs: 60_000,
+      stallDetection: {
+        deadlineMs: 5_000,
+        boundedProviderWaitMs: 30_000,
+        evaluationIntervalMs: 100,
+      },
+    });
+
+    // A "long" message makes the fake turn produce turn/started and then go
+    // silent: no tool dispatch, no stream output, no completion. The message
+    // must not contain "progress" or the fake transport would dispatch a
+    // report_progress tool call, which would hold the stall deadline open via
+    // an in-flight tool and mask the no-progress stall.
+    const turn = session.sendMessage(
+      "a long turn that never produces output",
+    );
+    // Let turn/started propagate and arm the per-turn detector (real timers).
+    await realDelay(100);
+    // Cross the 5s stall deadline in the injected clock.
+    setNow(nowMs + 10_000);
+    // The detector re-evaluates every 100ms on real timers against the injected
+    // clock; once silentMs crosses the 5s deadline, onStall records the fence.
+    // Poll (bounded) instead of a fixed sleep so CI timer granularity cannot
+    // race the evaluation with the assertion.
+    const stopAt = Date.now() + 8_000;
+    while (!session.lastStallDecision?.stalled && Date.now() < stopAt) {
+      await realDelay(50);
+    }
+
+    expect(session.lastStallDecision?.stalled).toBe(true);
+    expect(session.lastStallDecision?.code).toBe(
+      "runner_stalled_no_durable_progress",
+    );
+    expect(session.lastStallDecision?.nextBackoffMs).toBeGreaterThan(0);
+
+    // The long turn never completes on its own. Interrupt it durably and let
+    // sendMessage settle while the transport is still open, then shut down: an
+    // interrupted in-flight turn left unawaited rejects sendMessage after the
+    // transport closes, surfacing as an unhandled rejection that fails the run
+    // under CI load.
+    await session.interrupt("test complete");
+    await turn;
+    await session.shutdown("test complete");
+    },
+    // CI timer granularity can delay the detector's real-timer
+    // re-evaluation past vitest's 5s default while the bounded poll runs.
+    15_000,
+  );
+
+  it("does not fence a healthy turn that completes with durable progress", async () => {
+    // Real time: #captureTurnUsage busy-waits on Date.now(), which a faked
+    // Date would freeze into an infinite loop. A healthy turn completes in
+    // well under the 5s progress deadline, so the detector never trips.
+    const state = providerState();
+    const service = new CapabilityLiveSessionService({
+      store: new InMemoryCapabilityLiveSessionStore(),
+      transportFactory: (next) => fakeTransportFactory(state)(next),
+    });
+    const session = await service.create({
+      sessionId: "session-stall-healthy",
+      runId: "run-stall-healthy",
+      turnTimeoutMs: 60_000,
+      stallDetection: {
+        deadlineMs: 5_000,
+        boundedProviderWaitMs: 30_000,
+        evaluationIntervalMs: 100,
+      },
+    });
+
+    const turn = session.sendMessage("hello");
+    await realDelay(100);
+    const result = await turn;
+    expect(result.status).toBe("completed");
+    expect(session.lastStallDecision).toBeNull();
+    await session.shutdown("test complete");
+  });
+});
