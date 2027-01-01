@@ -784,7 +784,6 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
           });
           if (deferred) return;
         }
-        const exhaust = isNonRetryableChatCompletionRunFailure(run) || claimed.attempts + 1 >= MAX_ATTEMPTS;
         const advanced = await db.transaction(async tx => {
 
 
@@ -798,22 +797,17 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
             claimed.targetRunId ? eq(deliveries.targetRunId, claimed.targetRunId) : isNull(deliveries.targetRunId));
           const [latest] = await tx.select({ id: deliveries.id }).from(deliveries).where(sameClaim).for("update");
           if (!latest) return false;
-          if (!exhaust) await notifyDeliveryWork(tx, DELIVERY_QUEUES.chatCompletion);
-          const updated = await tx.update(deliveries).set({ status: exhaust ? "exhausted" : "pending",
+          await notifyDeliveryWork(tx, DELIVERY_QUEUES.chatCompletion);
+          const updated = await tx.update(deliveries).set({ status: "pending",
             attempts: claimed.attempts + 1, targetRunId: null, nextAttemptAt: new Date(),
             error: run?.error ?? "Completion turn ended without a reply" }).where(sameClaim).returning({ id: deliveries.id });
           return updated.length > 0;
         });
 
 
-        if (advanced && !exhaust) {
-          await deliver(id);
-          return;
-        }
-        // The turn ended without a reply to this delivery: fall back to the
-        // server notice. No retry ever starts another agent run.
-        if (await deliverByEarlierReply(db, row, runId)) return;
-        await deliverByGroupedNotice(db, row);
+        // Soatrix: a turn that ended without a reply is never retried with
+        // another turn, whatever the failure. The person still gets the notice.
+        if (advanced && !(await deliverByEarlierReply(db, row, runId))) await deliver(id);
         return;
       }
       if (wakes.some(w => ["queued", "claimed", "deferred_issue_execution", "coalesced"].includes(w.status))) return;

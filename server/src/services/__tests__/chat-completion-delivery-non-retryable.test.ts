@@ -10,6 +10,7 @@ import {
   companies,
   createDb,
   heartbeatRuns,
+  issueComments,
   issues,
 } from "@paperclipai/db";
 import {
@@ -126,6 +127,22 @@ describeEmbeddedPostgres("chatCompletionDeliveryService non-retryable run failur
     return { companyId, agentId, chat: chat!, task: task!, run: updatedRun, delivery: delivery! };
   }
 
+  // Soatrix: task updates are notice-only, so no failure starts another turn.
+  async function expectNotice(f: Awaited<ReturnType<typeof seedDeliveryForRun>>) {
+    const wakeup = vi.fn(async () => ({ id: randomUUID() }));
+
+    await chatCompletionDeliveryService(db, { wakeup }).deliver(f.delivery.id);
+
+    expect(wakeup).not.toHaveBeenCalled();
+    const [after] = await db
+      .select()
+      .from(chatCompletionDeliveries)
+      .where(eq(chatCompletionDeliveries.id, f.delivery.id));
+    expect(after).toMatchObject({ status: "delivered", attempts: 1, targetRunId: null });
+    const notices = await db.select().from(issueComments).where(eq(issueComments.issueId, f.chat.id));
+    expect(notices).toMatchObject([{ authorType: "system", body: expect.stringContaining("finished") }]);
+  }
+
   it.each([
     [
       "configuration_incomplete",
@@ -147,23 +164,16 @@ describeEmbeddedPostgres("chatCompletionDeliveryService non-retryable run failur
       "budget_blocked",
       "Company budget limit reached.",
     ],
-  ])("exhausts immediately without waking another turn when the run fails with %s", async (errorCode, error) => {
-    const f = await seedDeliveryForRun({ runStatus: "failed", errorCode, error, attempts: 0 });
-    const wakeup = vi.fn(async () => ({ id: randomUUID() }));
+    [
+      "environment_provider_unavailable",
+      "Sandbox provider timed out.",
+    ],
+  ])("posts a notice and starts no turn when the run fails with %s", async (errorCode, error) => {
+    await expectNotice(await seedDeliveryForRun({ runStatus: "failed", errorCode, error, attempts: 0 }));
+  });
 
-    await chatCompletionDeliveryService(db, { wakeup }).deliver(f.delivery.id);
-
-    expect(wakeup).not.toHaveBeenCalled();
-    const [after] = await db
-      .select()
-      .from(chatCompletionDeliveries)
-      .where(eq(chatCompletionDeliveries.id, f.delivery.id));
-    expect(after).toMatchObject({
-      status: "exhausted",
-      attempts: 1,
-      targetRunId: null,
-      error,
-    });
+  it("posts a notice and starts no turn when the run succeeded without a reply", async () => {
+    await expectNotice(await seedDeliveryForRun({ runStatus: "succeeded", errorCode: null, error: null }));
   });
 
   it("reports no pending outbox retry when the owning run failed with a non-retryable code", async () => {
@@ -182,33 +192,5 @@ describeEmbeddedPostgres("chatCompletionDeliveryService non-retryable run failur
 
     await expect(hasPendingChatCompletionOutboxRetry(db, nonRetryable.run)).resolves.toBe(false);
     await expect(hasPendingChatCompletionOutboxRetry(db, transient.run)).resolves.toBe(true);
-  });
-
-  it.each([
-    ["failed", "environment_provider_unavailable", "Sandbox provider timed out."],
-    ["succeeded", null, null],
-  ])("keeps retrying up to MAX_ATTEMPTS when the previous run ended with status=%s errorCode=%s", async (runStatus, errorCode, error) => {
-    const f = await seedDeliveryForRun({ runStatus, errorCode, error, attempts: 0 });
-    const [nextRun] = await db.insert(heartbeatRuns).values({
-      companyId: f.companyId,
-      agentId: f.agentId,
-      issueId: f.chat.id,
-      status: "queued",
-      contextSnapshot: { issueId: f.chat.id, wakeReason: "chat_task_completed" },
-    }).returning();
-    const wakeup = vi.fn(async () => ({ id: nextRun!.id }));
-
-    await chatCompletionDeliveryService(db, { wakeup }).deliver(f.delivery.id);
-
-    expect(wakeup).toHaveBeenCalledTimes(1);
-    const [after] = await db
-      .select()
-      .from(chatCompletionDeliveries)
-      .where(eq(chatCompletionDeliveries.id, f.delivery.id));
-    expect(after).toMatchObject({
-      status: "queued",
-      attempts: 1,
-      targetRunId: nextRun!.id,
-    });
   });
 });
