@@ -175,17 +175,13 @@ test.describe("native chat adapter UI", () => {
     await expect(page.getByText("Managed Slack setup is unavailable. Try again later.")).toBeVisible();
     const retryButton = page.getByRole("button", { name: "Retry", exact: true });
     await expect(retryButton).toBeEnabled();
-    available = true;
-    // Clicking "Retry" refetches setup options, which the mock now serves as
-    // available, so the page recovers in place with the workspace confirmation
-    // card. A background refetch may recover the page first and detach the
-    // Retry button mid-click — in that case the card is already showing, so
-    // only click while the button is still present, then wait for the definite
-    // recovery state instead of retrying on a timer.
+    // Clicking "Retry" refetches setup options. The mock serves them as
+    // available only after that click, so the page recovers in place with the
+    // workspace confirmation card and a background refetch cannot race it.
     await retryButton.evaluate(button => button.addEventListener("click", () => {
       document.documentElement.dataset.retryClicked = "true";
     }));
-    if (await retryButton.isVisible()) await retryButton.click({ timeout: 2_000 }).catch(() => undefined);
+    await retryButton.click();
     await expect(page.getByRole("button", { name: "Pick another workspace", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Send a message to your agent", exact: true })).toBeVisible();
