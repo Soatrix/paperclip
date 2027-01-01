@@ -198,8 +198,8 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         )`,
       })
       .from(companies)
-      .where(whereClause)
-      .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id));
+      .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id))
+      .where(whereClause);
   }
 
   /**
