@@ -317,8 +317,8 @@ describePg("decisionService", () => {
     const retainedBlockerId = randomUUID();
     const downstreamId = randomUUID();
     await db.insert(issues).values([
-      { id: removedBlockerId, companyId, title: "Removed blocker", status: "todo", priority: "medium", responsibleUserId: decidedByUserId },
-      { id: retainedBlockerId, companyId, title: "Retained blocker", status: "todo", priority: "medium", responsibleUserId: decidedByUserId },
+      { id: removedBlockerId, companyId, title: "Removed blocker", status: "todo", priority: "medium", responsibleUserId: decidedByUserId, assigneeUserId: decidedByUserId },
+      { id: retainedBlockerId, companyId, title: "Retained blocker", status: "todo", priority: "medium", responsibleUserId: decidedByUserId, assigneeUserId: decidedByUserId },
       { id: downstreamId, companyId, title: "Downstream", status: "todo", priority: "medium", responsibleUserId: decidedByUserId },
     ]);
     await db.insert(issueRelations).values([

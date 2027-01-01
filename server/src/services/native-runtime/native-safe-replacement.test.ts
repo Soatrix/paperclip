@@ -442,7 +442,7 @@ const support = externalDatabaseUrl
       if (mode === "manual_reblock") await issueService(db).update(source.issueId, { status: "blocked", actorUserId: "operator" });
       if (mode === "dependency_edit") {
         const blockerId = randomUUID();
-        await db.insert(issues).values({ id: blockerId, companyId: source.companyId, title: "Human dependency", status: "todo" });
+        await db.insert(issues).values({ id: blockerId, companyId: source.companyId, title: "Human dependency", status: "todo", assigneeAgentId: source.agentId });
         await issueService(db).update(source.issueId, { blockedByIssueIds: [blockerId], actorUserId: "operator" });
       }
       const comment = mode === "queued_comment" ? await issueService(db).addComment(source.issueId, "Also explain the result", { userId: "operator" }) : null;

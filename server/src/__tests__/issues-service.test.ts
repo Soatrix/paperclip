@@ -4623,6 +4623,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
         status: "done",
         priority: "medium",
         executionWorkspaceId,
+        assigneeAgentId,
       },
       {
         id: dependentId,
@@ -4679,6 +4680,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
         title: "Blocker",
         status: "todo",
         priority: "high",
+        monitorNextCheckAt: new Date(Date.now() + 60_000_000),
       },
     ]);
 
@@ -4729,6 +4731,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
         title: "Blocker",
         status: "todo",
         priority: "high",
+        monitorNextCheckAt: new Date(Date.now() + 60_000_000),
       },
       {
         id: blockedId,
@@ -4761,6 +4764,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
       title: "Blocker",
       status: "todo",
       priority: "high",
+      monitorNextCheckAt: new Date(Date.now() + 60_000_000),
     });
 
     const created = await svc.create(companyId, {
@@ -4799,6 +4803,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
         title: "Blocker",
         status: "todo",
         priority: "high",
+        monitorNextCheckAt: new Date(Date.now() + 60_000_000),
       },
     ]);
 
@@ -4817,6 +4822,8 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
   it("returns blocks summaries when child creation blocks the parent", async () => {
     const companyId = randomUUID();
     await seedIssueCompany(db, companyId);
+    const blockerAgentId = randomUUID();
+    await seedCodexCoder(db, companyId, blockerAgentId);
 
     const parentId = randomUUID();
     await db.insert(issues).values({
@@ -4832,6 +4839,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
       status: "todo",
       priority: "medium",
       blockParentUntilDone: true,
+      assigneeAgentId: blockerAgentId,
     });
 
     expect(child.blocks.map((relation) => relation.id)).toEqual([parentId]);
@@ -4853,9 +4861,9 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
     const issueD = randomUUID();
     await db.insert(issues).values([
       { id: issueA, companyId, identifier: "PAP-1", title: "Issue A", status: "blocked", priority: "medium" },
-      { id: issueB, companyId, identifier: "PAP-2", title: "Issue B", status: "blocked", priority: "medium" },
-      { id: issueC, companyId, identifier: "PAP-3", title: "Issue C", status: "blocked", priority: "medium" },
-      { id: issueD, companyId, identifier: "PAP-4", title: "Issue D", status: "todo", priority: "high" },
+      { id: issueB, companyId, identifier: "PAP-2", title: "Issue B", status: "blocked", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
+      { id: issueC, companyId, identifier: "PAP-3", title: "Issue C", status: "blocked", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
+      { id: issueD, companyId, identifier: "PAP-4", title: "Issue D", status: "todo", priority: "high", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
     ]);
 
     await svc.update(issueC, { blockedByIssueIds: [issueD] });
@@ -4888,8 +4896,8 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
     const issueA = randomUUID();
     const issueB = randomUUID();
     await db.insert(issues).values([
-      { id: issueA, companyId, title: "Issue A", status: "todo", priority: "medium" },
-      { id: issueB, companyId, title: "Issue B", status: "todo", priority: "medium" },
+      { id: issueA, companyId, title: "Issue A", status: "todo", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
+      { id: issueB, companyId, title: "Issue B", status: "todo", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
     ]);
 
     await svc.update(issueA, { blockedByIssueIds: [issueB] });
@@ -4907,10 +4915,10 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
     const design = randomUUID();
     const copy = randomUUID();
     await db.insert(issues).values([
-      { id: website, companyId, identifier: "COM-1", title: "Website", status: "backlog", priority: "medium" },
-      { id: design, companyId, identifier: "COM-2", title: "Design", status: "backlog", priority: "medium" },
+      { id: website, companyId, identifier: "COM-1", title: "Website", status: "backlog", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
+      { id: design, companyId, identifier: "COM-2", title: "Design", status: "backlog", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
       // The intermediate issue's title must not appear: the caller may not be able to read it.
-      { id: copy, companyId, identifier: "COM-3", title: "Private launch copy", status: "backlog", priority: "medium" },
+      { id: copy, companyId, identifier: "COM-3", title: "Private launch copy", status: "backlog", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
     ]);
     await svc.update(design, { blockedByIssueIds: [website] });
 
@@ -4958,8 +4966,8 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
     const blockerB = randomUUID();
     const blockedIssueId = randomUUID();
     await db.insert(issues).values([
-      { id: blockerA, companyId, title: "Blocker A", status: "done", priority: "medium", executionWorkspaceId: null },
-      { id: blockerB, companyId, title: "Blocker B", status: "todo", priority: "medium", executionWorkspaceId: null },
+      { id: blockerA, companyId, title: "Blocker A", status: "done", priority: "medium", executionWorkspaceId: null, monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
+      { id: blockerB, companyId, title: "Blocker B", status: "todo", priority: "medium", executionWorkspaceId: null, monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
       {
         id: blockedIssueId,
         companyId,
@@ -5275,7 +5283,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
     const blockerId = randomUUID();
     const blockedId = randomUUID();
     await db.insert(issues).values([
-      { id: blockerId, companyId, title: "Blocker", status: "todo", priority: "medium" },
+      { id: blockerId, companyId, title: "Blocker", status: "todo", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
       { id: blockedId, companyId, title: "Blocked", status: "todo", priority: "medium" },
     ]);
     await svc.update(blockedId, { blockedByIssueIds: [blockerId] });
@@ -5323,6 +5331,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
         priority: "high",
         originKind: "harness_liveness_escalation",
         originId: `harness_liveness:${companyId}:${sourceIssueId}:invalid_review_participant:none`,
+        monitorNextCheckAt: new Date(Date.now() + 60_000_000),
       },
     ]);
 
@@ -5351,7 +5360,7 @@ const dependencyTestDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ISSU
     const blockerId = randomUUID();
     const blockedId = randomUUID();
     await db.insert(issues).values([
-      { id: blockerId, companyId, identifier: "PAP-1", title: "Blocker", status: "todo", priority: "medium" },
+      { id: blockerId, companyId, identifier: "PAP-1", title: "Blocker", status: "todo", priority: "medium", monitorNextCheckAt: new Date(Date.now() + 60_000_000) },
       {
         id: blockedId,
         companyId,
