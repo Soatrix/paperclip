@@ -1197,6 +1197,9 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   // Soatrix: upstream 0603_gray_strong_guy renumbered to 0607 (fork numbers
   // are append-only); it builds CREATE INDEX CONCURRENTLY.
   "0607_gray_strong_guy.sql",
+  // Soatrix: upstream 0608_fantastic_darkhawk renumbered to 0612 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0612_fantastic_darkhawk.sql",
 ]);
 
 async function applyPendingMigrationsManually(

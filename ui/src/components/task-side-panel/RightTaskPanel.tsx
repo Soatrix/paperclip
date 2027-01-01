@@ -25,6 +25,7 @@ import { taskPluginPanelId } from "@/hooks/useTaskPluginPanels";
 import { applyCompanyPrefix, extractCompanyPrefixFromPath } from "@/lib/company-routes";
 import { buildDocumentAnnotationHash, parseDocumentAnnotationHash } from "@/lib/document-annotation-hash";
 import { documentDisplayTitle } from "@/lib/issue-artifacts";
+import type { IssueDocument } from "@paperclipai/shared";
 import { resolveIssueDocumentDeepLink, sameIssueDocumentHash } from "@/lib/issue-document-deep-link";
 import { createIssueDetailPath } from "@/lib/issueDetailBreadcrumb";
 import { useLocation } from "@/lib/router";
@@ -274,10 +275,6 @@ export function RightTaskPanel({
 
   const popTo = useCallback((index: number) => {
     setStack((previous) => popRightTaskStackTo(previous, index));
-  }, []);
-
-  const popOne = useCallback(() => {
-    setStack((previous) => popRightTaskStackOne(previous));
   }, []);
 
   const handleTaskHidden = useCallback(
@@ -565,6 +562,11 @@ export function RightTaskPanel({
         ? (resolvedIssuesByRef.get(view.documentIssueId)?.identifier ?? view.documentIssueId)
         : openTaskPathId;
       const annotationLinkPathname = applyCompanyPrefix(createIssueDetailPath(docOwnerRef), activeTaskCompanyPrefix);
+      const openTaskDocument = (document: Pick<IssueDocument, "key" | "title">) => pushView(activeOwner.taskRef, {
+        kind: "issue-document",
+        documentKey: document.key,
+        label: documentDisplayTitle(document),
+      });
       subViewNode =
         view.documentKey === "plan" &&
         !view.revisionId &&
@@ -574,6 +576,9 @@ export function RightTaskPanel({
             issue={activeTaskCtx.issue}
             agentMap={activeTaskCtx.documentEditor.agentMap}
             userProfileMap={activeTaskCtx.documentEditor.userProfileMap}
+            mentions={activeTaskCtx.documentEditor.mentions}
+            documents={activeTaskCtx.documents}
+            onOpenDocument={openTaskDocument}
             isolateUrl
             locationHash={localLocationHash}
             annotationLinkPathname={annotationLinkPathname}
@@ -590,6 +595,9 @@ export function RightTaskPanel({
             currentIssueId={activeTaskCtx.issue.id}
             agentMap={activeTaskCtx.documentEditor.agentMap}
             userProfileMap={activeTaskCtx.documentEditor.userProfileMap}
+            mentions={activeTaskCtx.documentEditor.mentions}
+            documents={activeTaskCtx.documents}
+            onOpenDocument={openTaskDocument}
             isolateUrl
             locationHash={localLocationHash}
             annotationLinkPathname={annotationLinkPathname}
@@ -734,7 +742,6 @@ export function RightTaskPanel({
         parentCrumb={parentCrumb}
         activeTaskCtx={activeTaskCtx}
         openTaskPathId={openTaskPathId}
-        onPopOne={popOne}
         onPopTo={popTo}
         onOpenQuickSubView={openQuickSubView}
       />
@@ -803,7 +810,7 @@ export function RightTaskPanel({
                       }
                     >
                       {activeMode === "prose" ? (
-                        <div data-side-panel-prose-content="true" className="mx-auto w-full max-w-4xl px-6 py-4">
+                        <div data-side-panel-prose-content="true" className="mx-auto w-full max-w-4xl px-6 py-4 has-[.document-editor]:max-w-none">
                           {subViewNode}
                         </div>
                       ) : (
