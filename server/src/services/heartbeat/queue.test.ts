@@ -756,7 +756,10 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     };
     const stop = () => db.insert(issueRecoveryActions).values({ companyId: f.company.id, sourceIssueId: task.id, kind: "active_run_watchdog",
       status: "escalated", ownerType: "board", cause: "adapter_failed", fingerprint: randomUUID(), nextAction: "Retry the task" });
-    return { ...f, asked, source, task, move, stop, settle, reports };
+    // Soatrix: a task update posts a server notice and never wakes the conversation.
+    const notices = async () => (await db.select().from(issueComments).where(eq(issueComments.issueId, f.issue.id)))
+      .filter(comment => comment.authorType === "system").map(comment => comment.body);
+    return { ...f, asked, source, task, move, stop, settle, reports, notices };
   }
 
   it.each(["blocked", "in_review", "cancelled"] as const)("tells the chat that handed-off work became %s, after it settled", async status => {
@@ -765,12 +768,10 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     const [waiting] = await f.reports();
     expect(waiting.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now());
     const [report] = await f.settle();
-    expect(report).toMatchObject({ outcome: status, status: "queued" });
-    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, report.targetRunId!));
-    const prepared = await prepareChatCompletionTurn(db, run);
-    expect(chatCompletionInstruction(prepared.contextSnapshot!)).toContain(`"outcome":"${status}"`);
-    expect(chatCompletionInstruction(prepared.contextSnapshot!)).toContain(`"url":"/${f.company.issuePrefix}/issues/${f.task.id}"`);
-    expect(await agentReplyTarget(db, { companyId: f.company.id, issueId: f.issue.id }, run.id)).toBe(f.asked.id);
+    expect(report).toMatchObject({ outcome: status, status: "delivered", targetRunId: null });
+    const phrase = { blocked: "is blocked", in_review: "needs your review", cancelled: "was cancelled" }[status];
+    expect(await f.notices()).toEqual([expect.stringContaining(phrase)]);
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, f.agent.id))).toHaveLength(0);
   });
 
   it("links a task to the message that asked for it when a later message joined the turn", async () => {
@@ -813,12 +814,10 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await saveChatSettings(db, f.issue, { updateLevel: "needs_me", updateNote: "only ping me if you need me" }, "agent");
     await f.stop();
     const [report] = await f.settle();
-    expect(report).toMatchObject({ outcome: "stopped", status: "queued" });
-    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, report.targetRunId!));
-    const instruction = chatCompletionInstruction((await prepareChatCompletionTurn(db, run)).contextSnapshot!);
-    expect(instruction).toContain("only ping me if you need me");
-    await db.update(chatCompletionDeliveries).set({ status: "delivered" }).where(eq(chatCompletionDeliveries.id, report.id));
+    expect(report).toMatchObject({ outcome: "stopped", status: "delivered", targetRunId: null });
     expect(await f.settle()).toMatchObject([{ id: report.id, status: "delivered" }]);
+    expect(await f.notices()).toEqual([expect.stringContaining("stopped and needs attention")]);
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, f.agent.id))).toHaveLength(0);
   });
 
   it.each([
@@ -852,7 +851,8 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await f.move("blocked");
     expect(await f.settle()).toMatchObject([{ status: "pending", targetRunId: null, attempts: 0 }]);
     await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, running.id));
-    expect(await f.settle()).toMatchObject([{ status: "queued" }]);
+    expect(await f.settle()).toMatchObject([{ status: "delivered", targetRunId: null }]);
+    expect(await f.notices()).toEqual([expect.stringContaining("is blocked")]);
   });
 
   async function fixture(status = "running") {

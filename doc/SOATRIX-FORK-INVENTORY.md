@@ -564,16 +564,21 @@ writing one here.
   Tests: `http-log-redaction.test.ts`, `issue-agent-mutation-ownership-routes.test.ts`.
 - Personal MCP OAuth: explicit renewable consent and offline scope (`fe52a91e9`,
   `49859ee53`, `abadc90a6`). Tests: `public-mcp.test.ts`, `discovery.test.ts`.
-- Finished chat-created tasks post one grouped server notice with the task link
-  instead of starting a `chat_task_completed` working turn in the conversation:
-  `deliver` in `server/src/services/chat-completion-delivery.ts` never wakes the
-  agent, the reason is no longer an independent conversation wake cause
-  (`server/src/services/heartbeat/queue.ts`), and
-  `isConversationExecutionWake` skips it so a replayed receipt cannot start a
-  turn either (`server/src/lib/conversation-wake-policy.ts`). A chat runs only
-  for its person or a direct message to it; `AGENT_CHAT_DIRECTIVE` and the
-  Conversation tasks section of `skills/paperclip/SKILL.md` say the same. Tests:
-  `server/src/__tests__/agent-conversation-delivery.test.ts`.
+- Chat-created task updates post one grouped server notice with the task link
+  instead of starting a `chat_task_completed` working turn in the conversation.
+  This covers every upstream outcome (`done`, `blocked`, `in_review`,
+  `cancelled`, `stopped`, `still_running`, and replies to follow-ups), each with
+  its own wording. `deliver` in `server/src/services/chat-completion-delivery.ts`
+  never wakes the agent, the reason is not an independent conversation wake cause
+  (`server/src/services/heartbeat/queue.ts`), and `isConversationExecutionWake`
+  skips it so a replayed receipt cannot start a turn either
+  (`server/src/lib/conversation-wake-policy.ts`). Upstream's hold and batching
+  timing still applies to the notices. Keep notice-only when an upstream merge
+  adds an outcome or a wake path: add its wording to `NOTICE_OUTCOMES`.
+  `AGENT_CHAT_DIRECTIVE` and the Conversation tasks section of
+  `skills/paperclip/SKILL.md` say the same. Tests:
+  `server/src/__tests__/agent-conversation-delivery.test.ts`,
+  `server/src/services/heartbeat/queue.test.ts`.
 
 
 ### Realtime / live events

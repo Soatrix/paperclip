@@ -273,9 +273,10 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
     const f = await fixture(), outbox = await completion(f);
     await db.update(issues).set({ conversationSessionGeneration: 1 }).where(eq(issues.id, f.issueId));
     await outbox.service.deliver(outbox.deliveryId);
-    expect(await outbox.delivery()).toMatchObject({ status: "pending", attempts: 1, responseCommentId: null });
-    expect(outbox.wakeup).toHaveBeenCalledExactlyOnceWith(f.agentId, expect.objectContaining({
-      contextSnapshot: expect.objectContaining({ issueId: f.issueId, conversationSessionGeneration: 1 }) }));
+    const [notice] = await notices(f.issueId);
+    expect(notice).toMatchObject({ authorType: "system", body: expect.stringContaining("finished") });
+    expect(await outbox.delivery()).toMatchObject({ status: "delivered", attempts: 1, responseCommentId: notice.id });
+    expect(outbox.wakeup).not.toHaveBeenCalled();
     expect(await comments(f.runId)).toEqual([]);
   });
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agents, agentWakeupRequests, chatCompletionDeliveries, chatTaskHandoffs, companies, createDb, heartbeatRuns, issueComments, issueRecoveryActions, issueRelations, issues, issueThreadInteractions, userPresence } from "@paperclipai/db";
 import { conflict } from "../errors.js";
@@ -39,6 +39,10 @@ const support = await getEmbeddedPostgresTestSupport();
     const pending = () => undeliveredConversationComments(db, companyId, chat.id);
     return { companyId, agentId, chat, comment, pending };
   }
+
+  // Soatrix: task updates post a server notice and never wake the conversation.
+  const notices = async (issueId: string) => (await db.select().from(issueComments).where(eq(issueComments.issueId, issueId)))
+    .filter(comment => comment.authorType === "system").map(comment => comment.body);
 
   // Queue persistence only: these tests never start an agent or provider.
   const enqueue = (queueDb = db) => vi.fn<Parameters<typeof recoveryService>[1]["enqueueWakeup"]>(async (agentId, options) => {
@@ -243,12 +247,11 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await db.select().from(issues).where(eq(issues.id, chat.id))).toMatchObject([{ status: "in_progress", executionRunId: null }]);
     const wakeup = vi.fn(async () => null);
     await chatCompletionDeliveryService(db, { wakeup }).deliver(deliveryId);
+    expect(wakeup).not.toHaveBeenCalled();
     if (kind === "reset") {
-      expect(wakeup).toHaveBeenCalledExactlyOnceWith(agentId, expect.objectContaining({
-        contextSnapshot: expect.objectContaining({ issueId: chat.id, conversationSessionGeneration: 1 }) }));
+      expect(await notices(chat.id)).toEqual([expect.stringContaining("finished")]);
       return;
     }
-    expect(wakeup).not.toHaveBeenCalled();
     expect(await db.select().from(chatCompletionDeliveries).where(eq(chatCompletionDeliveries.id, deliveryId)))
       .toMatchObject([{ status: "superseded" }]);
   });
@@ -318,9 +321,9 @@ const support = await getEmbeddedPostgresTestSupport();
     await issueService(db).update(task!.id, { status: "done" });
     const [report] = await db.select().from(chatCompletionDeliveries).where(eq(chatCompletionDeliveries.taskId, task!.id));
     await chatCompletionDeliveryService(db, { wakeup }).deliver(report!.id);
-    expect(wakeup).toHaveBeenCalledExactlyOnceWith(agentId, expect.objectContaining({
-      payload: { issueId: second!.id, chatCompletionDeliveryIds: [report!.id] } }));
-    await db.update(chatCompletionDeliveries).set({ status: "delivered" }).where(eq(chatCompletionDeliveries.id, report!.id));
+    expect(wakeup).not.toHaveBeenCalled();
+    expect(await notices(second!.id)).toEqual([expect.stringContaining("finished")]);
+    expect(await notices(chat.id)).toEqual([]);
     await follow(turns[0]!);
     expect(await db.select().from(chatTaskHandoffs).where(eq(chatTaskHandoffs.taskId, task!.id)))
       .toMatchObject([{ conversationId: chat.id, origin: "created" }]);
@@ -349,8 +352,8 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(report).toMatchObject({ outcome: "done", status: "pending" });
     const wakeup = vi.fn(async () => null);
     await chatCompletionDeliveryService(db, { wakeup }).deliver(report!.id);
-    expect(wakeup).toHaveBeenCalledExactlyOnceWith(f.agentId, expect.objectContaining({
-      payload: { issueId: f.chat.id, chatCompletionDeliveryIds: [report!.id] } }));
+    expect(wakeup).not.toHaveBeenCalled();
+    expect(await notices(f.chat.id)).toEqual([expect.stringContaining(f.subtask.identifier!)]);
   });
 
   it("leaves a subtask to its parent's report while the parent is open or was cancelled", async () => {
@@ -504,9 +507,13 @@ const support = await getEmbeddedPostgresTestSupport();
       await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, work.run.id));
       await work.finish(work.running.id);
       await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).toHaveBeenCalledExactlyOnceWith(work.agentId, expect.objectContaining({
-        payload: { issueId: work.chat.id, chatCompletionDeliveryIds: [held!.id] } }));
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("2 tasks finished")]);
     });
+
+    // A posted notice is the chat's last word, so the next check-in counts from it.
+    const ageNotices = (chatId: string) => db.update(issueComments).set({ createdAt: minutesAgo(31) })
+      .where(and(eq(issueComments.issueId, chatId), eq(issueComments.authorType, "system")));
 
     async function followUp(work: Awaited<ReturnType<typeof handedOffWork>>, tasks: string[]) {
       const { companyId, agentId, chat } = work;
@@ -525,13 +532,10 @@ const support = await getEmbeddedPostgresTestSupport();
       const message = await followUp(work, [work.finished.id]);
       await work.finish(work.finished.id);
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("finished")]);
       expect(await db.select().from(chatTaskHandoffs).where(eq(chatTaskHandoffs.taskId, work.finished.id)))
         .toMatchObject([{ sourceCommentId: expect.not.stringMatching(message.id), latestSourceCommentId: message.id }]);
-      const [delivery] = await work.rows();
-      const [report] = await db.insert(heartbeatRuns).values({ companyId: work.companyId, agentId: work.agentId, status: "running",
-        invocationSource: "automation", contextSnapshot: { issueId: work.chat.id, chatCompletionDeliveryIds: [delivery!.id] } }).returning();
-      expect(await agentReplyTarget(db, { companyId: work.companyId, issueId: work.chat.id }, report!.id)).toBe(message.id);
     });
 
     it.each(["running", "still waiting for its run"])("waits for both tasks when one follow-up went to both and the other is %s", async other => {
@@ -550,7 +554,8 @@ const support = await getEmbeddedPostgresTestSupport();
       await work.finish(work.running.id);
       await db.update(chatCompletionDeliveries).set({ nextAttemptAt: minutesAgo(1) }).where(eq(chatCompletionDeliveries.companyId, work.companyId));
       await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toHaveLength(1);
     });
 
     it("takes the later message when a follow-up reaches the turn that started the task", async () => {
@@ -589,10 +594,11 @@ const support = await getEmbeddedPostgresTestSupport();
       expect(await work.rows()).toMatchObject([{ heldFor: "other_work" }]);
       await issueService(db).update(work.running.id, { status: "cancelled", actorUserId: "local-board" });
       await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toHaveLength(1);
     });
 
-    it("starts one turn for all results that a settled task releases", async () => {
+    it("posts one notice for all results that a settled task releases", async () => {
       const work = await handedOffWork();
       const [third] = await db.insert(issues).values({ companyId: work.companyId, title: "Third", status: "in_progress",
         assigneeAgentId: work.agentId, createdByAgentId: work.agentId }).returning();
@@ -603,11 +609,10 @@ const support = await getEmbeddedPostgresTestSupport();
       await work.service.sweepPending();
       const held = await work.rows();
       expect(held.map(row => row.heldFor)).toEqual(["other_work", "other_work"]);
-      const [first] = held.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
       await issueService(db).update(work.running.id, { status: "cancelled", actorUserId: "local-board" });
       await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).toHaveBeenCalledExactlyOnceWith(work.agentId, expect.objectContaining({
-        payload: { issueId: work.chat.id, chatCompletionDeliveryIds: [first!.id] } }));
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("2 tasks finished")]);
     });
 
     it("sends a failure at once although other work runs", async () => {
@@ -615,7 +620,8 @@ const support = await getEmbeddedPostgresTestSupport();
       await issueService(db).update(work.finished.id, { status: "blocked" });
       await db.update(chatCompletionDeliveries).set({ nextAttemptAt: minutesAgo(1) }).where(eq(chatCompletionDeliveries.companyId, work.companyId));
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("is blocked")]);
     });
 
     it("saves news while the person is away and releases it when they return", async () => {
@@ -627,13 +633,10 @@ const support = await getEmbeddedPostgresTestSupport();
 
       await recordUserPresence(db, { companyId: work.companyId, userId: "local-board" });
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toHaveLength(1);
 
-      const [turn] = await db.insert(heartbeatRuns).values({ companyId: work.companyId, agentId: work.agentId, status: "running",
-        contextSnapshot: { issueId: work.chat.id, wakeReason: "chat_task_completed", conversationSessionGeneration: 0 } }).returning();
-      const prepared = await prepareChatCompletionTurn(db, turn!);
-      expect(prepared.contextSnapshot).toMatchObject({ chatCompletionUpdates: [{ id: work.finished.id, outcome: "done" }],
-        chatStillRunning: [{ id: work.running.id, outcome: "still_running" }] });
+      expect(await work.rows()).toMatchObject([{ status: "delivered" }]);
     });
 
     it("releases saved news a quiet minute after the person writes", async () => {
@@ -652,27 +655,30 @@ const support = await getEmbeddedPostgresTestSupport();
       await db.update(issueComments).set({ createdAt: minutesAgo(2) }).where(eq(issueComments.id, comment!.id));
       await work.service.notePersonWrote(chat);
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toHaveLength(1);
     });
 
     it("checks in once on long work, and again only when the work has moved on", async () => {
       const work = await handedOffWork({ askedMinutesAgo: 40, activeMinutesAgo: 1 });
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("is still running")]);
       expect(await work.rows()).toMatchObject([{ taskId: work.running.id, outcome: "still_running" }]);
 
-      await db.update(chatCompletionDeliveries).set({ status: "delivered" }).where(eq(chatCompletionDeliveries.companyId, work.companyId));
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledOnce();
+      expect(await notices(work.chat.id)).toHaveLength(1);
 
+      await ageNotices(work.chat.id);
       await db.insert(issueComments).values({ companyId: work.companyId, issueId: work.running.id, authorAgentId: work.agentId, body: "Half done" });
       await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledTimes(2);
+      expect(await notices(work.chat.id)).toHaveLength(2);
+      expect(work.wakeup).not.toHaveBeenCalled();
     });
 
     it("wakes the queue when unchanged work gets a subtask", async () => {
       const work = await handedOffWork({ askedMinutesAgo: 40, activeMinutesAgo: 1 });
       await work.service.sweepPending();
+      await ageNotices(work.chat.id);
       await db.update(chatCompletionDeliveries).set({ status: "delivered" }).where(eq(chatCompletionDeliveries.companyId, work.companyId));
       await work.service.sweepPending();
       const woken = vi.fn();
@@ -707,7 +713,8 @@ const support = await getEmbeddedPostgresTestSupport();
       const secondRun = await moveToSubtask(long);
       await long.service.sweepPending();
       expect(await long.rows()).toMatchObject([{ taskId: long.running.id, outcome: "still_running" }]);
-      expect(long.wakeup).toHaveBeenCalledOnce();
+      expect(long.wakeup).not.toHaveBeenCalled();
+      expect(await notices(long.chat.id)).toEqual([expect.stringContaining("is still running")]);
       await db.update(heartbeatRuns).set({ status: "succeeded" }).where(inArray(heartbeatRuns.id, [firstRun, secondRun, turn!.id]));
     });
 
@@ -736,17 +743,16 @@ const support = await getEmbeddedPostgresTestSupport();
       stop();
     });
 
-    it("tries a check-in again when its turn ends without a reply", async () => {
+    it("falls back to a notice when a queued check-in turn ends without a reply", async () => {
       const work = await handedOffWork({ askedMinutesAgo: 40, activeMinutesAgo: 1 });
       const [failed] = await db.insert(heartbeatRuns).values({ companyId: work.companyId, agentId: work.agentId, status: "failed",
         contextSnapshot: { issueId: work.chat.id } }).returning();
-      work.wakeup.mockResolvedValueOnce({ id: failed.id });
+      await db.insert(chatCompletionDeliveries).values({ companyId: work.companyId, taskId: work.running.id, statusVersion: work.running.statusVersion,
+        outcome: "still_running", status: "queued", targetRunId: failed!.id, nextAttemptAt: minutesAgo(1) });
       await work.service.sweepPending();
-      expect(await work.rows()).toMatchObject([{ outcome: "still_running", status: "queued", targetRunId: failed.id }]);
-      await db.update(chatCompletionDeliveries).set({ nextAttemptAt: minutesAgo(1) }).where(eq(chatCompletionDeliveries.companyId, work.companyId));
-      await work.service.sweepPending();
-      expect(work.wakeup).toHaveBeenCalledTimes(2);
-      expect(await work.rows()).toMatchObject([{ status: "pending", targetRunId: null }]);
+      expect(work.wakeup).not.toHaveBeenCalled();
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("is still running")]);
+      expect(await work.rows()).toMatchObject([{ status: "delivered", targetRunId: null }]);
     });
 
     it("leaves progress out of a catch-up when the person only wants what needs them", async () => {
@@ -796,8 +802,8 @@ const support = await getEmbeddedPostgresTestSupport();
     await service.deliver(held.id);
     expect(wakeup).not.toHaveBeenCalled();
     await service.deliver(ready.id);
-    expect(wakeup).toHaveBeenCalledExactlyOnceWith(agentId, expect.objectContaining({
-      payload: expect.objectContaining({ chatCompletionDeliveryIds: [ready.id] }) }));
+    expect(wakeup).not.toHaveBeenCalled();
+    expect(await notices(chat.id)).toEqual([expect.stringContaining("finished")]);
   });
   it("tells a turn the result it was woken for when many earlier tasks still run", async () => {
     const { companyId, agentId, chat } = await fixture("idle");

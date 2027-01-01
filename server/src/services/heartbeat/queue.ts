@@ -4172,7 +4172,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       // chat_task_completed is deliberately absent: a finished chat-created
       // task posts a server notice and must not wake a working turn, even
       // while the conversation is waiting for its person.
-      reason === CHAT_COMPLETION_WAKE_REASON || isManualContextCompactionWake() ||
+      // Soatrix: chat_task_completed is deliberately absent. A chat-created task
+      // update posts a server notice and must not wake a working turn.
+      isManualContextCompactionWake() ||
       isHumanAnnotationQuestionWake() ||
       isVerifiedIssueTimerWake() ||
       isVerifiedIssueMonitorWake(),

@@ -6,7 +6,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, min, ne, notExists, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { agents, agentWakeupRequests, chatCompletionDeliveries as deliveries, chatTaskFollows, chatTaskHandoffs as handoffs,
   chatUpdatePreferences, companies, heartbeatRunEvents, heartbeatRuns, issueComments, issueDocuments, issueRecoveryActions, issueThreadInteractions, issues, type Db } from "@paperclipai/db";
-import { chatUpdateIsDue, DEFAULT_CHAT_UPDATE_LEVEL, extractIssueReferenceMatches, isUuidLike, type ChatTaskOutcome, type TaskGroupFacts } from "@paperclipai/shared";
+import { chatUpdateIsDue, DEFAULT_CHAT_UPDATE_LEVEL, extractIssueReferenceMatches, isUuidLike, type ChatTaskOutcome, type IssueCommentPresentationTone, type TaskGroupFacts } from "@paperclipai/shared";
 import { appendHeartbeatRunEventBatch } from "./heartbeat-run-events.js";
 import { inUuidArray } from "../database-id-filter.js";
 import { conflict, forbidden, notFound } from "../errors.js";
@@ -617,9 +617,21 @@ export async function acknowledgeChatCompletionReply(tx: Connection, runId: stri
     .where(and(eq(deliveries.targetRunId, runId), eq(deliveries.status, "queued")));
 }
 
-/** A finished chat-created task posts one short server notice with the task link
+/** Soatrix: how each reported outcome reads in a server notice. No outcome starts
+ * an agent run, so the wording must say what happened without the agent. */
+const NOTICE_OUTCOMES: Record<ChatTaskOutcome, { phrase: string; tone: IssueCommentPresentationTone }> = {
+  done: { phrase: "finished", tone: "success" },
+  blocked: { phrase: "is blocked", tone: "warning" },
+  in_review: { phrase: "needs your review", tone: "warning" },
+  cancelled: { phrase: "was cancelled", tone: "neutral" },
+  stopped: { phrase: "stopped and needs attention", tone: "danger" },
+  still_running: { phrase: "is still running", tone: "info" },
+};
+const TONE_PRIORITY: IssueCommentPresentationTone[] = ["danger", "warning", "info", "neutral", "success"];
+
+/** A chat-created task posts one short server notice with the task link
  * and never starts an agent run: the conversation stays waiting for its person.
- * Tasks that finish together share one notice; each task is noticed once. */
+ * Updates that are due together share one notice; each is noticed once. */
 const MAX_NOTICE_TASKS = 10;
 
 function noticeLink(task: { identifier: string | null; id: string }) {
@@ -645,7 +657,7 @@ async function deliverByGroupedNotice(connection: Db, head: Audience): Promise<b
         inArray(deliveries.status, ["pending", "queued"]), isNull(deliveries.targetRunId)))
       .orderBy(asc(deliveries.createdAt), asc(deliveries.id))
       .limit(MAX_NOTICE_TASKS);
-    const ready: { deliveryId: string; identifier: string | null; id: string; link: string }[] = [];
+    const ready: { deliveryId: string; outcome: ChatTaskOutcome; identifier: string | null; id: string; link: string }[] = [];
     for (const row of rows) {
       const [audience] = await loadAudiences(tx, [row.delivery.id]);
       if (!audience || !current(audience)) {
@@ -654,13 +666,17 @@ async function deliverByGroupedNotice(connection: Db, head: Audience): Promise<b
       }
       if ((await dueStates(tx, audience.source, [audience])).get(row.delivery.id) !== "yes") continue;
       if (await deliverByEarlierReply(tx, audience, null)) continue;
-      ready.push({ deliveryId: row.delivery.id, identifier: row.task.identifier,
+      ready.push({ deliveryId: row.delivery.id, outcome: row.delivery.outcome, identifier: row.task.identifier,
         id: row.task.id, link: noticeLink(row.task) });
     }
     if (ready.length === 0) return false;
+    const line = (task: (typeof ready)[number]) =>
+      `[${task.identifier ?? task.id}](${task.link}) ${NOTICE_OUTCOMES[task.outcome].phrase}`;
+    const allFinished = ready.every(task => task.outcome === "done");
+    const heading = `${ready.length} ${allFinished ? "tasks finished" : "task updates"}`;
     const body = ready.length === 1
-      ? `Task [${ready[0].identifier ?? ready[0].id}](${ready[0].link}) finished.`
-      : `${ready.length} tasks finished:\n\n${ready.map(task => `- [${task.identifier ?? task.id}](${task.link})`).join("\n")}`;
+      ? `Task ${line(ready[0])}.`
+      : `${heading}:\n\n${ready.map(task => `- ${allFinished ? `[${task.identifier ?? task.id}](${task.link})` : line(task)}`).join("\n")}`;
     const [comment] = await tx.insert(issueComments).values({
       companyId: head.handoff.companyId, issueId: head.handoff.conversationId, body,
       origin: "comment", authorType: "system", metadata: null,
@@ -668,10 +684,11 @@ async function deliverByGroupedNotice(connection: Db, head: Audience): Promise<b
       // presentation; without it the row falls back to "System update" plus the
       // raw markdown body. The linked task stays in the body behind the expand.
       presentation: {
-        kind: "system_notice", tone: "success", density: "compact",
+        kind: "system_notice", density: "compact",
+        tone: TONE_PRIORITY.find(tone => ready.some(task => NOTICE_OUTCOMES[task.outcome].tone === tone)) ?? "neutral",
         title: ready.length === 1
-          ? `Task ${ready[0].identifier ?? ready[0].id} finished`
-          : `${ready.length} tasks finished`,
+          ? `Task ${ready[0].identifier ?? ready[0].id} ${NOTICE_OUTCOMES[ready[0].outcome].phrase}`
+          : heading,
         detailsDefaultOpen: false,
       },
     }).returning();
@@ -832,7 +849,7 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
         await notifyDeliveryWork(db, DELIVERY_QUEUES.chatCompletion);
         return;
       }
-      // A finished task never starts a working turn: post the grouped server
+      // Soatrix: no task update starts a working turn. Post the grouped server
       // notice instead of waking the agent. The conversation stays waiting.
       await deliverByGroupedNotice(db, row);
     } catch (error) {
