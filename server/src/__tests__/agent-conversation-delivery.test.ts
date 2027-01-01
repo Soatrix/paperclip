@@ -493,22 +493,13 @@ const support = await getEmbeddedPostgresTestSupport();
       return { companyId, agentId, chat, finished, running, run, wakeup, service, rows, finish };
     }
 
-    it("holds a result while other work runs, then sends one update for both", async () => {
-      const work = await handedOffWork();
+    it("posts a finished result at once, although other work runs and the person is away", async () => {
+      const work = await handedOffWork({ askedMinutesAgo: 90, activeMinutesAgo: 60 });
       await work.finish(work.finished.id);
       await work.service.sweepPending();
       expect(work.wakeup).not.toHaveBeenCalled();
-      const [held] = await work.rows();
-      expect(held).toMatchObject({ status: "pending", heldFor: "other_work" });
-      expect(held!.nextAttemptAt.getTime()).toBe(held!.createdAt.getTime() + 10 * 60_000);
-      await work.service.hasPending();
-      expect(work.service.nextRunAt()).toBeLessThanOrEqual(held!.nextAttemptAt.getTime());
-
-      await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, work.run.id));
-      await work.finish(work.running.id);
-      await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("2 tasks finished")]);
+      expect(await work.rows()).toMatchObject([{ status: "delivered", heldFor: null }]);
+      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("finished")]);
     });
 
     // A posted notice is the chat's last word, so the next check-in counts from it.
@@ -538,26 +529,6 @@ const support = await getEmbeddedPostgresTestSupport();
         .toMatchObject([{ sourceCommentId: expect.not.stringMatching(message.id), latestSourceCommentId: message.id }]);
     });
 
-    it.each(["running", "still waiting for its run"])("waits for both tasks when one follow-up went to both and the other is %s", async other => {
-      const work = await handedOffWork();
-      await followUp(work, [work.finished.id, work.running.id]);
-      if (other !== "running") {
-        await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, work.run.id));
-        await db.insert(agentWakeupRequests).values({ companyId: work.companyId, agentId: work.agentId, source: "automation",
-          status: "deferred_issue_execution", payload: { issueId: work.running.id } });
-      }
-      await work.finish(work.finished.id);
-      await work.service.sweepPending();
-      expect(work.wakeup).not.toHaveBeenCalled();
-      await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, work.run.id));
-      await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, work.companyId));
-      await work.finish(work.running.id);
-      await db.update(chatCompletionDeliveries).set({ nextAttemptAt: minutesAgo(1) }).where(eq(chatCompletionDeliveries.companyId, work.companyId));
-      await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await notices(work.chat.id)).toHaveLength(1);
-    });
-
     it("takes the later message when a follow-up reaches the turn that started the task", async () => {
       const { companyId, agentId, chat, comment } = await fixture("idle");
       await db.update(issueComments).set({ body: "Write a guide for the pottery museum with opening hours.", authorType: "user", createdAt: minutesAgo(3) }).where(eq(issueComments.id, comment.id));
@@ -576,45 +547,6 @@ const support = await getEmbeddedPostgresTestSupport();
       }
     });
 
-    it("holds a result while the follow-up still waits for its run", async () => {
-      const work = await handedOffWork();
-      await followUp(work, [work.finished.id]);
-      await db.insert(agentWakeupRequests).values({ companyId: work.companyId, agentId: work.agentId, source: "automation",
-        status: "deferred_issue_execution", payload: { issueId: work.finished.id } });
-      await work.finish(work.finished.id);
-      await work.service.sweepPending();
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await work.rows()).toMatchObject([{ status: "pending", heldFor: "conversation" }]);
-    });
-
-    it("releases a held result when the person cancels the last running task", async () => {
-      const work = await handedOffWork();
-      await work.finish(work.finished.id);
-      await work.service.sweepPending();
-      expect(await work.rows()).toMatchObject([{ heldFor: "other_work" }]);
-      await issueService(db).update(work.running.id, { status: "cancelled", actorUserId: "local-board" });
-      await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await notices(work.chat.id)).toHaveLength(1);
-    });
-
-    it("posts one notice for all results that a settled task releases", async () => {
-      const work = await handedOffWork();
-      const [third] = await db.insert(issues).values({ companyId: work.companyId, title: "Third", status: "in_progress",
-        assigneeAgentId: work.agentId, createdByAgentId: work.agentId }).returning();
-      const [handoff] = await db.select().from(chatTaskHandoffs).where(eq(chatTaskHandoffs.taskId, work.finished.id));
-      await db.insert(chatTaskHandoffs).values({ ...handoff!, taskId: third!.id });
-      await work.finish(work.finished.id);
-      await work.finish(third!.id);
-      await work.service.sweepPending();
-      const held = await work.rows();
-      expect(held.map(row => row.heldFor)).toEqual(["other_work", "other_work"]);
-      await issueService(db).update(work.running.id, { status: "cancelled", actorUserId: "local-board" });
-      await work.service.sweepPending({ companyId: work.companyId, taskId: work.running.id });
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await notices(work.chat.id)).toEqual([expect.stringContaining("2 tasks finished")]);
-    });
-
     it("sends a failure at once although other work runs", async () => {
       const work = await handedOffWork();
       await issueService(db).update(work.finished.id, { status: "blocked" });
@@ -622,41 +554,6 @@ const support = await getEmbeddedPostgresTestSupport();
       await work.service.sweepPending();
       expect(work.wakeup).not.toHaveBeenCalled();
       expect(await notices(work.chat.id)).toEqual([expect.stringContaining("is blocked")]);
-    });
-
-    it("saves news while the person is away and releases it when they return", async () => {
-      const work = await handedOffWork({ askedMinutesAgo: 90, activeMinutesAgo: 60 });
-      await work.finish(work.finished.id);
-      await work.service.sweepPending();
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await work.rows()).toMatchObject([{ status: "pending", heldFor: "away" }]);
-
-      await recordUserPresence(db, { companyId: work.companyId, userId: "local-board" });
-      await work.service.sweepPending();
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await notices(work.chat.id)).toHaveLength(1);
-
-      expect(await work.rows()).toMatchObject([{ status: "delivered" }]);
-    });
-
-    it("releases saved news a quiet minute after the person writes", async () => {
-      const work = await handedOffWork({ askedMinutesAgo: 90, activeMinutesAgo: 60 });
-      await work.finish(work.finished.id);
-      await work.service.sweepPending();
-      const chat = { companyId: work.companyId, taskId: work.chat.id };
-      const [comment] = await db.insert(issueComments).values({ companyId: work.companyId, issueId: work.chat.id, authorUserId: "local-board",
-        body: "I am back" }).returning();
-      await work.service.notePersonWrote(chat);
-      await work.service.sweepPending();
-      expect(work.wakeup).not.toHaveBeenCalled();
-      const [saved] = await work.rows();
-      expect(saved).toMatchObject({ heldFor: "away" });
-      expect(saved!.nextAttemptAt.getTime()).toBeLessThanOrEqual(comment!.createdAt.getTime() + 60_000);
-      await db.update(issueComments).set({ createdAt: minutesAgo(2) }).where(eq(issueComments.id, comment!.id));
-      await work.service.notePersonWrote(chat);
-      await work.service.sweepPending();
-      expect(work.wakeup).not.toHaveBeenCalled();
-      expect(await notices(work.chat.id)).toHaveLength(1);
     });
 
     it("checks in once on long work, and again only when the work has moved on", async () => {
@@ -701,21 +598,13 @@ const support = await getEmbeddedPostgresTestSupport();
           contextSnapshot: { issueId: part!.id } }).returning();
         return run!.id;
       };
-      const firstRun = await moveToSubtask(work);
-      await work.finish(work.finished.id);
-      await work.service.sweepPending();
-      expect(await work.rows()).toMatchObject([{ status: "pending", heldFor: "away" }]);
-      const [turn] = await db.insert(heartbeatRuns).values({ companyId: work.companyId, agentId: work.agentId, status: "running",
-        contextSnapshot: { issueId: work.chat.id, wakeReason: "chat_task_completed", conversationSessionGeneration: 0 } }).returning();
-      expect((await prepareChatCompletionTurn(db, turn!)).contextSnapshot).toMatchObject({ chatStillRunning: [{ id: work.running.id }] });
-
       const long = await handedOffWork({ askedMinutesAgo: 40, activeMinutesAgo: 1 });
-      const secondRun = await moveToSubtask(long);
+      const runId = await moveToSubtask(long);
       await long.service.sweepPending();
       expect(await long.rows()).toMatchObject([{ taskId: long.running.id, outcome: "still_running" }]);
       expect(long.wakeup).not.toHaveBeenCalled();
       expect(await notices(long.chat.id)).toEqual([expect.stringContaining("is still running")]);
-      await db.update(heartbeatRuns).set({ status: "succeeded" }).where(inArray(heartbeatRuns.id, [firstRun, secondRun, turn!.id]));
+      await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, runId));
     });
 
     it("plans a check-in when work starts long after the hand-off", async () => {

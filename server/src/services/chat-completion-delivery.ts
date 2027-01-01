@@ -13,7 +13,7 @@ import { conflict, forbidden, notFound } from "../errors.js";
 import { issueReadSqlCondition } from "./authorization.js";
 import { handoffSourceMessage } from "./comment-replies.js";
 import { loadTaskGroupFacts } from "./task-groups.js";
-import { chatUpdateTiming, findCheckIns, isHandedOffRun, loadChatPace, loadRunningTaskIds, loadTaskIdsWithWaitingWake, workRunsCondition } from "./chat-update-timing.js";
+import { findCheckIns, isHandedOffRun, loadRunningTaskIds, workRunsCondition } from "./chat-update-timing.js";
 import { releaseSavedNews } from "./user-presence.js";
 
 export const CHAT_COMPLETION_WAKE_REASON = "chat_task_completed";
@@ -716,14 +716,6 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
   source: "automation"; triggerDetail: "system"; reason: string; idempotencyKey: string; allowRunCoalescing: boolean;
   requestedByActorType: "system"; requestedByActorId: string; payload: Record<string, unknown>; contextSnapshot: Record<string, unknown>;
 }): Promise<{ id: string } | null> }) {
-  async function holdNews(row: Audience, news: Audience[]) {
-    const taskIds = news.map(audience => audience.task.id);
-    const [pace, waitingForRun] = await Promise.all([loadChatPace(db, row.source, taskIds), loadTaskIdsWithWaitingWake(db, row.source.companyId, taskIds)]);
-    const timing = chatUpdateTiming(news.map(audience => ({ outcome: audience.delivery.outcome, since: audience.delivery.createdAt,
-      askedIn: (waitingForRun.has(audience.task.id) ? null : audience.handoff.latestSourceCommentId) ?? audience.handoff.sourceCommentId, heldFor: audience.delivery.heldFor })), pace, new Date());
-    return timing.speak ? null : { ...timing, ids: news.map(audience => audience.delivery.id) };
-  }
-
   async function deliver(id: string): Promise<void> {
     // Lease outbox work before leaving the transaction; recovery reuses the same wake key.
     const claimed = await db.update(deliveries).set({ nextAttemptAt: new Date(Date.now() + LEASE_MS) })
@@ -829,13 +821,8 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
       const waiting = undispatched.filter(sibling => states.get(sibling.delivery.id) === "yes");
       const head = waiting[0]?.delivery.id;
       if (!head || !waiting.some(sibling => sibling.delivery.id === id)) return;
-      const heldUntil = claimed.attempts === 0 ? await holdNews(row, waiting) : null;
-      if (heldUntil) {
-        await db.update(deliveries).set({ heldFor: heldUntil.heldFor, nextAttemptAt: heldUntil.until })
-          .where(and(inUuidArray(deliveries.id, heldUntil.ids), eq(deliveries.status, "pending"), isNull(deliveries.targetRunId),
-            or(and(eq(deliveries.id, id), eq(deliveries.nextAttemptAt, claimed.nextAttemptAt)), lte(deliveries.nextAttemptAt, new Date()))));
-        return;
-      }
+      // Soatrix: no hold. Upstream delays news to save agent turns; a notice
+      // starts none, so it is posted as soon as it is due.
       if (head !== id) {
         const released = await db.update(deliveries).set({ nextAttemptAt: new Date() })
           .where(and(eq(deliveries.id, head), eq(deliveries.status, "pending"), eq(deliveries.attempts, 0), isNull(deliveries.targetRunId), isNotNull(deliveries.heldFor)))

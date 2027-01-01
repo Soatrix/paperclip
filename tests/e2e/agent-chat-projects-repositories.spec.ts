@@ -168,7 +168,7 @@ test("plan approval hands the preserved revision to an assigned project task", a
     await expect(notice).toHaveCount(1);
     await notice.getByRole("button").click();
     await expect(page.getByTestId("task-chat-system-notice-details"))
-      .toContainText(new RegExp(`Task ${task.identifier}.*finished`));
+      .toContainText(new RegExp(`Task .*${task.identifier}.*finished`));
     const plan = await json(
       await request.get(`/api/issues/${task.id}/documents/plan`),
     );

@@ -572,8 +572,9 @@ writing one here.
   never wakes the agent, the reason is not an independent conversation wake cause
   (`server/src/services/heartbeat/queue.ts`), and `isConversationExecutionWake`
   skips it so a replayed receipt cannot start a turn either
-  (`server/src/lib/conversation-wake-policy.ts`). Upstream's hold and batching
-  timing still applies to the notices. Keep notice-only when an upstream merge
+  (`server/src/lib/conversation-wake-policy.ts`). Notices are posted as soon
+  as they are due: upstream's hold (`chatUpdateTiming`) saves agent turns, and a
+  notice starts none, so `deliver` does not apply it. Keep notice-only when an upstream merge
   adds an outcome or a wake path: add its wording to `NOTICE_OUTCOMES`.
   `AGENT_CHAT_DIRECTIVE` and the Conversation tasks section of
   `skills/paperclip/SKILL.md` say the same. Tests:

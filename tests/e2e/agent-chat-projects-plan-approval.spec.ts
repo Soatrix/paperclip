@@ -42,17 +42,17 @@ test("plan approval hands the preserved revision to an assigned project task", a
         { timeout: 60_000 },
       )
       .toBe(1);
-    await idle(request, f.chatPath, 3);
+    await idle(request, f.chatPath, 2);
     const task = (
       await json(await request.get(`/api/companies/${f.company.id}/issues`))
     )[0];
     expect(task.parentId).toBeNull();
     expect(task.projectId).toBeTruthy();
     expect(task.assigneeAgentId).toBe(f.agent.id);
-    const completion = page.getByText("Delegated work completed:", { exact: false });
-    await expect(completion.getByRole("link").and(page.locator(
-      `a[href="/${f.company.issuePrefix}/issues/${task.identifier}"]`,
-    ))).toBeVisible();
+    // Soatrix: a finished task posts a server notice, not an agent reply.
+    await expect(page.getByTestId("task-chat-system-notice").filter({
+      hasText: new RegExp(`Task ${task.identifier} finished`),
+    })).toHaveCount(1, { timeout: 45_000 });
     const plan = await json(
       await request.get(`/api/issues/${task.id}/documents/plan`),
     );

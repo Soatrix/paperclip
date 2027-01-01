@@ -29,8 +29,10 @@ for (const { asker, plan } of [
       await expect.poll(async () => (await json(await request.get(`/api/issues/${asking.id}/comments`))).map((comment: any) => comment.body), { timeout: 45_000 })
         .toContain("Written for: garden");
       await expect.poll(async () => (await json(await request.get(`/api/issues/${task.id}`))).status, { timeout: 45_000 }).toBe("done");
-      await idle(request, f.chatPath, 2);
-      await expect(page.getByText("Delegated work completed:").getByRole("link", { name: new RegExp(`${task.identifier}\\b`) })).toHaveCount(1, { timeout: 45_000 });
+      // Soatrix: a finished task posts a server notice, not an agent reply.
+      await idle(request, f.chatPath);
+      await expect(page.getByTestId("task-chat-system-notice").filter({ hasText: new RegExp(`Task ${task.identifier} finished`) }))
+        .toHaveCount(1, { timeout: 45_000 });
       expect((await json(await request.get(`/api/issues/${chat.id}/interactions`))).filter((item: any) => item.kind === "ask_user_questions")).toEqual([]);
     } finally { await f.restore(); }
   });
@@ -45,7 +47,8 @@ test("a subtask that finishes after its parent is reported in the coordinator ch
     const tasks = await json(await request.get(`/api/companies/${f.company.id}/issues`));
     const parent = tasks.find((item: any) => !item.parentId);
     const subtask = tasks.find((item: any) => item.parentId === parent.id);
-    const report = (identifier: string) => page.getByText("Delegated work completed:").getByRole("link", { name: new RegExp(`${identifier}\\b`) });
+    // Soatrix: finished tasks post server notices, not agent replies.
+    const report = (identifier: string) => page.getByTestId("task-chat-system-notice").filter({ hasText: new RegExp(`Task ${identifier} finished`) });
     await expect(report(parent.identifier)).toHaveCount(1, { timeout: 45_000 });
     await expect(report(subtask.identifier)).toHaveCount(0);
 
