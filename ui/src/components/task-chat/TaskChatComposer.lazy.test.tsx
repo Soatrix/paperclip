@@ -19,6 +19,8 @@ import { TaskChatComposer } from "./TaskChatComposer";
 const mockControl = vi.hoisted(() => ({
   mounts: 0,
   focusCalls: 0,
+  /** Delay in ms before the mock editor reports hasInput; 0 means immediately. */
+  inputDelayMs: 0,
   /** Keeps the mounted editor without an editable element, as Lexical does at first. */
   holdReady: false,
 }));
@@ -35,14 +37,20 @@ vi.mock("@/components/MarkdownEditor", async () => {
       onSubmit?: () => void;
     }
   >(function MockLazyMarkdownEditor({ value, onChange, placeholder, readOnly, onSubmit }, ref) {
+    const inputRef = React.useRef<HTMLTextAreaElement>(null);
+    const [hasInput, setHasInput] = React.useState(mockControl.inputDelayMs === 0);
     useEffect(() => {
       mockControl.mounts += 1;
-    }, []);
+      if (hasInput) return;
+      const timer = setTimeout(() => setHasInput(true), mockControl.inputDelayMs);
+      return () => clearTimeout(timer);
+    }, [hasInput]);
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
           mockControl.focusCalls += 1;
+          inputRef.current?.focus();
         },
         insertMarkdown: (md: string) => {
           onChange(`${value}${md}`);
@@ -56,6 +64,7 @@ vi.mock("@/components/MarkdownEditor", async () => {
     if (mockControl.holdReady) return <div data-testid="editor-starting" />;
     return (
       <textarea
+        ref={inputRef}
         data-testid="upgraded-markdown-editor"
         value={value}
         placeholder={placeholder}

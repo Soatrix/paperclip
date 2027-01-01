@@ -339,6 +339,10 @@ This merge integrates upstream through `9f49a087ce` (2026-12-27, 3 commits from 
 
 This merge integrates upstream through `9753421d` (2026-12-27, 22 commits from `9f49a087ce`, a real merge; branch `upstream/sync-9753421d` off fork master `152a1adf94`), bringing fork master to upstream HEAD. The merge-base is the previous baseline, so no ancestry repair was needed; the range touches no migrations, no retired-workflow changes and no lock-content files, so `lockfile-trust.mjs` admits the lock unchanged. Two files were changed by both sides since the previous baseline and resolved by hand: `doc/observability.md` keeps the fork's Sentry Error Monitoring section (bundled audited SDK for Soatrix images) instead of upstream's vendor-neutral hooks framing, and `server/src/middleware/error-handler.ts` keeps the fork's `reportToSentry`/`captureException` path instead of upstream's `reportToErrorReporter`/`reportServerError` rename. The files that differ from fork master all lie inside the upstream range, so the fork's org-chart flow-lights feature, the `assigned-work-sweep.ts` fresh-continuation recovery fix, the Docker `cloud-server-deps` Sentry stage and the GlitchTip/Sentry wiring carry over untouched.
 
+This merge integrates upstream through `4e03010730c` (upstream/master HEAD, 416 commits from `9753421d`; branch `upstream/sync-4e03010730c` off fork master `35d7b80d3af`), bringing fork master to upstream HEAD. The merge-base is `9753421d`, the previous baseline; `git merge -s ours --no-edit 9753421d` was recorded first to preserve ancestry since earlier integrations were squash-merged. The range touches no migrations and no retired-workflow changes. Lock-content files (`pnpm-lock.yaml`, `patches/`) changed; patch hashes under `patchedDependencies` were updated accordingly (verified gate (a)). No new `#[ignore]` subprocess helpers appear in the Rust suites, so gate (b) requires no helpers-set change. Forty-two files were changed by both sides and resolved by hand: UI files kept the fork's LazyMarkdownEditor `handingOff` focus-transfer mechanism (`LazyMarkdownEditor.tsx`), the Companies bulk archive/restore/delete UI (`Companies.tsx`), the InlineEditor conflict-guarded autosave (`InlineEditor.tsx`, `InlineEditor.test.tsx`), and the TaskChatComposer `holdReady`-based editor swap tests (`TaskChatComposer.lazy.test.tsx`); e2e tests kept the fork's agent-chat-projects-repositories handoff test (`agent-chat-projects-repositories.spec.ts`), the chat-adapters retry-in-place flow (`chat-adapters-ui-providers.spec.ts`), and the completed-task-paused-assignee navigation timeout (`completed-task-paused-assignee.spec.ts`); CI shard durations retained fork-hosted-runner measurements (`general-server-shard-durations.json`); IssueDetail's unused `IssueDetailActivityTab` was removed to match upstream. All fork-specific migrations, retired workflows, capability contracts, and the source-sdk-public-inputs lock were preserved.
+
+This merge integrates upstream through `3cc5d7214c7` (upstream/master HEAD, 13 commits from `4e03010730c`; branch `upstream/sync-4e03010730c` off fork master `35d7b80d3af`), bringing fork master to upstream HEAD. The merge-base is `4e03010730c`, the previous baseline, so no ancestry repair was needed. The range carries upstream's migrations `0587_fancy_the_leader` through `0604_giant_namorita`, which collide with the fork's own `0587_crazy_rachel_grey`–`0590_yielding_sway` (fork numbers are append-only); they are renumbered to fork `0591`–`0608` (`.sql` files, `meta/` snapshots and `_journal.json` idx entries), and `0607_gray_strong_guy.sql` (`CREATE INDEX CONCURRENTLY`) joins `MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS` in `packages/db/src/client.ts` with its `client.test.ts` reference re-pointed. Fork migrations `0587`–`0590` and their snapshots/journal entries are untouched. Lock-content files (`pnpm-lock.yaml`, `patches/`) changed; patch hashes under `patchedDependencies` were updated accordingly (`@grpc/grpc-js` 1.14.5→1.14.6; verified gate (a)). No new `#[ignore]` subprocess helpers appear in the Rust suites, so gate (b) requires no helpers-set change. Conflicts resolved by hand: `_journal.json` keeps the fork's entries and appends idx 591–608; `ui/src/components/LazyMarkdownEditor.tsx` keeps upstream's explicit fallback-textarea handlers together with the fork's editor-handoff refs and logic; `tests/runner-e2e/source-sdk-public-inputs.json` took the fork `lockSha256` side and was regenerated with `source-sdk-public-inputs.mjs --write`. All fork-specific migrations, retired workflows, capability contracts, and the source-sdk-public-inputs lock were preserved.
+
 Until PR #74 the
 prior PRs were squash-merged, so git's merge-base with upstream stayed at
 `76e76061fa` even though master's tree already held upstream through
@@ -560,16 +564,22 @@ writing one here.
   Tests: `http-log-redaction.test.ts`, `issue-agent-mutation-ownership-routes.test.ts`.
 - Personal MCP OAuth: explicit renewable consent and offline scope (`fe52a91e9`,
   `49859ee53`, `abadc90a6`). Tests: `public-mcp.test.ts`, `discovery.test.ts`.
-- Finished chat-created tasks post one grouped server notice with the task link
-  instead of starting a `chat_task_completed` working turn in the conversation:
-  `deliver` in `server/src/services/chat-completion-delivery.ts` never wakes the
-  agent, the reason is no longer an independent conversation wake cause
-  (`server/src/services/heartbeat/queue.ts`), and
-  `isConversationExecutionWake` skips it so a replayed receipt cannot start a
-  turn either (`server/src/lib/conversation-wake-policy.ts`). A chat runs only
-  for its person or a direct message to it; `AGENT_CHAT_DIRECTIVE` and the
-  Conversation tasks section of `skills/paperclip/SKILL.md` say the same. Tests:
-  `server/src/__tests__/agent-conversation-delivery.test.ts`.
+- Chat-created task updates post one grouped server notice with the task link
+  instead of starting a `chat_task_completed` working turn in the conversation.
+  This covers every upstream outcome (`done`, `blocked`, `in_review`,
+  `cancelled`, `stopped`, `still_running`, and replies to follow-ups), each with
+  its own wording. `deliver` in `server/src/services/chat-completion-delivery.ts`
+  never wakes the agent, the reason is not an independent conversation wake cause
+  (`server/src/services/heartbeat/queue.ts`), and `isConversationExecutionWake`
+  skips it so a replayed receipt cannot start a turn either
+  (`server/src/lib/conversation-wake-policy.ts`). Notices are posted as soon
+  as they are due: upstream's hold (`chatUpdateTiming`) saves agent turns, and a
+  notice starts none, so `deliver` does not apply it. Keep notice-only when an upstream merge
+  adds an outcome or a wake path: add its wording to `NOTICE_OUTCOMES`.
+  `AGENT_CHAT_DIRECTIVE` and the Conversation tasks section of
+  `skills/paperclip/SKILL.md` say the same. Tests:
+  `server/src/__tests__/agent-conversation-delivery.test.ts`,
+  `server/src/services/heartbeat/queue.test.ts`.
 
 
 ### Realtime / live events
@@ -963,3 +973,26 @@ ui/src/components/task-chat/TaskChatComposer.lazy.test.tsx :: keeps the focused 
 ui/src/pages/org-chart/flow.test.ts :: FlowManager route computation
 ui/src/pages/org-chart/FlowLayer.test.tsx :: renders a ring for a back hint and pulses separate trees without a line
 ```
+
+### Integration checks for PR 147
+
+Keep the lazy editor handoff and composition guard alongside upstream paste-link handling. Run the LazyMarkdownEditor and InlineEditor suites. The git low-speed test follows the three retired workflow paths without enabling them. Run active-recovery-readiness-batch against indexed context and bound issue lookups.
+
+### NVIDIA NIM configuration check
+
+Before updating a LiteLLM model list and after rotating its shared credential,
+run `node scripts/check-litellm-credentials.mjs 'Nvidia NIM API Key' < models.json`
+in the protected configuration environment. Use the exact reusable credential
+name and an authoritative JSON object with a model_list array. Scope that
+inventory to deployments intended to use one shared NVIDIA credential.
+Avoid masked API responses or exports that insert placeholder fields.
+Never upload the input to CI or commit it.
+
+Exit 1 identifies zero-based deployment indices. Verify the shared credential
+in LiteLLM, set litellm_params.litellm_credential_name on each affected
+deployment and remove its inline api_key field in the source of truth.
+Repeat until exit 0. Exit 2 means the check could not run. Require success
+before applying the change, then probe each affected alias separately.
+This offline check cannot validate provider availability or edit database
+deployments. Run `node --test scripts/check-litellm-credentials.test.mjs`
+for regression coverage.

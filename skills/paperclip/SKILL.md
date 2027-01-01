@@ -54,9 +54,9 @@ execution tasks; they do not override chat mode.
 A chat runs only because of the person or a direct message to the agent. When a
 turn ends, the conversation waits; only a new message, an answered card, a retry
 the person pressed, or a message another agent deliberately posts there starts
-the next turn. A finished task never starts a working turn: the server posts one
-short notice with the task link, and the agent must not follow it up with
-another turn. Longer work always becomes a task (a routine when it repeats):
+the next turn. A task update never starts a working turn: the server posts a
+short notice with the task link when a task finishes, needs attention or stops,
+and the agent must not follow it up. Longer work always becomes a task (a routine when it repeats):
 reply with the link and end the turn. Do not monitor, poll, schedule wake-ups,
 or run routine work from the chat. The only exception is an explicit request
 from the person in that chat to do the work there or keep reporting there, and
@@ -899,4 +899,4 @@ answer; verify the provider's gate and publish result before continuing.
 
 Tasks (`issues`) are execution verbs; **Record Databases** (`record-databases`) and **Records** (`records`) store persistent company nouns (competitors, search queries, blog posts, candidates, leads, backlinks) inside lazy slash-path folders (`aeo/competitors`, `hiring/candidates`) — never confuse them with PostgreSQL infrastructure (`pnpm db:*`). Every record combines live-evolving typed columns (`text`, `number`, `boolean`, `select`, `multi_select`, `status`, `date`, `url`, `email`, `user`, `agent`, `relation` with automatic two-way paired columns, `files` backed by `assets`, `json`), idempotent `upsert` (`recordKey`, `externalRef`, or `naturalKeyColumns`), `expectedGeneration` Compare-And-Swap (`409 record_generation_conflict`), linked tasks, and a lazy-allocated revisioned Markdown page body ("Row = Page").
 
-Record Databases REST routes (`/api/companies/{companyId}/record-databases*`, `/api/companies/{companyId}/records*`, `GET /api/issues/{issueId}/records`), Native Runner `search_api` / `call_api`, and `npx paperclipai records` (`pc records`) CLI commands are **always available to agents** even when the `enableRecords` experimental Web UI toggle is off (`enableRecords` only gates the browser `/<prefix>/records/*` views). In Native Runner `call_api`, pass the database UUID `id` as `:dbRef` for nested folder paths; see **Record Databases** in `references/api-reference.md` for the full route table and payloads.
+Record Databases REST routes (`/api/companies/{companyId}/record-databases*`, `/api/companies/{companyId}/records*`, `GET /api/issues/{issueId}/records`), Native Runner `search_api` / `call_api`, and `npx paperclipai records` (`pc records`) CLI commands are always available alongside the browser `/<prefix>/records/*` views. In Native Runner `call_api`, pass the database UUID `id` as `:dbRef` for nested folder paths; see **Record Databases** in `references/api-reference.md` for the full route table and payloads.

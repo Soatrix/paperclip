@@ -98,6 +98,10 @@ vi.mock("@/components/ProjectProperties", () => ({
 vi.mock("@/components/ProjectWorkspacesContent", () => ({
   ProjectWorkspacesContent: () => <div data-project-workspaces />,
 }));
+vi.mock("@/components/CanonicalTasksView", () => ({
+  CanonicalTasksView: () => <div data-issues-list />,
+  prefetchCanonicalProjectTasks: vi.fn(),
+}));
 vi.mock("@/components/TaskCollection", () => ({
   TaskCollection: () => <div data-issues-list />,
 }));
@@ -109,6 +113,8 @@ vi.mock("@/components/BudgetPolicyCard", () => ({
 vi.mock("@/components/PageSkeleton", () => ({
   PageSkeleton: ({ variant }: { variant?: string }) => <div data-page-skeleton={variant ?? "default"} />,
 }));
+// Lazy-loaded; when its chunk arrives in time it needs more of the router than this file mocks.
+vi.mock("./project-detail/ProjectChatView", () => ({ ProjectChatView: () => null }));
 vi.mock("@/lib/router", () => ({
   useParams: () => route.params,
   useNavigate: () => route.navigate,

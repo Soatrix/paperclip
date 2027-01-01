@@ -1176,6 +1176,27 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
   // Soatrix: upstream 0584_confused_jack_flag renumbered to 0588 (fork
   // numbers are append-only); it builds CREATE INDEX CONCURRENTLY.
   "0588_confused_jack_flag.sql",
+  // Soatrix: upstream 0587_fancy_the_leader renumbered to 0591 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0591_fancy_the_leader.sql",
+  // Soatrix: upstream 0591_lean_amphibian renumbered to 0595 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0595_lean_amphibian.sql",
+  // Soatrix: upstream 0592_exotic_mathemanic renumbered to 0596 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0596_exotic_mathemanic.sql",
+  // Soatrix: upstream 0594_greedy_aqueduct renumbered to 0598 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0598_greedy_aqueduct.sql",
+  // Soatrix: upstream 0595_quiet_manta renumbered to 0599 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0599_quiet_manta.sql",
+  // Soatrix: upstream 0601_lying_hairball renumbered to 0605 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0605_lying_hairball.sql",
+  // Soatrix: upstream 0603_gray_strong_guy renumbered to 0607 (fork numbers
+  // are append-only); it builds CREATE INDEX CONCURRENTLY.
+  "0607_gray_strong_guy.sql",
 ]);
 
 async function applyPendingMigrationsManually(

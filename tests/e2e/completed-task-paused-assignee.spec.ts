@@ -6,8 +6,7 @@ async function json<T = Record<string, any>>(response: APIResponse): Promise<T> 
   return response.json();
 }
 
-for (const classic of [false, true]) {
-  test(`${classic ? "classic" : "task chat"}: paused assignee warnings follow the task's current status without resuming the agent`, async ({ page, request }, testInfo) => {
+test("task chat: paused assignee warnings follow the task's current status without resuming the agent", async ({ page, request }, testInfo) => {
     page.setDefaultTimeout(10_000);
     // A busy CI runner can take over ten seconds to serve the first page load.
     page.setDefaultNavigationTimeout(30_000);
@@ -17,10 +16,7 @@ for (const classic of [false, true]) {
     }));
     const workspace = await json(await request.get("/api/workspace-preferences/me"));
     await page.route("**/api/workspace-preferences/me", route => route.fulfill({ json: {
-      ...workspace, coordinatorWorkspaceEnabled: !classic,
-    } }));
-    await page.route("**/api/instance/settings/experimental", route => route.fulfill({ json: {
-      ...settings, enableClassicTaskInterface: classic,
+      ...workspace, coordinatorWorkspaceEnabled: true,
     } }));
     try {
     // This command is deliberately not a model adapter. Heartbeats are disabled
@@ -68,7 +64,7 @@ for (const classic of [false, true]) {
       }).first()).toBeVisible();
       // Wait for the actual agent-backed controls and thread to render before
       // asserting absence; a title alone can appear before the agent map loads.
-      await expect(page.getByRole("button", { name: classic ? /Receipt implementation/ : "Select assignee" }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: "Select assignee" }).first()).toBeVisible();
       await expect(page.getByRole("textbox", { name: "editable markdown" })).toBeVisible();
       if (warningVisible) {
         await expect(notice).toBeVisible();
@@ -112,7 +108,7 @@ for (const classic of [false, true]) {
     await testInfo.attach("task-status-persistence-proof", {
       body: Buffer.from(JSON.stringify({
         companyId: company.id, taskId: task.id, taskIdentifier: task.identifier,
-        classic, states, initialAgent: { id: initialAgent.id, status: initialAgent.status, pauseReason: initialAgent.pauseReason },
+        states, initialAgent: { id: initialAgent.id, status: initialAgent.status, pauseReason: initialAgent.pauseReason },
         finalAgent: { id: finalAgent.id, status: finalAgent.status, pauseReason: finalAgent.pauseReason },
         finalTask: { id: finalTask.id, status: finalTask.status, assigneeAgentId: finalTask.assigneeAgentId },
         runs, lifecycleWrites,
@@ -123,4 +119,3 @@ for (const classic of [false, true]) {
       await request.patch(`/api/companies/${company.id}`, { data: { status: "archived" }, timeout: 5_000 }).catch(() => {});
     }
   });
-}

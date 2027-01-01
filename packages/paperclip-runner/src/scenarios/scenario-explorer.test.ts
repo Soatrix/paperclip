@@ -144,12 +144,9 @@ describe("capability scenario runs", () => {
 
   it("uses fixture time only — no wall-clock instant appears in a fake run", async () => {
     const artifact = await capabilityRunScenario(entryFor("hb-scoped-wake-01"));
-    const currentYear = new Date().getUTCFullYear();
     for (const item of artifact.timeline) {
+      // Fixture dates are fixed, so this holds whatever the current year is.
       expect(item.at).toMatch(/^2026-08-0[89]T/);
-      expect(item.at.startsWith(`${currentYear}-`) && item.at.includes(":")).toBe(
-        item.at.startsWith("2026-"),
-      );
     }
   });
 

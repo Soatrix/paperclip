@@ -4110,6 +4110,132 @@
       "when": 1798304898362,
       "tag": "0590_yielding_sway",
       "breakpoints": true
+    },
+    {
+      "idx": 591,
+      "version": "7",
+      "when": 1798304899362,
+      "tag": "0591_fancy_the_leader",
+      "breakpoints": true
+    },
+    {
+      "idx": 592,
+      "version": "7",
+      "when": 1798304900362,
+      "tag": "0592_big_christian_walker",
+      "breakpoints": true
+    },
+    {
+      "idx": 593,
+      "version": "7",
+      "when": 1798304901362,
+      "tag": "0593_past_ares",
+      "breakpoints": true
+    },
+    {
+      "idx": 594,
+      "version": "7",
+      "when": 1798304902362,
+      "tag": "0594_neat_speed_demon",
+      "breakpoints": true
+    },
+    {
+      "idx": 595,
+      "version": "7",
+      "when": 1798304903362,
+      "tag": "0595_lean_amphibian",
+      "breakpoints": true
+    },
+    {
+      "idx": 596,
+      "version": "7",
+      "when": 1798304904362,
+      "tag": "0596_exotic_mathemanic",
+      "breakpoints": true
+    },
+    {
+      "idx": 597,
+      "version": "7",
+      "when": 1798304905362,
+      "tag": "0597_certain_sentry",
+      "breakpoints": true
+    },
+    {
+      "idx": 598,
+      "version": "7",
+      "when": 1798304906362,
+      "tag": "0598_greedy_aqueduct",
+      "breakpoints": true
+    },
+    {
+      "idx": 599,
+      "version": "7",
+      "when": 1798304907362,
+      "tag": "0599_quiet_manta",
+      "breakpoints": true
+    },
+    {
+      "idx": 600,
+      "version": "7",
+      "when": 1798304908362,
+      "tag": "0600_amusing_randall",
+      "breakpoints": true
+    },
+    {
+      "idx": 601,
+      "version": "7",
+      "when": 1798304909362,
+      "tag": "0601_sudden_wraith",
+      "breakpoints": true
+    },
+    {
+      "idx": 602,
+      "version": "7",
+      "when": 1798304910362,
+      "tag": "0602_petite_black_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 603,
+      "version": "7",
+      "when": 1798304911362,
+      "tag": "0603_clear_seen_reactions",
+      "breakpoints": true
+    },
+    {
+      "idx": 604,
+      "version": "7",
+      "when": 1798304912362,
+      "tag": "0604_useful_shiver_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 605,
+      "version": "7",
+      "when": 1798304913362,
+      "tag": "0605_lying_hairball",
+      "breakpoints": true
+    },
+    {
+      "idx": 606,
+      "version": "7",
+      "when": 1798304914362,
+      "tag": "0606_cynical_brother_voodoo",
+      "breakpoints": true
+    },
+    {
+      "idx": 607,
+      "version": "7",
+      "when": 1798304915362,
+      "tag": "0607_gray_strong_guy",
+      "breakpoints": true
+    },
+    {
+      "idx": 608,
+      "version": "7",
+      "when": 1798304916362,
+      "tag": "0608_giant_namorita",
+      "breakpoints": true
     }
   ]
 }

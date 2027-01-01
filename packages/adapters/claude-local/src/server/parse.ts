@@ -210,6 +210,8 @@ export function createClaudeStreamParser() {
   let model = "";
   let finalResult: Record<string, unknown> | null = null;
   let promptBlockedReason: string | null = null;
+  let sawToolUse = false;
+  let sawInlineImage = false;
   const assistantTexts: string[] = [];
   const messageUsage = new Map<string, UsageSummary>();
   let anonymousMessage = 0;
@@ -261,6 +263,16 @@ export function createClaudeStreamParser() {
           if (asString(block.type, "") === "text") {
             const text = asString(block.text, "");
             if (text) assistantTexts.push(text);
+          } else if (asString(block.type, "") === "image") {
+            const source = parseObject(block.source);
+            const sourceType = asString(source.type, "");
+            const url = sourceType === "url" ? asString(source.url, "").trim() : "";
+            if (/^https?:\/\/[^\s<>()]+$/i.test(url)) {
+              assistantTexts.push(`![image](${url})`);
+              sawInlineImage = true;
+            }
+          } else if (asString(block.type, "") === "tool_use") {
+            sawToolUse = true;
           }
         }
         continue;
@@ -294,7 +306,11 @@ export function createClaudeStreamParser() {
     };
     const costRaw = finalResult.total_cost_usd;
     const costUsd = typeof costRaw === "number" && Number.isFinite(costRaw) ? costRaw : null;
-    const summary = asString(finalResult.result, assistantTexts.join("\n\n")).trim();
+    const assistantSummary = assistantTexts.join("\n\n").trim();
+    const resultText = asString(finalResult.result, "").trim();
+    const summary = sawInlineImage && assistantSummary
+      ? assistantSummary
+      : (resultText || assistantSummary);
 
     return {
       sessionId,
