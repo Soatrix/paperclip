@@ -576,7 +576,7 @@ async function explainGeneric(rawSql: any, query: CapturedQuery): Promise<string
     expect(typeof slugRes.body.myLastTouchAt).toBe("string");
 
     const slugPlan = (await explainGeneric(rawSql, slugQueries[0]!)).join("\n");
-    expect(slugPlan).toContain("issues_conversation_identity_idx");
+    expect(slugPlan).toContain("issues_direct_conversation_identity_idx");
     // Soatrix: the planner picks the scan direction on issue_comments_company_issue_created_at_idx
     // from costs (CI saw an unread lateral flip forward -> backward between runs), so assert index
     // use regardless of direction; the Seq Scan / Bitmap Heap Scan guards below still hold.
@@ -593,7 +593,7 @@ async function explainGeneric(rawSql: any, query: CapturedQuery): Promise<string
     expect(uuidRes.body).toEqual(slugRes.body);
 
     const uuidPlan = (await explainGeneric(rawSql, uuidQueries[0]!)).join("\n");
-    expect(uuidPlan).toContain("issues_conversation_identity_idx");
+    expect(uuidPlan).toContain("issues_direct_conversation_identity_idx");
     expect(uuidPlan).toMatch(/Index Scan (?:Backward )?using issue_comments_company_issue_created_at_idx/);
     expect(uuidPlan).not.toContain("cost_events");
     expect(uuidPlan).not.toContain("Seq Scan on issues");
@@ -626,7 +626,7 @@ async function explainGeneric(rawSql: any, query: CapturedQuery): Promise<string
     expect(listRes.body.some((row: any) => row.id === privateChatId)).toBe(false);
 
     const listPlan = (await explainGeneric(rawSql, listQueries[0]!)).join("\n");
-    expect(listPlan).toContain("issues_conversation_identity_idx");
+    expect(listPlan).toContain("issues_direct_conversation_identity_idx");
     expect(listPlan).toMatch(/Index Scan (?:Backward )?using issue_comments_company_issue_created_at_idx/);
     expect(listPlan).not.toContain("Seq Scan on issues");
     expect(listPlan).not.toContain("Seq Scan on issue_comments");
