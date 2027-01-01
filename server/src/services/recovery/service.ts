@@ -3825,6 +3825,82 @@ export function recoveryService(
     });
   }
 
+  // Surface orphaned hold markers to the board once: a blocker that carries no
+  // owner (agent or user), no monitor with a future nextCheckAt, and no wake
+  // date can never be woken and strands every issue that depends on it.
+  // Existing blocked issues are not mass-cleared or mass-unblocked; only the
+  // orphaned marker is surfaced as a board-owned recovery action, once.
+  async function surfaceOrphanedHoldMarkers(companyId: string, issueId: string) {
+    const now = new Date();
+    const blockers = await db
+      .select({
+        id: issues.id,
+        assigneeAgentId: issues.assigneeAgentId,
+        assigneeUserId: issues.assigneeUserId,
+        monitorNextCheckAt: issues.monitorNextCheckAt,
+      })
+      .from(issueRelations)
+      .innerJoin(
+        issues,
+        and(eq(issues.companyId, issueRelations.companyId), eq(issues.id, issueRelations.issueId)),
+      )
+      .where(
+        and(
+          eq(issueRelations.companyId, companyId),
+          eq(issueRelations.relatedIssueId, issueId),
+          eq(issueRelations.type, "blocks"),
+          notInArray(issues.status, ["done", "cancelled"]),
+          sql`${issues.hiddenAt} is null`,
+        ),
+      );
+    for (const blocker of blockers) {
+      const isOrphan =
+        !blocker.assigneeAgentId &&
+        !blocker.assigneeUserId &&
+        !(blocker.monitorNextCheckAt && blocker.monitorNextCheckAt.getTime() > now.getTime());
+      if (!isOrphan) continue;
+      // Surface once: skip if a board-owned recovery action already exists.
+      const active = await recoveryActionsSvc.getActiveForIssue(companyId, blocker.id);
+      if (active?.ownerType === "board") continue;
+      await recoveryActionsSvc.upsertSourceScoped({
+        companyId,
+        sourceIssueId: blocker.id,
+        kind: "deliberate_wait_without_target",
+        ownerType: "board",
+        ownerAgentId: null,
+        previousOwnerAgentId: null,
+        returnOwnerAgentId: null,
+        cause: "orphaned_hold_marker",
+        fingerprint: `orphaned_hold:${blocker.id}`,
+        evidence: {
+          sourceIssueId: blocker.id,
+          blockedIssueId: issueId,
+          orphanedAt: now.toISOString(),
+        },
+        nextAction:
+          "This hold marker blocks another issue but carries no owner, monitor, or wake date. Assign an owner or set a monitor so it can be woken, or remove the hold.",
+        wakePolicy: {
+          type: "board_escalation",
+          reason: "orphaned_hold_marker",
+          preservesSourceAssignee: true,
+        },
+        maxAttempts: null,
+        attemptCount: 0,
+      });
+      await logActivity(db, {
+        companyId,
+        actorType: "system",
+        actorId: "recovery",
+        agentId: null,
+        runId: null,
+        action: "issue.orphaned_hold_marker_surfaced",
+        entityType: "issue",
+        entityId: blocker.id,
+        details: { sourceIssueId: blocker.id, blockedIssueId: issueId },
+      });
+    }
+  }
+
   async function ensureDispositionRepairAction(input: {
     issue: RecoveryIssue;
     latestRun: LatestIssueRun;
@@ -4705,6 +4781,13 @@ export function recoveryService(
     }
     if (state.hasActiveExecutionPath) return "skipped";
     if (state.hasDurableWaitingPath) {
+      // Surface orphaned hold markers to the board once: a blocker that carries
+      // no owner, monitor, or wake date can never be woken and strands every
+      // issue that depends on it (SOA-1679 class). No bulk resets — existing
+      // blocked issues are left in place, only the orphaned marker is surfaced.
+      if (state.durablePathReason === "blocker") {
+        await surfaceOrphanedHoldMarkers(current.companyId, current.id);
+      }
       await resolveDispositionRepairActionAsCovered(
         current,
         `durable_path_restored:${state.durablePathReason ?? "unknown"}`,
@@ -4713,15 +4796,32 @@ export function recoveryService(
     }
 
     const ownerAgentId = current.assigneeAgentId;
+    const ownerUserId = current.assigneeUserId;
     const ownerAgent = ownerAgentId ? await getAgent(ownerAgentId) : null;
     const ownerInvokable =
       ownerAgent && ownerAgent.companyId === current.companyId
         ? (await isAgentInvokable(ownerAgent)) &&
           isHeartbeatWakeOnDemandEnabled(ownerAgent)
         : false;
+    // Budget only applies to agent-owned work; a user-owned wait is not an
+    // agent invocation budget.
     const budgetBlocked = ownerAgentId
       ? await isInvocationBudgetBlocked(current, ownerAgentId)
-      : true;
+      : false;
+
+    // R4: a null-assignee issue has no live owner. Verify a live assignee
+    // (agent id resolves or user id set) before any repair; wakes targeting a
+    // null-assignee issue are surfaced to the board, never silently dropped.
+    if (!ownerAgentId && !ownerUserId) {
+      const escalated = await escalateDispositionRepair({
+        issue: current,
+        latestRun,
+        fingerprint: state.fingerprint,
+        attemptCount: 0,
+        terminalReason: "null_assignee",
+      });
+      return escalated ? "escalated" : "skipped";
+    }
     const previousAttempt = readDispositionRepairAttempt(latestRun);
     const activeRepairAction = await recoveryActionsSvc.getActiveForIssue(
       current.companyId,
@@ -4733,6 +4833,7 @@ export function recoveryService(
     const currentState = await collectDispositionRepairSourceState(db, { issue: current });
     if (currentState.hasActiveExecutionPath || currentState.hasDurableWaitingPath) return "skipped";
     if (!episode && currentState.fingerprint !== state.fingerprint) return "skipped";
+
     const runAttempt =
       previousAttempt?.fingerprint === state.fingerprint
         ? previousAttempt.attempt
@@ -7971,6 +8072,7 @@ export function recoveryService(
     reconcileUnassignedBlockingIssues,
     reconcileActiveRecoveryActions,
     reconcileLegacyContinuation,
+    reconcileDispositionRepair,
     legacyRepairDispatchBlock,
     sweepStaleIssueLocks,
     reconcileResolvedDependencyWakeBackstop,

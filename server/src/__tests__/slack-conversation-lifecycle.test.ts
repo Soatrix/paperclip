@@ -431,7 +431,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     });
     it("reactivates after a blocking issue is removed", async () => {
       const f = await fixture(), blockerId = randomUUID();
-      await db.insert(issues).values({ id: blockerId, companyId: f.companyId, title: "Blocker", status: "todo" });
+      await db.insert(issues).values({ id: blockerId, companyId: f.companyId, title: "Blocker", status: "todo", assigneeAgentId: f.agentId });
       await issueService(db).update(f.issueId, { blockedByIssueIds: [blockerId] });
       await start(); await flush(); await quiet();
       await issueService(db).remove(blockerId);
@@ -480,7 +480,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     });
     it("reactivates dependents when a different issue completes", async () => {
       const f = await fixture(), blockerId = randomUUID();
-      await db.insert(issues).values({ id: blockerId, companyId: f.companyId, title: "Blocker", status: "todo" });
+      await db.insert(issues).values({ id: blockerId, companyId: f.companyId, title: "Blocker", status: "todo", assigneeAgentId: f.agentId });
       await issueService(db).update(f.issueId, { blockedByIssueIds: [blockerId] });
       await start(); await flush(); await quiet();
       await issueService(db).update(blockerId, { status: "done" });

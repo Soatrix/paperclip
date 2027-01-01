@@ -443,7 +443,18 @@ export function normalizeIssueExecutionPolicy(input: unknown): IssueExecutionPol
 
 export function parseIssueExecutionState(input: unknown): IssueExecutionState | null {
   if (input == null) return null;
-  const parsed = issueExecutionStateSchema.safeParse(input);
+  // execution_state is jsonb; the driver may hand it back as a parsed object or
+  // as a JSON string. Accept both so a pending execution stage is still
+  // recognised as a durable wait (SOA-1900 R5).
+  let normalized: unknown = input;
+  if (typeof input === "string") {
+    try {
+      normalized = JSON.parse(input);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = issueExecutionStateSchema.safeParse(normalized);
   if (!parsed.success) return null;
   return parsed.data;
 }

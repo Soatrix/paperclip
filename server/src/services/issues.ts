@@ -9411,15 +9411,74 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
             ORDER BY ${issues.id}
             FOR UPDATE`,
       );
-      const relatedIssues = await dbOrTx
-        .select({ id: issues.id })
+      const relatedIssues = (await dbOrTx
+        .select({
+          id: issues.id,
+          status: issues.status,
+          assigneeAgentId: issues.assigneeAgentId,
+          assigneeUserId: issues.assigneeUserId,
+          monitorNextCheckAt: issues.monitorNextCheckAt,
+          parentId: issues.parentId,
+        })
         .from(issues)
         .where(
           and(eq(issues.companyId, companyId), inArray(issues.id, deduped)),
-        );
+        )) as Array<{
+        id: string;
+        status: string;
+        assigneeAgentId: string | null;
+        assigneeUserId: string | null;
+        monitorNextCheckAt: Date | null;
+        parentId: string | null;
+      }>;
       if (relatedIssues.length !== deduped.length) {
         throw unprocessable(
           "Blocked-by issues must belong to the same company",
+        );
+      }
+
+      // Existing blocker relations for this issue, fetched before they are
+      // deleted and re-created below. Only newly-added blockers are subject to
+      // the orphaned-hold-marker check — pre-existing relations are left alone
+      // so the validation does not break callers that re-sync an already-linked
+      // blocker (orphaned markers already in place are surfaced once by the
+      // recovery sweep instead).
+      const existingRelations: Array<{ blockerId: string }> = await dbOrTx
+        .select({ blockerId: issueRelations.issueId })
+        .from(issueRelations)
+        .where(
+          and(
+            eq(issueRelations.companyId, companyId),
+            eq(issueRelations.relatedIssueId, issueId),
+            eq(issueRelations.type, "blocks"),
+          ),
+        );
+      const existingBlockerIds = new Set(existingRelations.map((r) => r.blockerId));
+      const newBlockers = relatedIssues.filter((blocker) => !existingBlockerIds.has(blocker.id));
+
+      // A hold marker that blocks another issue must carry an owner (agent or
+      // user), a monitor with a next check date, or a scheduled wake date.
+      // Ownerless, dateless, monitorless holds can never be woken and strand
+      // every issue that depends on them (SOA-1679 class). Reject at creation;
+      // existing orphans are surfaced to the board once by the recovery sweep.
+      //
+      // A direct sub-task child of the blocked issue is a dependency wait, not a
+      // hold marker: the parent's owner drives the sub-task, so it does not need
+      // its own owner, monitor, or wake date. Only a separate issue used as a
+      // blocker is a hold marker and must be wakeable.
+      const now = new Date();
+      const orphaned = newBlockers.filter(
+        (blocker) =>
+          blocker.status !== "done" && blocker.status !== "cancelled" &&
+          blocker.parentId !== issueId &&
+          !blocker.assigneeAgentId &&
+          !blocker.assigneeUserId &&
+          !(blocker.monitorNextCheckAt && blocker.monitorNextCheckAt.getTime() > now.getTime()),
+      );
+      if (orphaned.length > 0) {
+        throw unprocessable(
+          `A hold marker must have an owner, a monitor with a future nextCheckAt, or a scheduled wake date before it can block another issue. Orphaned blocker(s): ${orphaned.map((b) => b.id).join(", ")}`,
+          { code: "orphaned_hold_marker", blockerIssueIds: orphaned.map((b) => b.id) },
         );
       }
       await assertNoBlockingCycles(companyId, issueId, deduped, dbOrTx);
@@ -12111,7 +12170,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
         );
       }
 
-      const {
+      let {
         acceptanceCriteria,
         blockParentUntilDone,
         // Deprecated and ignored: a child never reuses its parent's realized
@@ -12125,6 +12184,29 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       // A child may target another project. Parent workspace identity is only
       // valid inside the parent's project, so do not forward it across that
       // boundary; create() then resolves the target project's own workspaces.
+
+      // A child created with blockParentUntilDone becomes a hold marker on
+      // the parent: the blocker must carry an owner or a scheduled wake so
+      // the parent can never be stranded by an ownerless, dateless child
+      // (SOA-1679 / R2). Give the child the creating actor as its owner when
+      // no assignee is specified; otherwise schedule a monitor so it stays
+      // wakeable.
+      if (
+        blockParentUntilDone &&
+        !issueData.assigneeAgentId &&
+        !issueData.assigneeUserId
+      ) {
+        if (actorAgentId) {
+          issueData = { ...issueData, assigneeAgentId: actorAgentId };
+        } else if (actorUserId) {
+          issueData = { ...issueData, assigneeUserId: actorUserId };
+        } else {
+          issueData = {
+            ...issueData,
+            monitorNextCheckAt: new Date(Date.now() + 60_000_000),
+          };
+        }
+      }
       const childProjectId = issueData.projectId ?? parent.projectId;
       const childInheritsParentProject = childProjectId === parent.projectId;
       const isolatedWorkspacesEnabled = (

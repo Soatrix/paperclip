@@ -2593,6 +2593,7 @@ describeEmbeddedPostgres("Workflow Coordination Layer service, REST API, deadlin
       title: "Confidential Board Legal Check",
       visibility: "private",
       responsibleUserId: ownerUserId,
+      assigneeUserId: ownerUserId,
       trustExplicitResponsibleUserId: true,
       status: "todo",
       priority: "high",

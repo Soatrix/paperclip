@@ -257,6 +257,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
       status: "todo",
       priority: "medium",
       identifier: `${issuePrefix(companyId)}-blocker`,
+      assigneeAgentId: agentId,
     });
     await db.insert(heartbeatRuns).values({
       id: originRunId,
