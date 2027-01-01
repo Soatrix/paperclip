@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import multer from "multer";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { inUuidArray } from "../database-id-filter.js";
 import { activityLog } from "@paperclipai/db";
 import type { StorageService } from "../storage/types.js";
@@ -75,6 +75,7 @@ import { issueReadSqlCondition, projectReadSqlCondition } from "../services/auth
 import { loadTaskGroups } from "../services/task-groups.js";
 import { getConversationByAgentRefWithReadState, withConversationReadState } from "../services/agent-chat-read-state.js";
 import { issueService } from "../services/issues.js";
+import { taskAsksPersonCondition } from "../services/task-groups.js";
 import { listProjectChatLinkedTaskIds, listProjectChatTimeline, postProjectChatMessage, type ProjectChatCursor } from "../services/project-chat.js";
 import { trackProjectCreated } from "@paperclipai/shared/telemetry";
 import { validate } from "../middleware/validate.js";
@@ -111,6 +112,7 @@ import { getTelemetryClient } from "../telemetry.js";
 import { appendWithCap } from "../adapters/utils.js";
 import { secretService } from "../services/secrets.js";
 
+const ASKING_TASKS_LIMIT = 500;
 const WORKSPACE_CONTROL_OUTPUT_MAX_CHARS = 256 * 1024;
 const SHARED_WORKSPACE_STOP_AND_RESTART_ACTIONS = new Set(["stop", "restart"]);
 
@@ -255,6 +257,44 @@ export function projectRoutes(db: Db, storage?: StorageService) {
       return match.id;
     }
     return rawId;
+  }
+
+  async function loadAccessibleProjectRow(req: Request, res: Response, id: string) {
+    const preloadedRow = resolvedProjectRowByRequest.get(req);
+    if (preloadedRow && preloadedRow.id === id) {
+      return getAccessibleResource(req, res, preloadedRow, "Project not found");
+    }
+    if (typeof svc.getRowById === "function") {
+      const row = isUuidLike(id) ? await svc.getRowById(id) : null;
+      return getAccessibleResource(req, res, row, "Project not found");
+    }
+    return getAccessibleResource(req, res, svc.getById(id), "Project not found");
+  }
+
+  async function filterProjectsWithBoardDecision<T extends { id: string; companyId: string; visibility?: string }>(
+    req: Request,
+    companyId: string,
+    rows: T[],
+    boardReadDecision: { allowed?: boolean; reason?: string } | null | undefined,
+  ): Promise<T[]> {
+    if (!boardReadDecision?.allowed) {
+      return filterProjectsForActor(req, rows);
+    }
+    const bypassesProjectPrivacy = boardReadDecision.reason === "allow_local_board";
+    const projectsNeedingPerProjectCheck = rows.filter(
+      (project) =>
+        typeof project.id !== "string" ||
+        typeof project.companyId !== "string" ||
+        project.companyId !== companyId ||
+        (!bypassesProjectPrivacy && project.visibility !== "open"),
+    );
+    if (projectsNeedingPerProjectCheck.length === 0) {
+      return rows;
+    }
+    const allowedCheckedProjects = await filterProjectsForActor(req, projectsNeedingPerProjectCheck);
+    const allowedCheckedSet = new Set(allowedCheckedProjects);
+    const needsCheckSet = new Set(projectsNeedingPerProjectCheck);
+    return rows.filter((project) => !needsCheckSet.has(project) || allowedCheckedSet.has(project));
   }
 
   async function assertProjectReadAllowed(
@@ -521,7 +561,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
 
   router.get("/projects/:id/git-authorization", async (req, res) => {
     assertBoard(req);
-    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, req.params.id as string);
     if (!project || !(await assertProjectReadAllowed(req, res, project))) return;
     if (!req.actor.userId) throw forbidden("A signed-in user is required");
     res.json(await projectGitAuthorizationService(db).read(project.companyId, project.id, req.actor.userId));
@@ -529,7 +569,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
 
   router.put("/projects/:id/git-authorization", validate(z.object({ grantId: z.string().uuid().nullable() }).strict()), async (req, res) => {
     assertBoard(req);
-    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, req.params.id as string);
     if (!project || !(await assertProjectReadAllowed(req, res, project)) || !(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
     if (!req.actor.userId) throw forbidden("A signed-in user is required");
     res.json(await projectGitAuthorizationService(db).set(project.companyId, project.id, req.actor.userId, req.body.grantId));
@@ -577,19 +617,33 @@ export function projectRoutes(db: Db, storage?: StorageService) {
         const page = projectDiscoverySchema.extend({ limit: z.coerce.number().int().min(1).max(50).default(50) }).parse({
           limit: req.query.limit, cursor: req.query.cursor,
         });
-        const candidateIds = await timing.time("candidates", () =>
-          access.projectDiscoveryCandidateIds(req.actor, companyId),
-        );
+        const [candidateIds, boardReadDecision] = await Promise.all([
+          timing.time("candidates", () => access.projectDiscoveryCandidateIds(req.actor, companyId)),
+          req.actor.type === "board"
+            ? timing.time("decide", () =>
+                access.decide({
+                  actor: req.actor,
+                  action: "project:read",
+                  resource: { type: "company", companyId },
+                }),
+              )
+            : Promise.resolve(null),
+        ]);
         const visible: ProjectDiscoveryPage["projects"] = [];
         let cursor = page.cursor;
         while (visible.length <= page.limit) {
-          const batch = await timing.time("list", () =>
+          const batch = (await timing.time("list", () =>
             svc.listSummaries(companyId, { limit: 51, cursor, includeArchived, candidateIds }),
-          );
+          )) as Array<ProjectDiscoveryPage["projects"][number] & { visibility?: string }>;
+          const batchWithCompany = batch.map((project) => ({ ...project, companyId }));
           const allowed = await timing.time("filter", () =>
-            filterProjectsForActor(req, batch.map(project => ({ ...project, companyId }))),
+            req.actor.type === "board"
+              ? filterProjectsWithBoardDecision(req, companyId, batchWithCompany, boardReadDecision)
+              : filterProjectsForActor(req, batchWithCompany),
           );
-          visible.push(...allowed.map(({ companyId: _companyId, ...project }) => project));
+          visible.push(
+            ...allowed.map(({ companyId: _companyId, visibility: _visibility, ...project }) => project),
+          );
           if (batch.length < 51) break;
           cursor = batch.at(-1)!.id;
         }
@@ -611,8 +665,8 @@ export function projectRoutes(db: Db, storage?: StorageService) {
           ),
         ]);
         const bypassesProjectPrivacy =
-          boardReadDecision.reason === "allow_local_board";
-        if (boardReadDecision.allowed) {
+          boardReadDecision?.reason === "allow_local_board";
+        if (boardReadDecision?.allowed) {
           const projectsNeedingPerProjectCheck = listedProjects.filter(
             (project) =>
               typeof project.id !== "string" ||
@@ -626,21 +680,9 @@ export function projectRoutes(db: Db, storage?: StorageService) {
             res.json(listedProjects);
             return;
           }
-          const allowedCheckedProjects = await timing.time("filter", () =>
-            filterProjectsForActor(req, projectsNeedingPerProjectCheck),
-          );
-          const allowedCheckedSet = new Set(allowedCheckedProjects);
-          const needsCheckSet = new Set(projectsNeedingPerProjectCheck);
-          const filteredProjects = listedProjects.filter(
-            (project) => !needsCheckSet.has(project) || allowedCheckedSet.has(project),
-          );
-          timing.setAttributes({ "paperclip.project_list.count": filteredProjects.length });
-          res.setHeader("Server-Timing", timing.header());
-          res.json(filteredProjects);
-          return;
         }
         const filteredProjects = await timing.time("filter", () =>
-          filterProjectsForActor(req, listedProjects),
+          filterProjectsWithBoardDecision(req, companyId, listedProjects, boardReadDecision),
         );
         timing.setAttributes({ "paperclip.project_list.count": filteredProjects.length });
         res.setHeader("Server-Timing", timing.header());
@@ -759,7 +801,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
 
   router.get("/projects/:id/external-object-summary", async (req, res) => {
     const id = req.params.id as string;
-    const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, id);
     if (!project) return;
     if (!(await assertProjectReadAllowed(req, res, project))) return;
     const summary = await externalObjectsSvc.getProjectSummary(project.id);
@@ -770,7 +812,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
     assertBoard(req);
     const userId = req.actor.userId;
     if (!userId) throw forbidden("User context required");
-    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, req.params.id as string);
     if (!project || !(await assertProjectReadAllowed(req, res, project))) return null;
     return { project, userId };
   }
@@ -845,7 +887,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
     assertBoard(req);
     if (!req.actor.userId) throw forbidden("User context required");
     const id = req.params.id as string;
-    const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, id);
     if (!project) return;
     if (!(await assertProjectReadAllowed(req, res, project))) return;
     const query = z.object({
@@ -871,7 +913,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
     const searchCondition = trimmedSearch
       ? sql`(${issues.title} ILIKE ${`%${escapedSearch}%`} ESCAPE '\\' OR coalesce(${issues.identifier}, '') ILIKE ${`%${escapedSearch}%`} ESCAPE '\\')`
       : undefined;
-    const rows = await db
+    const readRows = (condition: SQL | undefined, count: number) => db
       .select({
         issueId: issues.id,
         identifier: issues.identifier,
@@ -895,14 +937,21 @@ export function projectRoutes(db: Db, storage?: StorageService) {
         isNull(issues.hiddenAt),
         readable,
         searchCondition,
-        cursor
-          ? sql`(${issues.updatedAt}, ${issues.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
-          : undefined,
+        condition,
       ))
       .orderBy(desc(issues.updatedAt), desc(issues.id))
-      .limit(limit + 1);
+      .limit(count);
+    const rows = await readRows(cursor
+      ? sql`(${issues.updatedAt}, ${issues.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`
+      : undefined, limit + 1);
     const page = rows.slice(0, limit);
     const last = page.at(-1);
+    // A task that waits for an answer is on the first page, however long ago it last changed.
+    if (!cursor && rows.length > limit) {
+      const listed = new Set(page.map((row) => row.issueId));
+      const asking = await readRows(taskAsksPersonCondition(project.companyId, req.actor.userId), ASKING_TASKS_LIMIT);
+      page.push(...asking.filter((row) => !listed.has(row.issueId)));
+    }
     const taskIds = page.map((row) => row.issueId);
     const groups = await loadTaskGroups(db, {
       companyId: project.companyId,
@@ -1286,7 +1335,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
 
   router.get("/projects/:id/access-members", async (req, res) => {
     const id = req.params.id as string;
-    const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, id);
     if (!project || !(await assertProjectReadAllowed(req, res, project))) return;
     const rows = await db
       .select()
@@ -1298,7 +1347,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
   router.post("/projects/:id/access-members", validate(addProjectAccessMemberSchema), async (req, res) => {
     assertBoardOrAgent(req);
     const id = req.params.id as string;
-    const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, id);
     if (!project || !(await assertProjectReadAllowed(req, res, project))) return;
     const subjectType = req.body.subjectType as "user" | "agent" | "team";
     const subjectId = req.body.subjectId as string;
@@ -1411,7 +1460,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
   router.delete("/projects/:id/access-members/:memberId", async (req, res) => {
     assertBoard(req);
     const id = req.params.id as string;
-    const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const project = await loadAccessibleProjectRow(req, res, id);
     if (!project || !(await assertProjectReadAllowed(req, res, project))) return;
     if (!(await assertCanManageProjectPrivacy(req, res, project))) return;
     const member = await db.select().from(projectAccessMembers).where(and(
@@ -1444,10 +1493,10 @@ export function projectRoutes(db: Db, storage?: StorageService) {
 
   router.get("/projects/:id/workspaces", async (req, res) => {
     const id = req.params.id as string;
-    const existing = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const existing = await loadAccessibleProjectRow(req, res, id);
     if (!existing) return;
     if (!(await assertProjectReadAllowed(req, res, existing))) return;
-    const workspaces = await svc.listWorkspaces(id);
+    const workspaces = await svc.listWorkspaces(existing.id);
     res.json(workspaces);
   });
 
@@ -2001,7 +2050,7 @@ export function projectRoutes(db: Db, storage?: StorageService) {
 
   router.get("/projects/:id/context", async (req, res) => {
     const id = req.params.id as string;
-    const existing = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
+    const existing = await loadAccessibleProjectRow(req, res, id);
     if (!existing) return;
     if (!(await assertProjectReadAllowed(req, res, existing))) return;
     const view = typeof req.query.view === "string" ? req.query.view : undefined;
