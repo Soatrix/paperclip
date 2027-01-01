@@ -234,7 +234,7 @@ function OwnedInlineEditor({
     // refetch) that landed before this restore. The fresh read then surfaces
     // the conflict instead of leaving a stale-based draft looking valid.
     // Without a fresh read, only a matching base is safe to replay.
-    if (stored.base === value || readCurrentValueRef.current) void runInlineAutosave(stored.draft.trim());
+    void runInlineAutosave(stored.draft.trim());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey]);
 

@@ -325,6 +325,7 @@ function installMockFetch() {
       return json({
         session: { id: `session-${testState.userId}`, userId: testState.userId },
         user: { id: testState.userId, email: `${testState.userId}@example.com`, name: "Riley Board", image: null },
+        sentryDsn: null,
       });
     }
     if (pathname === "/api/instance/settings/experimental") {
