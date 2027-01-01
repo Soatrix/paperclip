@@ -113,6 +113,8 @@ vi.mock("@/components/BudgetPolicyCard", () => ({
 vi.mock("@/components/PageSkeleton", () => ({
   PageSkeleton: ({ variant }: { variant?: string }) => <div data-page-skeleton={variant ?? "default"} />,
 }));
+// Lazy-loaded; when its chunk arrives in time it needs more of the router than this file mocks.
+vi.mock("./project-detail/ProjectChatView", () => ({ ProjectChatView: () => null }));
 vi.mock("@/lib/router", () => ({
   useParams: () => route.params,
   useNavigate: () => route.navigate,
